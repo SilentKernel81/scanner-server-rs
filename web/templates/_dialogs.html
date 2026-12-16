@@ -1,0 +1,165 @@
+<!-- Shared by scanner.html and collection.html (static/js/common.js) -->
+<!-- Edit Card Modal -->
+<div id="edit-card-modal" class="modal" role="dialog" aria-modal="true">
+    <div class="modal-content narrow">
+        <div class="modal-header">
+            <h2>Edit card</h2>
+            <!-- Through the list the card was opened from, without closing (stepEditCard) -->
+            <div class="edit-nav" id="edit-nav" hidden>
+                <button type="button" id="edit-previous" onclick="stepEditCard(-1)" title="Previous card (saves your changes)" aria-label="Previous card">&#8249;</button>
+                <span id="edit-position"></span>
+                <button type="button" id="edit-next" onclick="stepEditCard(1)" title="Next card (saves your changes)" aria-label="Next card">&#8250;</button>
+            </div>
+            <button type="button" class="close" aria-label="Close" onclick="closeEditCard()">&times;</button>
+        </div>
+        <div class="modal-body">
+            <div id="edit-card-name" class="edit-card-name"></div>
+
+            <div class="input-group" id="edit-printing-group" hidden>
+                <label for="edit-printing" id="edit-printing-label">Printing</label>
+                <select id="edit-printing" onchange="updateSplitQuantityVisibility(); showEditPrintingImage()"></select>
+                <!-- The scan beside the printing chosen, to tell printings apart -->
+                <div class="printing-compare">
+                    <figure id="edit-scan-figure" hidden>
+                        <img id="edit-scan-image" alt="Your scan" onclick="nextEditScan()">
+                        <figcaption id="edit-scan-caption"></figcaption>
+                    </figure>
+                    <figure id="edit-printing-figure" hidden>
+                        <img id="edit-printing-image" alt="The printing chosen" onclick="flipEditPrintingImage()">
+                        <figcaption id="edit-printing-caption">This printing</figcaption>
+                    </figure>
+                </div>
+            </div>
+
+            <div class="input-group">
+                <label for="edit-quantity">Quantity</label>
+                <div class="number-stepper">
+                    <button type="button" onclick="stepNumber('edit-quantity', -1)" aria-label="One less">&minus;</button>
+                    <input type="number" id="edit-quantity" min="1" max="999" value="1" oninput="updateSplitMaxQuantity()">
+                    <button type="button" onclick="stepNumber('edit-quantity', 1)" aria-label="One more">+</button>
+                </div>
+            </div>
+
+            <div class="input-group">
+                <label for="edit-condition">Condition</label>
+                <select id="edit-condition">
+                    <option value="Mint">Mint (M)</option>
+                    <option value="Near Mint">Near Mint (NM)</option>
+                    <option value="Excellent">Excellent (EX)</option>
+                    <option value="Good">Good (GD)</option>
+                    <option value="Played">Played (PL)</option>
+                    <option value="Poor">Poor (P)</option>
+                </select>
+            </div>
+
+            <div class="input-group" id="edit-location-group">
+                <label for="edit-location">Location</label>
+                <input type="text" id="edit-location" list="edit-location-options" maxlength="60"
+                       placeholder="Binder, box, deck box..." autocomplete="off" oninput="updateSplitQuantityVisibility()">
+                <datalist id="edit-location-options"></datalist>
+            </div>
+
+            <div class="input-group" id="edit-tags-group">
+                <label for="edit-tags">Tags</label>
+                <input type="text" id="edit-tags" maxlength="200" placeholder="trade, keep (separated by commas)" autocomplete="off">
+            </div>
+
+            <div class="input-group">
+                <span class="field-label">Finish</span>
+                <div class="radio-group" id="edit-finishes">
+                    <!-- The game's finishes (renderEditFinishes) -->
+                </div>
+            </div>
+
+            <div id="split-quantity-section" class="callout" style="display: none;">
+                <label for="edit-split-quantity">How many copies change?</label>
+                <div class="number-stepper">
+                    <button type="button" onclick="stepNumber('edit-split-quantity', -1)" aria-label="One less">&minus;</button>
+                    <input type="number" id="edit-split-quantity" class="text-input" min="1" value="1">
+                    <button type="button" onclick="stepNumber('edit-split-quantity', 1)" aria-label="One more">+</button>
+                </div>
+                <div id="split-preview">
+                    
+                </div>
+            </div>
+
+            <div class="callout warning" id="edit-split-note">
+                Changing the printing, finish or location of several copies splits this entry - choose how many change.
+            </div>
+
+            <div class="modal-actions">
+                <button class="btn btn-success" id="edit-save" onclick="saveEditCard()">Save changes</button>
+                <button class="btn" onclick="closeEditCard()">Cancel</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Add the scanned cards to the collection (addScannedToCollection) -->
+<div id="to-collection-modal" class="modal" role="dialog" aria-modal="true">
+    <div class="modal-content narrow">
+        <div class="modal-header">
+            <h2>Add to the collection?</h2>
+            <button type="button" class="close" aria-label="Close" onclick="closeToCollection(null)">&times;</button>
+        </div>
+        <div class="modal-body">
+            <p id="to-collection-message" class="dialog-message"></p>
+            <div class="input-group">
+                <label for="to-collection-location">Location</label>
+                <select id="to-collection-used" aria-label="Locations already in use"
+                        onchange="document.getElementById('to-collection-location').value = this.value"></select>
+                <input type="text" id="to-collection-location" maxlength="60"
+                       placeholder="Box #1, a binder... (optional)" autocomplete="off"
+                       oninput="document.getElementById('to-collection-used').value = ''"
+                       onkeydown="if (event.key === 'Enter') closeToCollection(this.value)">
+                <div class="hint">Choose a location you already use, or type a new one: every card added goes there. Leave it empty to keep the locations the cards were scanned into.</div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-primary" onclick="closeToCollection(document.getElementById('to-collection-location').value)">Add to collection</button>
+                <button class="btn" onclick="closeToCollection(null)">Cancel</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Captures kept with an inventory entry: preview on hover, viewer on click / tap -->
+<div id="capture-popover" class="capture-popover" hidden></div>
+<div id="capture-modal" class="modal" role="dialog" aria-modal="true">
+    <div class="modal-content capture-modal">
+        <div class="modal-header">
+            <h2 id="capture-title">Captures</h2>
+            <button type="button" class="close" aria-label="Close" onclick="closeCaptures()">&times;</button>
+        </div>
+        <div class="modal-body">
+            <div id="capture-grid" class="capture-grid large"></div>
+        </div>
+    </div>
+</div>
+
+<!-- One capture large (common.js: openCaptureViewer): its large copy, the thumbnail when it has none -->
+<div id="capture-viewer" class="modal" role="dialog" aria-modal="true">
+    <div class="modal-content capture-viewer">
+        <div class="modal-header">
+            <h2 id="capture-viewer-title">Capture</h2>
+            <button type="button" class="close" aria-label="Close" onclick="closeCaptureViewer()">&times;</button>
+        </div>
+        <div class="modal-body">
+            <img id="capture-viewer-image" alt="">
+        </div>
+    </div>
+</div>
+
+<!-- Confirmation dialog: in-page, because browsers can silently block native confirm() -->
+<div id="dialog-modal" class="modal" role="dialog" aria-modal="true">
+    <div class="modal-content narrow">
+        <div class="modal-header">
+            <h2 id="dialog-title"></h2>
+        </div>
+        <div class="modal-body">
+            <p id="dialog-message" class="dialog-message"></p>
+            <div id="dialog-buttons" class="modal-actions dialog-buttons"></div>
+        </div>
+    </div>
+</div>
+
+<div id="toast-container" class="toast-container" aria-live="polite"></div>

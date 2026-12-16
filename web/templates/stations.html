@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <title>Cameras - Card Scanner</title>
+    {% include '_favicon.html' %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=72">
+</head>
+<body>
+    {% include '_icons.html' %}
+
+    {# The cameras (stations): each has its own scanner page at /scan/<id>. Shown at / when
+       the server has no camera of its own (camera.type: remote) #}
+    {% set page = 'stations' %}
+    {% include '_topbar.html' %}
+
+    <main class="container">
+        <h1 class="page-title">Cameras</h1>
+        <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Camera</th>
+                    <th>Status</th>
+                    <th class="col-wide">Scanned cards</th>
+                    <th><span hidden>Actions</span></th>
+                </tr>
+            </thead>
+            <tbody id="station-rows"></tbody>
+        </table>
+        </div>
+        <div class="hint" id="stations-hint"></div>
+    </main>
+
+    {% include '_dialogs.html' %}
+    <script src="{{ url_for('static', filename='js/common.js') }}?v=33"></script>
+    <script>
+        // Each page defines this (common.js)
+        function inventoryChanged() {}
+
+        function renderStations(stations, tokenRequired) {
+            document.getElementById('station-rows').innerHTML = stations.map(station => {
+                const state = !station.connected ? (station.camera ? 'Camera not connected' : 'Sends captured cards')
+                    : station.camera_error ? 'No camera: ' + station.camera_error
+                    : station.scanning ? 'Scanning' : station.detected ? 'Card in view' : 'Connected';
+                const page = '/scan/' + encodeURIComponent(station.id);
+                // The line under the name says the count too: the count's own column goes on a narrow screen
+                return `
+                <tr>
+                    <td>
+                        <a class="row-title" href="${page}">${escapeHtml(station.name)}</a>
+                        <div class="hint">${station.scanned} scanned card${station.scanned === 1 ? '' : 's'}${station.review ? ' · ' + station.review + ' to review' : ''}${station.location ? ' · into ' + escapeHtml(station.location) : ''}</div>
+                    </td>
+                    <td><span class="status ${station.connected && !station.camera_error ? 'is-on' : ''}">${escapeHtml(state)}</span></td>
+                    <td class="col-wide">${station.scanned}</td>
+                    <td class="row-actions">${station.review ? `<a class="btn btn-small btn-review-link" href="${page}#review">Review (${station.review})</a> ` : ''}<a class="btn btn-small" href="${page}">Open</a></td>
+                </tr>`;
+            }).join('') || '<tr><td colspan="4"><div class="empty-state">No camera yet.</div></td></tr>';
+            document.getElementById('stations-hint').textContent = `A camera connects with: station_client.py --server ${window.location.origin}`
+                + (tokenRequired ? ' (and the station token)' : '');
+        }
+
+        function loadStations() {
+            fetch('/api/stations')
+                .then(response => response.json())
+                .then(data => renderStations(data.stations, data.token_required))
+                .catch(error => console.error('Error loading stations:', error));
+        }
+        loadStations();
+        setInterval(loadStations, 2000);
+    </script>
+</body>
+</html>

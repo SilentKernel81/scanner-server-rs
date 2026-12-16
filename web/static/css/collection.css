@@ -1,0 +1,1818 @@
+/* ============================================================================
+   Collection page (inventory management, deck builder, statistics)
+   Builds on style.css: its variables, .btn, .panel, .modal, .inventory-*
+   ============================================================================ */
+
+a.btn {
+    text-decoration: none;
+}
+
+.collection {
+    display: block;
+}
+
+/* Arena view (collection.js: showCollection): the digital collection is a copy of what MTG
+   Arena has, so everything that would change it is taken off the page here, in one place -
+   ticking, editing, deleting, trades, the paper import - and with it what only cards on a
+   shelf have: a location, tags, EDHREC's ideas for paper decks. (collection.js refuses the
+   same actions, and so does the server.) */
+body.arena-view .row-check,
+body.arena-view .btn-trade,
+body.arena-view .btn-edit,
+body.arena-view .btn-review,
+body.arena-view .btn-delete,
+body.arena-view #select-all-label,
+body.arena-view #bulk-bar,
+body.arena-view #import-button,
+body.arena-view #batch-remove,
+body.arena-view #filter-location,
+body.arena-view #filter-tags,
+body.arena-view .price-range,
+body.arena-view #inventory-sort option[value^="price"],
+body.arena-view #inventory-sort option[value="value_desc"],
+body.arena-view .tab[data-tab="trades"] {
+    display: none !important;
+}
+
+/* A row without its checkbox: one column less, or every part moves one place to the left
+   (the name into the picture's narrow column, where it wrapped letter by letter) */
+body.arena-view .collection-list .inventory-card {
+    grid-template-columns: 72px 1fr auto auto;
+}
+
+/* The picture on the left opens nothing in Arena view (no captures): no zoom pointer */
+body.arena-view .inventory-thumb {
+    cursor: default;
+}
+
+.arena-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+/* The Physical | Arena switch stands before the page's tabs, a little apart from them */
+.collection-kind {
+    margin-right: 14px;
+}
+
+.spacer {
+    flex: 1;
+}
+
+/* Tabs in the top bar */
+.tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+}
+
+.tab .icon {
+    width: 16px;
+    height: 16px;
+    color: currentColor;
+    opacity: 0.78;
+}
+
+.tab:hover {
+    background: var(--surface-2);
+    color: var(--text);
+}
+
+.tab.is-active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.tab.is-active .icon {
+    opacity: 1;
+}
+
+/* Filters */
+.filter-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding: 16px 18px;
+}
+
+.filter-panel > .filter-toolbar,
+.filter-panel > .inventory-summary-row {
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+}
+
+.filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.filter-row .select,
+.filter-row .text-input {
+    width: auto;
+    padding: 6px 10px;
+}
+
+.filter-row .select {
+    max-width: 190px;
+}
+
+.filter-row #inventory-sort {
+    max-width: 245px;
+}
+
+.filter-row .filter-text {
+    flex: 1 1 240px;
+}
+
+.filter-primary .filter-clear-btn {
+    margin-left: auto;
+}
+
+/* Even grid for the attribute dropdowns: selecting a long location/set name never widens
+   a dropdown or pushes "Added any time" onto a new line */
+.filter-dropdowns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 8px;
+}
+
+.filter-dropdowns > .multi-filter,
+.filter-dropdowns > .select,
+.filter-dropdowns > .multi-filter > summary.select {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+}
+
+.filter-dropdowns > .select {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.price-range {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
+.price-range .text-input {
+    width: 72px;
+}
+
+.summary {
+    font-size: 13px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.summary strong {
+    color: var(--text);
+}
+
+/* A dropdown with ticks: the tags to show (filter-tags in collection.html) */
+.multi-filter {
+    position: relative;
+}
+
+.multi-filter > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    min-width: 110px;
+    max-width: none;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.multi-filter > summary .multi-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.multi-filter > summary::-webkit-details-marker {
+    display: none;
+}
+
+.multi-filter > summary::after {
+    content: '▾';
+    flex-shrink: 0;
+    opacity: 0.7;
+}
+
+.multi-filter.has-choice > summary {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.multi-panel {
+    position: absolute;
+    z-index: 30;
+    top: calc(100% + 4px);
+    left: 0;
+    min-width: 200px;
+    max-height: 300px;
+    overflow-y: auto;
+    padding: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow);
+}
+
+.multi-filter.align-right > .multi-panel {
+    left: auto;
+    right: 0;
+}
+
+.multi-panel label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.multi-panel label:hover {
+    background: var(--surface-2);
+}
+
+.multi-panel .multi-not {
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 4px;
+    color: var(--text-muted, var(--text));
+}
+
+.multi-panel .multi-heading {
+    margin-top: 4px;
+    padding: 4px 8px 2px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    text-transform: uppercase;
+    color: var(--text-subtle);
+}
+
+.multi-panel .multi-find {
+    margin: 4px 0;
+}
+
+.multi-panel .multi-empty {
+    padding: 6px 8px;
+    color: var(--text-subtle);
+}
+
+/* Color identity chips (W U B R G C) and mana symbols */
+.color-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.color-chips {
+    display: inline-flex;
+    gap: 4px;
+}
+
+.color-mode {
+    padding: 2px;
+    transition: opacity 0.15s;
+}
+
+.color-mode.is-muted {
+    opacity: 0.65;
+}
+
+.color-mode.is-muted:hover {
+    opacity: 1;
+}
+
+.color-mode button {
+    padding: 3px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+.color-chip,
+.mana {
+    display: inline-grid;
+    place-items: center;
+    border-radius: 50%;
+    font-weight: 700;
+    line-height: 1;
+    color: #1b1b1b;
+}
+
+.color-chip {
+    width: 28px;
+    height: 28px;
+    border: 2px solid transparent;
+    font-size: 12px;
+    cursor: pointer;
+    opacity: 0.45;
+}
+
+.color-chip.is-active {
+    opacity: 1;
+    border-color: var(--accent);
+}
+
+.mana {
+    width: 16px;
+    height: 16px;
+    margin-left: 1px;
+    font-size: 10px;
+    vertical-align: -2px;
+}
+
+.mana.is-long {
+    font-size: 8px;
+    letter-spacing: -0.5px;
+}
+
+.mana-W { background: #f3ecd0; }
+.mana-U { background: #9cc9ea; }
+.mana-B { background: #a79d98; }
+.mana-R { background: #ee9b7f; }
+.mana-G { background: #93c7a0; }
+.mana-C, .mana-N { background: #c9c5c0; }
+
+/* List / grid switch and other two-or-three-way choices */
+.segmented {
+    display: inline-flex;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+}
+
+.segmented button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 4px 11px;
+    border: 0;
+    border-radius: calc(var(--radius) - 2px);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.segmented button:hover:not(.is-active) {
+    color: var(--text);
+}
+
+.segmented button.is-active {
+    background: var(--surface);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: var(--shadow-sm);
+}
+
+.segmented.wide {
+    display: flex;
+    flex-shrink: 0;
+    margin-bottom: 10px;
+}
+
+.segmented.wide button {
+    flex: 1;
+}
+
+.tab:focus-visible,
+.segmented button:focus-visible,
+.color-chip:focus-visible,
+.mini-btn:focus-visible,
+.btn-trade:focus-visible,
+.deck-tile:focus-visible,
+.printing:focus-visible,
+.filter-chip:focus-visible,
+.multi-filter > summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+/* Bulk actions */
+.bulk-bar {
+    position: sticky;
+    top: calc(var(--topbar-nav) + 8px);
+    z-index: 20;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--ring);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+}
+
+/* Inventory rows: a checkbox, the card image, then as in the scanner's inventory */
+.collection-list .inventory-card {
+    grid-template-columns: 20px 72px 1fr auto auto;
+}
+
+/* The card's downloaded picture, small, by the row's buttons: the place to rest the pointer
+   to see it large. Not where there is no pointer to rest, or no room */
+.card-peek {
+    width: 40px;
+    height: 56px;
+    margin-right: 4px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--surface-2);
+    cursor: zoom-in;
+}
+
+.card-peek.is-double-faced {
+    display: flex;
+    gap: 2px;
+    width: auto;
+    border: none;
+    background: transparent;
+    overflow: visible;
+}
+
+.card-peek img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.card-peek.is-double-faced img {
+    width: 40px;
+    height: 56px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+}
+
+.card-peek:hover,
+.card-peek.is-double-faced:hover img {
+    border-color: var(--accent);
+}
+
+@media (hover: none) {
+    .card-peek {
+        display: none;
+    }
+}
+
+/* Set aside for a trade: beside the pencil and the bin, and like them */
+.btn-trade {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.btn-trade .icon {
+    width: 15px;
+    height: 15px;
+}
+
+.btn-trade:hover {
+    border-color: var(--warning);
+    background: var(--warning-soft);
+    color: var(--warning);
+}
+
+/* Trades that receive: the two sides, and other people's collections (collection.js: loadOthers) */
+.trade-side-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0 4px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.others-qty {
+    width: 60px;
+    padding: 4px 6px;
+}
+
+/* A row of an imported collection: how many, the card, its price, how many to take, two buttons */
+.trade-row.others-row {
+    grid-template-columns: 56px 1fr auto 64px auto auto;
+}
+
+/* The imported collections: name, what is in it, two buttons */
+.trade-row.others-collection {
+    grid-template-columns: 1fr auto auto auto;
+}
+
+/* The buy list's side titles have a button at their end */
+.trade-side-title .btn {
+    margin-left: auto;
+}
+
+/* The photo of the card, big enough to recognize it (the scanner's list keeps the small one) */
+.collection-list .inventory-thumb {
+    width: 72px;
+    height: 100px;
+    border-radius: 6px;
+}
+
+/* The page's main list: the white card the page is about */
+.collection-list {
+    box-shadow: var(--shadow-sm), var(--panel-inset);
+}
+
+.collection-list .inventory-card.is-selected {
+    background: var(--accent-soft);
+}
+
+.row-check {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
+.inventory-badge.location {
+    background: var(--info-soft);
+    color: var(--info);
+}
+
+.inventory-badge.deck {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.inventory-badge.trade {
+    background: var(--warning-soft);
+    color: var(--warning);
+}
+
+.inventory-badge.tag {
+    background: var(--surface-3);
+    color: var(--text);
+}
+
+/* As pictures: each card its own tile, no frame around them all */
+.collection-list.is-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+}
+
+.grid-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm), var(--panel-inset);
+    cursor: pointer;
+    transition: transform 0.15s, box-shadow 0.15s, border-color 0.15s;
+}
+
+.grid-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow);
+}
+
+.grid-card.is-selected {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.grid-card-art {
+    position: relative;
+}
+
+.grid-card .face-flip {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.78);
+    backdrop-filter: blur(6px);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s, transform 0.15s;
+}
+
+.grid-card .face-flip .icon {
+    width: 14px;
+    height: 14px;
+}
+
+.grid-card .face-flip:hover {
+    background: rgba(15, 23, 42, 0.94);
+    transform: scale(1.06);
+}
+
+.grid-card .face-flip.is-back {
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+.grid-card img,
+.grid-card .no-image {
+    width: 100%;
+    aspect-ratio: 63 / 88;
+    border-radius: 8px;
+    object-fit: cover;
+    background: var(--surface-2);
+}
+
+.grid-card .no-image {
+    display: grid;
+    place-items: center;
+    padding: 8px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.grid-card .row-check {
+    position: absolute;
+    top: 14px;
+    left: 14px;
+    opacity: 0;
+    box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.55);
+    border-radius: 3px;
+    transition: opacity 0.15s;
+}
+
+.grid-card:hover .row-check,
+.grid-card:focus-within .row-check,
+.grid-card.is-selected .row-check {
+    opacity: 1;
+}
+
+@media (hover: none) {
+    .grid-card .row-check {
+        opacity: 1;
+    }
+}
+
+.grid-qty {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.78);
+    backdrop-filter: blur(6px);
+    color: white;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.grid-name {
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.grid-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.more-row {
+    display: flex;
+    justify-content: center;
+    margin: 14px 0;
+}
+
+.pager {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+/* What narrows the list, each to be taken off; badges that filter when clicked */
+.filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.filter-chip span {
+    font-size: 14px;
+    line-height: 1;
+}
+
+.filter-chip:hover {
+    background: var(--accent-solid);
+    border-color: var(--accent-solid);
+    color: #fff;
+}
+
+.inventory-badge[data-filter] {
+    cursor: pointer;
+}
+
+.inventory-badge[data-filter]:hover {
+    outline: 1px solid currentColor;
+}
+
+/* A change that waits to be sent: its rows, and the bar with Undo */
+.is-pending {
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+.undo-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    z-index: 190;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    max-width: calc(100vw - 32px);
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    font-size: 13px;
+    overflow: hidden;
+}
+
+.undo-time {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    width: 100%;
+    background: var(--accent);
+    transform-origin: left;
+}
+
+@keyframes undoTime {
+    from { transform: scaleX(1); }
+    to { transform: scaleX(0); }
+}
+
+/* ---------------------------------------------------------------- Trades */
+
+.trades-header {
+    padding-bottom: 12px;
+}
+
+.trades-nav-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+}
+
+.trades-nav-row h2 {
+    margin: 0;
+}
+
+.trades-subtabs {
+    flex-wrap: wrap;
+}
+
+.trades-subtabs .tab-count {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--surface-3, rgba(127, 127, 127, 0.2));
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.trades-subtabs button.is-active .tab-count {
+    background: rgba(255, 255, 255, 0.22);
+}
+
+.trades-blurb {
+    margin: 8px 0 0;
+}
+
+.trades-empty-actions {
+    margin-top: 12px;
+}
+
+.trade,
+.others-panel,
+.spare-panel {
+    margin-top: 14px;
+}
+
+.trade-name {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.trade > summary {
+    cursor: pointer;
+}
+
+.trade-cards {
+    margin-top: 10px;
+}
+
+.trade-row {
+    display: grid;
+    grid-template-columns: 76px 1fr auto 96px;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+}
+
+.trade-row:hover {
+    background: var(--surface-2);
+}
+
+.trade-qty {
+    font-variant-numeric: tabular-nums;
+}
+
+.trade-steps {
+    display: flex;
+    gap: 4px;
+    justify-content: flex-end;
+}
+
+.trade-steps .mini-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+/* Instant card finder for trading / selling */
+.spare-presets-row {
+    margin-bottom: 8px;
+}
+
+.spare-presets {
+    flex-wrap: wrap;
+}
+
+.spare-action-row {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+}
+
+.spare-row {
+    grid-template-columns: 22px 22px 92px 1fr auto auto;
+    cursor: pointer;
+}
+
+.spare-row.is-ticked {
+    background: var(--surface-2);
+}
+
+.spare-expand-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    cursor: pointer;
+    transition: transform 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.spare-expand-btn:hover {
+    color: var(--text);
+    background: var(--surface-3, rgba(127, 127, 127, 0.18));
+}
+
+.spare-expand-btn.is-open {
+    transform: rotate(90deg);
+    color: var(--text);
+}
+
+.spare-expand-spacer {
+    display: inline-block;
+    width: 22px;
+}
+
+.spare-children {
+    margin: 2px 0 8px 26px;
+    padding-left: 10px;
+    border-left: 2px solid var(--border);
+}
+
+.spare-child-row {
+    grid-template-columns: 22px 76px 1fr auto auto;
+    padding: 5px 8px;
+}
+
+.spare-child-row.is-other {
+    grid-template-columns: 22px 76px 1fr auto;
+    opacity: 0.72;
+    cursor: default;
+}
+
+.spare-other-heading {
+    margin: 6px 0 2px 8px;
+    font-size: 11px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.spare-prices {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.spare-buylist {
+    font-size: 11px;
+    color: var(--success, #22c55e);
+}
+
+.spare-pager {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+}
+
+details.trade .trade-row {
+    grid-template-columns: 76px 1fr auto;
+}
+
+.trade-actions {
+    margin-top: 10px;
+}
+
+/* A trade's sale picture (collection.js: openSalePicture): the scans to tick on the left, the
+   picture on the right - the canvas holds the real pixels, shown shrunk to fit */
+.sale-modal {
+    max-width: 1280px;
+}
+
+.sale-layout {
+    display: grid;
+    grid-template-columns: minmax(240px, 340px) 1fr;
+    gap: 16px;
+    margin-top: 12px;
+    min-height: 0;
+}
+
+.sale-tiles {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 68vh;
+    overflow-y: auto;
+}
+
+.sale-tile {
+    display: grid;
+    grid-template-columns: 20px 46px 1fr;
+    grid-template-rows: auto auto;
+    column-gap: 8px;
+    align-items: center;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    cursor: pointer;
+    opacity: 0.6;
+}
+
+.sale-tile.is-ticked {
+    opacity: 1;
+    border-color: var(--accent);
+}
+
+.sale-tile input {
+    grid-row: 1 / 3;
+}
+
+.sale-tile img,
+.sale-tile .sale-no-picture {
+    grid-row: 1 / 3;
+    width: 46px;
+    height: 64px;
+    object-fit: contain;
+    border-radius: 3px;
+    background: var(--surface-2);
+    font-size: 10px;
+    text-align: center;
+}
+
+.sale-tile-name {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sale-small-badge {
+    display: inline-block;
+    justify-self: start;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--warning-soft);
+    color: var(--warning);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.sale-tile .sale-small-badge {
+    grid-column: 3;
+}
+
+.sale-preview {
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    min-width: 0;
+}
+
+.sale-preview canvas {
+    max-width: 100%;
+    max-height: 68vh;
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow);
+    cursor: pointer;
+}
+
+@media (max-width: 760px) {
+    .sale-layout {
+        grid-template-columns: 1fr;
+    }
+
+    .sale-tiles {
+        max-height: 30vh;
+    }
+}
+
+/* ---------------------------------------------------------------- Decks */
+.section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 6px 0 12px;
+}
+
+.section-head h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.deck-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    text-align: left;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.deck-tile:hover {
+    border-color: var(--accent);
+}
+
+.deck-tile-name {
+    font-weight: 600;
+}
+
+.deck-tile-meta {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+/* Share owned: one hue, the track is the part still missing */
+.meter {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--surface-3);
+    overflow: hidden;
+}
+
+.meter span {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--accent);
+}
+
+.ideas {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 12px;
+}
+
+.idea-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+    max-height: 520px;
+    overflow-y: auto;
+}
+
+.idea-row {
+    display: grid;
+    grid-template-columns: 1fr 90px auto;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.idea-wide {
+    grid-column: 1 / -1;
+}
+
+.around {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 16px;
+}
+
+.around .idea-list {
+    max-height: 380px;
+}
+
+.around .result-row.is-chosen {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.around .result-row {
+    cursor: pointer;
+}
+
+.around-card {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+    margin-bottom: 10px;
+}
+
+.around-card img {
+    width: 190px;
+    max-width: 45%;
+    height: auto;
+    border-radius: 9px;
+}
+
+.around-card .filter-row {
+    margin: 10px 0 6px;
+}
+
+.idea-row.precon {
+    grid-template-columns: 1fr auto auto;
+}
+
+.precon-cards {
+    max-height: 60vh;
+    overflow-y: auto;
+    margin-bottom: 12px;
+}
+
+.precon-cards h4 {
+    margin: 10px 0 4px;
+    font-size: 12px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
+.precon-card {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 3px 0;
+    font-size: 13px;
+}
+
+.precon-card .missing {
+    color: var(--text-muted);
+}
+
+.idea-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.idea-name {
+    font-weight: 600;
+    font-size: 13px;
+}
+
+.idea-meta {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.idea-share {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.idea-share strong {
+    display: block;
+    font-size: 14px;
+    color: var(--text);
+}
+
+/* Deck builder search & card rows (shared with decks.css) */
+.deck-name {
+    flex: 1 1 220px;
+    max-width: 420px;
+    font-weight: 600;
+    font-size: 15px;
+}
+
+.result-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-y: auto;
+    min-height: 0;
+}
+
+.result-row,
+.deck-row {
+    display: grid;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+}
+
+.result-row {
+    grid-template-columns: 1fr auto auto;
+    border-color: var(--border);
+}
+
+.result-row:hover,
+.deck-row:hover {
+    background: var(--surface-2);
+}
+
+.result-name {
+    font-weight: 600;
+}
+
+.result-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.result-main {
+    min-width: 0;
+}
+
+.result-numbers {
+    font-size: 12px;
+    color: var(--text-muted);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.result-actions {
+    display: flex;
+    gap: 4px;
+}
+
+.category-title {
+    margin: 10px 0 2px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+}
+
+.url-row {
+    display: flex;
+    gap: 8px;
+}
+
+.url-row .text-input {
+    flex: 1;
+}
+
+.mini-btn {
+    display: inline-grid;
+    place-items: center;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.mini-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.mini-btn .icon {
+    width: 13px;
+    height: 13px;
+}
+
+/* Owned / missing: state, so an icon and a word, never the color alone */
+.own {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.own.have { background: var(--success-soft); color: var(--success); }
+.own.partly { background: var(--warning-soft); color: var(--warning); }
+.own.none { background: var(--surface-3); color: var(--text-muted); }
+.own.shared { background: var(--info-soft); color: var(--info); }
+
+.deck-totals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    font-size: 13px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.deck-totals strong {
+    color: var(--text);
+}
+
+.deck-issues {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 10px 0;
+}
+
+.issue {
+    padding: 8px 12px;
+    border-left: 3px solid var(--warning);
+    border-radius: var(--radius-sm);
+    background: var(--warning-soft);
+    font-size: 13px;
+}
+
+.issue.error {
+    border-left-color: var(--danger);
+    background: var(--danger-soft);
+}
+
+.issue.ok {
+    border-left-color: var(--success);
+    background: var(--success-soft);
+}
+
+.issue-cards {
+    color: var(--text-muted);
+}
+
+.deck-charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 16px;
+    margin-bottom: 12px;
+}
+
+.chart-title {
+    margin-bottom: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+}
+
+/* Mana curve: columns from a shared baseline, the count above each */
+.curve {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 4px;
+    align-items: end;
+    height: 96px;
+}
+
+.curve-col {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 2px;
+    height: 100%;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.curve-bar {
+    width: 100%;
+    max-width: 24px;
+    min-height: 2px;
+    border-radius: 4px 4px 0 0;
+    background: var(--accent);
+}
+
+.curve-col:hover .curve-bar,
+.bar-row:hover .bar-fill {
+    background: var(--accent-hover);
+}
+
+/* Horizontal bars (deck breakdowns, statistics): one hue, the label and value in text ink */
+.bar-row {
+    display: grid;
+    grid-template-columns: minmax(70px, 34%) 1fr auto;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0;
+    font-size: 12px;
+}
+
+.bar-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bar-track {
+    height: 10px;
+}
+
+.bar-fill {
+    height: 100%;
+    min-width: 2px;
+    border-radius: 0 4px 4px 0;
+    background: var(--accent);
+}
+
+.bar-value {
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.deck-cards {
+    display: flex;
+    flex-direction: column;
+}
+
+.deck-row {
+    grid-template-columns: auto 1fr auto auto auto;
+}
+
+.deck-row .qty {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-variant-numeric: tabular-nums;
+}
+
+.deck-row .qty strong {
+    min-width: 18px;
+    text-align: center;
+}
+
+.deck-row .unknown {
+    color: var(--warning);
+}
+
+.card-preview {
+    position: fixed;
+    z-index: 200;
+    display: flex;
+    gap: 8px;
+    pointer-events: none;
+}
+
+.card-preview img {
+    width: 240px;
+    /* Card-shaped before the picture has loaded, so something shows at once */
+    aspect-ratio: 63 / 88;
+    background: var(--surface-2);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+}
+
+.sell-rate-select {
+    width: auto;
+    min-width: 0;
+    padding: 4px 8px;
+    font-size: 12px;
+}
+
+/* ----------------------------------------------------------- Statistics */
+.stats-controls {
+    margin-bottom: 12px;
+}
+
+.stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 12px;
+}
+
+.stats-grid .panel h3 {
+    margin-bottom: 10px;
+}
+
+#new-deck-text {
+    width: 100%;
+    font-family: var(--mono);
+    font-size: 12px;
+    resize: vertical;
+}
+
+#value-select {
+    width: 100%;
+}
+
+@media (max-width: 1024px) {
+    .around {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 720px) {
+    .tab {
+        flex: 1;
+        justify-content: center;
+        padding: 7px 6px;
+    }
+
+    .bulk-bar {
+        position: static;
+    }
+
+    .filter-row .select,
+    .filter-row #inventory-sort {
+        max-width: none;
+        flex: 1 1 130px;
+    }
+
+    .collection-list .inventory-card {
+        grid-template-columns: 20px 40px 1fr auto;
+        gap: 10px;
+    }
+
+    body.arena-view .collection-list .inventory-card {
+        grid-template-columns: 40px 1fr auto;
+        gap: 10px;
+    }
+
+    /* Three buttons one above the other: the name needs the room */
+    .collection-list .inventory-card-actions {
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .card-peek {
+        display: none;
+    }
+
+    /* Narrow screens keep the small photo: the name needs the room */
+    .collection-list .inventory-thumb {
+        width: 40px;
+        height: 56px;
+    }
+
+    .trade-row {
+        grid-template-columns: auto 1fr auto;
+        gap: 6px 10px;
+    }
+
+    .trade-row .trade-steps {
+        grid-column: 1 / -1;
+        justify-content: flex-start;
+    }
+
+    .trade-row.others-row {
+        grid-template-columns: auto 1fr auto;
+    }
+
+    .trade-row.others-collection {
+        grid-template-columns: 1fr auto;
+    }
+
+    .trade-row.spare-row {
+        grid-template-columns: 22px 22px auto 1fr auto;
+    }
+
+    .trade-row.spare-child-row {
+        grid-template-columns: 22px auto 1fr auto;
+    }
+
+    .spare-children {
+        margin-left: 12px;
+        padding-left: 6px;
+    }
+
+    .trade-row.spare-row .spare-quick-add,
+    .trade-row.spare-child-row .spare-quick-add {
+        grid-column: 1 / -1;
+        justify-self: start;
+    }
+
+    .deck-row {
+        grid-template-columns: auto 1fr auto;
+    }
+
+    .deck-row .result-numbers,
+    .deck-row .own {
+        display: none;
+    }
+}
+
+/* Scanned cards waiting on the scanner page */
+#scanned-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 0 12px;
+    font-size: 13px;
+}
+
+/* Printing picker (deck builder) */
+.printing-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 12px;
+}
+
+.printing {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px;
+    border: 2px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.printing:hover {
+    border-color: var(--accent);
+}
+
+.printing.is-current {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.printing img,
+.printing .no-image {
+    width: 100%;
+    aspect-ratio: 63 / 88;
+    border-radius: 7px;
+    object-fit: cover;
+    background: var(--surface-3);
+}
+
+.printing-set {
+    font-weight: 600;
+}
+
+.printing-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    color: var(--text-muted);
+}
+
+.mini-btn.printing-btn {
+    font-weight: 500;
+    font-size: 11px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
+.deck-filters {
+    margin-bottom: 12px;
+}
+
+/* An offer of Card Kingdom's to read with care: prices not updated for days (collection.js: buylistAge), or a worn copy, which it grades lower than the Near Mint quote shown */
+.inventory-price-each.is-old {
+    color: var(--warning);
+}

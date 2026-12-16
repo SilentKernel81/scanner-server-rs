@@ -1,0 +1,825 @@
+/* ============================================================================
+   The deck pages: /decks (the list, three tabs) and /decks/<id> (one deck).
+   Loaded after style.css and collection.css. The decks were a tab of the collection
+   page until 2026-10-13, and the rules for the parts that did not change - the result
+   rows of a search, the idea panels, the charts' bars, the printing picker - are still
+   in collection.css (its "Decks" section). This file has what the redesign added:
+   the tiles, the banner, the two views of a deck and the panel for adding cards.
+   For a screen with a pointer: buttons and pictures appear on pointing at a card.
+   ============================================================================ */
+
+/* ---------------------------------------------------------------- The list */
+
+.deck-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+}
+.deck-tools .deck-filters {
+    flex: 1;
+    margin: 0;
+}
+.deck-tools #deck-new {
+    margin-left: auto;
+}
+
+.deck-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 18px;
+}
+/* A deck: a card - its cover - and under it the deck's name, colours and how much is owned */
+.deck-grid .deck-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    text-decoration: none;
+}
+/* The card keeps a card's shape while its picture is on its way (and when there is none) */
+.deck-tile-card {
+    position: relative;
+    display: block;
+    aspect-ratio: 63 / 88;
+    border-radius: 4.6% / 3.3%;
+    background: linear-gradient(135deg, #334155, #1e293b);
+    box-shadow: var(--shadow-sm);
+    transition: transform 0.12s, box-shadow 0.12s;
+}
+.deck-tile:hover .deck-tile-card {
+    transform: translateY(-4px);
+    box-shadow: var(--shadow);
+}
+.deck-tile-card img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    object-fit: cover;
+}
+.deck-tile-empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 13px;
+}
+/* On a deck with two commanders: turns the cover to the other one. Also in a deck's banner */
+.deck-flip {
+    display: inline-grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    border-radius: 50%;
+    background: rgba(15, 23, 42, 0.78);
+    color: #fff;
+    cursor: pointer;
+}
+.deck-flip:hover {
+    background: var(--accent-solid);
+    border-color: #fff;
+}
+.deck-flip .icon {
+    width: 15px;
+    height: 15px;
+}
+.deck-tile-card .deck-flip {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+}
+.deck-hero .deck-flip {
+    width: 24px;
+    height: 24px;
+}
+.deck-tile-body {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 10px 2px 0;
+}
+.deck-tile-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+}
+.deck-tile-name {
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.deck-tile-meta {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 13px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.deck-tile-foot {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    color: var(--text-subtle);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* The tabs "What can I build?" and "Preconstructed decks": the panels they hold were laid
+   out side by side under the list; each has the page's width now */
+#deck-tab-precons .idea-panel {
+    max-width: none;
+}
+/* A preconstructed deck is a tile like a deck of your own, but not a link: a click shows
+   its cards. Until its cover is known the card carries the deck's name. */
+.precon-tile {
+    cursor: pointer;
+}
+.precon-tile .deck-tile-empty {
+    padding: 14px;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.35;
+    text-align: center;
+}
+#precon-more {
+    margin-top: 14px;
+}
+#deck-tab-precons .idea-list,
+#deck-tab-build .idea-list {
+    max-height: none;
+}
+
+/* ---------------------------------------------------------------- One deck */
+
+.deck-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+    color: var(--accent);
+    font-size: 14px;
+    text-decoration: none;
+}
+
+/* The banner: the commander's picture, darkened on the left where the text is */
+.deck-hero {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 16px 24px;
+    padding: 24px 28px;
+    border-radius: var(--radius-lg);
+    background: #1e293b center 22% / cover no-repeat;
+    color: #fff;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), var(--shadow);
+    isolation: isolate;
+}
+.deck-hero::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: linear-gradient(90deg, rgba(15, 23, 42, 0.93) 0%, rgba(15, 23, 42, 0.74) 48%, rgba(15, 23, 42, 0.28) 100%);
+}
+.deck-hero.no-art::before {
+    background: linear-gradient(135deg, #334155, #1e293b);
+}
+.deck-hero-main {
+    flex: 1 1 380px;
+    min-width: 0;
+}
+/* The name is a field (it can be changed) that looks like a heading until it is pointed at */
+.deck-hero .deck-name {
+    width: 100%;
+    max-width: 640px;
+    padding: 2px 6px;
+    margin-left: -6px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: #fff;
+    font: inherit;
+    font-size: 28px;
+    font-weight: 700;
+}
+.deck-hero .deck-name:hover,
+.deck-hero .deck-name:focus {
+    border-color: rgba(255, 255, 255, 0.45);
+    background: rgba(15, 23, 42, 0.45);
+    outline: none;
+}
+.deck-hero .deck-name:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+.deck-hero-sub {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 4px;
+    font-size: 14px;
+}
+.deck-hero .deck-format {
+    width: auto;
+    padding: 2px 26px 2px 8px;
+    border-color: rgba(255, 255, 255, 0.35);
+    background-color: rgba(15, 23, 42, 0.45);
+    color: #fff;
+    font-size: 13px;
+}
+.deck-hero .deck-format option {
+    color: var(--text);
+    background: var(--surface);
+}
+/* "Exact set" beside the format: only copies of the deck's own set count */
+.deck-hero .deck-exact {
+    border-color: rgba(255, 255, 255, 0.35);
+    background-color: rgba(15, 23, 42, 0.45);
+    color: #fff;
+    font-size: 13px;
+}
+.deck-hero .deck-exact[hidden] { display: none; }
+.deck-hero .deck-exact:has(input:checked) {
+    border-color: #fff;
+    background-color: rgba(37, 99, 235, 0.75);
+    color: #fff;
+}
+.deck-chip {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.92);
+}
+.deck-chip.ok { color: #166534; }
+.deck-chip.warn { color: #92400e; }
+.deck-chip.bad { color: #b91c1c; }
+/* The numbers: how many cards, what they are worth, how much of the deck is owned */
+.deck-hero .deck-totals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 28px;
+    margin-top: 14px;
+    color: rgba(255, 255, 255, 0.82);
+    font-size: 12px;
+}
+.deck-hero .deck-totals strong {
+    display: block;
+    color: #fff;
+    font-size: 22px;
+    font-variant-numeric: tabular-nums;
+}
+.deck-hero .deck-totals small {
+    font-size: 12px;
+    opacity: 0.85;
+}
+.deck-hero-side {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 12px;
+}
+.deck-actions,
+.deck-views {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+}
+/* On the picture: glass buttons; the one that matters most is solid */
+.deck-hero .btn {
+    border-color: rgba(255, 255, 255, 0.30);
+    background: rgba(15, 23, 42, 0.38);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    color: #fff;
+    box-shadow: none;
+}
+.deck-hero .btn:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.52);
+    background: rgba(255, 255, 255, 0.22);
+    color: #fff;
+}
+.deck-hero .btn-primary {
+    border-color: #fff;
+    background: #fff;
+    color: #1d4ed8;
+    font-weight: 600;
+}
+.deck-hero .btn-primary:hover:not(:disabled) {
+    border-color: #eff6ff;
+    background: #eff6ff;
+    color: #1e40af;
+}
+.deck-hero .segmented {
+    border-color: rgba(255, 255, 255, 0.28);
+    background: rgba(15, 23, 42, 0.48);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+.deck-hero .segmented button {
+    color: rgba(255, 255, 255, 0.82);
+}
+.deck-hero .segmented button:hover:not(.is-active) {
+    color: #fff;
+}
+.deck-hero .segmented button.is-active {
+    background: rgba(255, 255, 255, 0.95);
+    color: #1d4ed8;
+    box-shadow: none;
+}
+/* The menu behind "...": what is done seldom (buy list, duplicate, delete) */
+.deck-menu {
+    position: relative;
+}
+.deck-menu-list {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    min-width: 150px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+}
+.deck-menu-list button {
+    padding: 8px 12px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+}
+.deck-menu-list button:hover {
+    background: var(--surface-2);
+}
+.deck-menu-list button:focus-visible,
+.deck-flip:focus-visible,
+.deck-all:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+.deck-menu-list button.danger {
+    color: var(--danger);
+}
+
+.decks-page .deck-issues {
+    margin: 12px 0 0;
+}
+/* A legal deck says so in the banner: the green line under it would say it twice */
+.decks-page .deck-issues .issue.ok {
+    display: none;
+}
+
+/* The charts in one strip: mana curve, types, mana symbols */
+.deck-strip {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr 1fr;
+    gap: 28px;
+    margin: 14px 0;
+    padding: 18px 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm), var(--panel-inset);
+}
+.deck-strip:empty {
+    display: none;
+}
+
+/* ------------------------------------------------- A deck's cards: both views */
+
+.deck-group-title {
+    display: flex;
+    justify-content: space-between;
+    margin: 0 0 4px;
+    padding: 0 6px;
+    color: var(--text-subtle);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+/* Whether you own a card: a small sign, explained on pointing at it */
+.own-mark {
+    flex: 0 0 auto;
+    min-width: 16px;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+    cursor: help;
+}
+.own-mark.have { color: var(--success); opacity: 0.55; }
+.own-mark.shared { color: var(--info); }
+.own-mark.partly { color: var(--warning); }
+.own-mark.none { color: var(--danger); }
+
+/* --- Columns: the deck as a decklist on paper, in as many columns as fit --- */
+.deck-columns {
+    display: block;   /* the old builder laid its one long list out as a flex column */
+    max-height: none;
+    overflow: visible;
+    column-width: 310px;
+    column-gap: 28px;
+    padding: 18px 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm), var(--panel-inset);
+}
+.deck-columns .deck-group {
+    margin-bottom: 16px;
+    break-inside: avoid;
+}
+.deck-columns .deck-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    padding: 2px 6px;
+    border: 0;
+    border-radius: 6px;
+    font-size: 14px;
+}
+.deck-columns .deck-row:hover {
+    background: var(--accent-soft);
+}
+.deck-row-qty {
+    flex: 0 0 18px;
+    color: var(--text-subtle);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+.deck-row-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 500;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.deck-row-name.unknown {
+    color: var(--text-subtle);
+    font-style: italic;
+}
+.deck-row-cost {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+.deck-row-price {
+    flex: 0 0 auto;
+    min-width: 44px;
+    color: var(--text-subtle);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+/* The buttons take the place of the cost and the price while the line is pointed at */
+.deck-row-actions {
+    display: none;
+    flex: 0 0 auto;
+    gap: 3px;
+}
+.deck-columns .deck-row:hover .deck-row-actions,
+.deck-columns .deck-row:focus-within .deck-row-actions {
+    display: inline-flex;
+}
+.deck-columns .deck-row:hover .deck-row-price,
+.deck-columns .deck-row:hover .deck-row-cost,
+.deck-columns .deck-row:focus-within .deck-row-price,
+.deck-columns .deck-row:focus-within .deck-row-cost {
+    display: none;
+}
+.deck-row-actions .mini-btn {
+    min-width: 24px;
+    height: 24px;
+}
+
+/* --- Stacks: the cards themselves, overlapping, one stack per group --- */
+.deck-stacks {
+    display: flex;
+    flex-direction: row;
+    max-height: none;
+    align-items: flex-start;
+    gap: 12px;
+    padding-bottom: 24px;
+    overflow-x: auto;
+}
+.deck-stacks .deck-group {
+    flex: 1 1 0;
+    min-width: 150px;
+    max-width: 200px;
+    container-type: inline-size;   /* so that a card's height can be said from the stack's width */
+}
+/* A card in a stack shows its top strip - name and cost; the last one shows all of itself.
+   aspect-ratio keeps a card's shape before its picture has arrived */
+.stack-card {
+    position: relative;
+    display: block;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    background: none;
+    transition: margin 0.12s;
+}
+.stack-card:last-child {
+    height: auto;
+}
+.stack-card > img,
+.stack-card > .stack-card-name {
+    display: block;
+    width: 100%;
+    aspect-ratio: 63 / 88;
+    border-radius: 4.6% / 3.3%;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.stack-card > img {
+    position: absolute;
+    top: 0;
+    left: 0;
+}
+/* Under the picture, and all there is of a card without one: a card-shaped box with its name */
+.stack-card > .stack-card-name {
+    box-sizing: border-box;
+    padding: 7px 9px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
+}
+/* Pointed at (or reached with Tab): the card is pulled out of its stack, with its price and buttons */
+.deck-stacks .stack-card:hover,
+.deck-stacks .stack-card:focus-within {
+    z-index: 5;
+    margin-bottom: calc(100% * 88 / 63 - 32px + 34px);
+    background: none;
+}
+.deck-stacks .stack-card:last-child:hover,
+.deck-stacks .stack-card:last-child:focus-within {
+    margin-bottom: 34px;
+}
+.stack-card-qty,
+.stack-card-own {
+    position: absolute;
+    top: 5px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.88);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+}
+.stack-card-qty { right: 6px; }
+.stack-card-own { left: 6px; }
+.stack-card-own.own-mark { opacity: 1; }
+.stack-card-own.shared { color: #7dd3fc; }
+.stack-card-own.partly { color: #fcd34d; }
+.stack-card-own.none { color: #fca5a5; }
+.stack-card-foot {
+    position: absolute;
+    top: calc(100% + 2px);
+    left: 0;
+    right: 0;
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+/* The foot hangs under the whole card, which is taller than the strip a stacked card shows:
+   a card is as wide as its stack (100cqw, the stack being the container) and 88 / 63 as tall */
+.stack-card:not(:last-child) .stack-card-foot {
+    top: calc(100cqw * 88 / 63 + 2px);
+}
+.stack-card:hover .stack-card-foot,
+.stack-card:focus-within .stack-card-foot {
+    display: flex;
+}
+.stack-card .deck-row-actions {
+    display: inline-flex;
+}
+
+/* ------------------------------------------- The panel for adding cards */
+
+.add-drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    width: 420px;
+    max-width: 92vw;
+    padding: 16px 18px;
+    background: var(--surface);
+    box-shadow: -12px 0 30px rgba(0, 0, 0, 0.18);
+    transform: translateX(105%);
+    transition: transform 0.2s;
+}
+.add-drawer.show {
+    transform: none;
+}
+.add-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+}
+.add-drawer-head h2 {
+    margin: 0;
+    font-size: 18px;
+}
+/* Each of its three parts fills what is left of the panel's height and scrolls by itself */
+.add-drawer > [id^="side-"]:not([hidden]):not(.segmented) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+}
+.add-drawer .result-list {
+    flex: 1;
+}
+/* While the panel is open the deck keeps the rest of the width, so that both are seen at
+   once (on a screen too narrow for that, the panel lies over the deck) */
+@media (min-width: 1100px) {
+    body.adding .decks-page,
+    body.adding .topbar-inner {
+        margin-right: 420px;
+    }
+}
+
+/* The search fields were laid out for a wider side panel: here they share each row evenly */
+.add-drawer .filter-row {
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.add-drawer .filter-row .text-input {
+    flex: 1 1 150px;
+    min-width: 0;
+}
+.add-drawer .filter-row .select {
+    flex: 0 1 auto;
+}
+
+/* While a line is pointed at, its name keeps as much room as it can: the owned mark
+   steps aside too (it is in the name's tooltip-sized buttons' way, and says nothing new) */
+.deck-columns .deck-row:hover .own-mark,
+.deck-columns .deck-row:focus-within .own-mark {
+    display: none;
+}
+
+/* A deck without a commander has no name and no colours to show in the banner's second
+   line: the empty places must not hold a gap open before the format */
+.deck-hero-sub > span:empty {
+    display: none;
+}
+
+/* The card that is the deck's cover says so on its button */
+.mini-btn.is-on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+/* A deck's colours stay on one line beside its name; the name gives way (it has a tooltip-free
+   ellipsis, and the card above already says who the commander is) */
+.deck-tile-head > span:first-child {
+    min-width: 0;
+}
+.deck-tile-head > span:last-child {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+/* The card's picture beside the pointer is above everything, also the windows: a line in the
+   window with a preconstructed deck's cards shows its card too */
+.card-preview {
+    z-index: 3000;
+}
+
+/* The list for MTG Arena: as text, in a field it can be selected and copied from */
+.arena-text {
+    width: 100%;
+    margin-bottom: 8px;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.45;
+    resize: vertical;
+}
+
+
+/* ---- Decks of two kinds: the badge of an Arena deck, and the check in the Arena window ---- */
+
+.deck-kind-badge {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 9px;
+    background: #c2571a;          /* Arena's orange: told from the format and legality chips at a glance */
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+}
+
+/* On a tile the badge sits at the cover's bottom left so it never covers the card name */
+.deck-tile-card .deck-kind-badge {
+    position: absolute;
+    bottom: 8px;
+    left: 8px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+/* More wildcards needed than the account has */
+.wild-short {
+    color: var(--danger, #e5484d);
+    font-weight: 600;
+}
+
+.arena-check {
+    margin-top: 12px;
+}
+
+.arena-check .section-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 8px;
+}
+
+.arena-check-row {
+    margin: 4px 0;
+}
+
+.arena-check-row small {
+    opacity: 0.7;
+}
+
+/* The cards to craft: a wrapped list, long for a paper deck far from what Arena has */
+.arena-check-cards {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    max-height: 160px;
+    overflow-y: auto;
+    margin: 6px 0 8px;
+    font-size: 12px;
+}
+
+.arena-check-cards span {
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--surface-2);
+    border-left: 3px solid var(--text-subtle);      /* common */
+}
+
+.arena-check-cards .rarity-uncommon { border-left-color: var(--uncommon); }
+.arena-check-cards .rarity-rare { border-left-color: var(--rare); }
+.arena-check-cards .rarity-mythic { border-left-color: var(--mythic); }
+
+/* "What can I build?": from which collection, above the panels */
+.build-kind {
+    margin-bottom: 12px;
+}
+
+@media (max-width: 820px) {
+    .deck-strip {
+        grid-template-columns: 1fr;
+        gap: 16px;
+    }
+}
+
+/* Touch devices without hover: keep row action buttons accessible without hovering */
+@media (hover: none) {
+    .deck-columns .deck-row .deck-row-actions {
+        display: inline-flex;
+    }
+    .deck-columns .deck-row .deck-row-cost {
+        display: none;
+    }
+}

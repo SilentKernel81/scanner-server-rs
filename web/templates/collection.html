@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <title>Collection - Card Scanner</title>
+    {% include '_favicon.html' %}
+    {# Socket.IO's client, served from here and not from its CDN: the pages work on a network
+       without the internet. The version is in the file's name, so a new one needs no ?v= #}
+    <script src="{{ url_for('static', filename='js/vendor/socket.io-4.5.4.min.js') }}"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=72">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/collection.css') }}?v=42">
+</head>
+<body>
+    {% include '_icons.html' %}
+
+    {% set page = 'collection' %}
+    {% include '_topbar.html' %}
+
+    <main class="container collection">
+        <!-- ================= Inventory ================= -->
+        <section id="tab-inventory" class="tab-panel">
+            <!-- Arena view: when the digital collection is from, the wildcards, and the import -->
+            <div class="callout arena-bar" id="arena-bar" hidden>
+                <span id="arena-text"></span>
+                <span class="spacer"></span>
+                <button class="btn btn-small btn-primary" id="arena-import" title="Choose the Arena exporter's mtga_collection.json (your cards) and mtga_decks.json (your Arena decks) - both at once, or one at a time. What the last import brought of each is replaced; with the deck file, every Arena deck (also one made here) is replaced by the file's decks.">Import from Arena</button>
+                <input type="file" id="arena-file-input" accept=".json,application/json" multiple style="display: none;">
+            </div>
+            <div class="callout" id="scanned-notice" hidden>
+                <span id="scanned-text"></span>
+                <button class="btn btn-small btn-primary" id="scanned-add">Add to collection</button>
+            </div>
+            <div class="panel filter-panel">
+                <div class="filter-row filter-primary">
+                    <input type="search" id="filter-text" class="text-input filter-text" placeholder="Search, or set:HOB" title='Looks in name, set, type, rarity, location and tags. To look in one place only: set:HOB (the set code, whole), name:ring, type:elf, rarity:rare, tag:trade, loc:"Binder 2", finish:foil, number:14, qty:>4 (more than four copies), trade:jo (set aside for that trade). A minus in front leaves those out: -set:HOB'>
+                    <label class="chip-toggle" title="Turn the search around: show the cards that do NOT match what is typed (type set:HOB to see everything that is not from that set)"><input type="checkbox" id="filter-text-not"><span>Not</span></label>
+                    <div class="color-filter" id="filter-color-group">
+                        <div class="color-chips" id="filter-colors" title="Color identity"></div>
+                        <div class="segmented color-mode" id="filter-color-mode" title="How multiple selected colors match: AND = card has all selected colors, OR = card has any selected color">
+                            <button type="button" data-mode="and" class="is-active" title="Card has all selected colors">AND</button>
+                            <button type="button" data-mode="or" title="Card has any selected color">OR</button>
+                        </div>
+                    </div>
+                    <label class="chip-toggle" id="filter-free-label" title="Hide the cards that a deck already uses"><input type="checkbox" id="filter-free"><span>Not in a deck</span></label>
+                    <span class="price-range" title="Price of one copy">
+                        {{ price_symbol }} <input type="number" id="filter-price-min" class="text-input" min="0" step="0.5" placeholder="min">
+                        – <input type="number" id="filter-price-max" class="text-input" min="0" step="0.5" placeholder="max">
+                    </span>
+                    <button class="btn btn-small btn-danger" id="batch-remove" hidden title="Take these cards back out of the collection">Remove this batch</button>
+                    <button class="btn btn-small btn-ghost filter-clear-btn" id="filter-clear">Clear filters</button>
+                </div>
+                <div class="filter-row filter-dropdowns">
+                    <details class="multi-filter" id="filter-type" title="Type - tick several"><summary class="select"></summary><div class="multi-panel"></div></details>
+                    <details class="multi-filter" id="filter-rarity" title="Rarity - tick several"><summary class="select"></summary><div class="multi-panel"></div></details>
+                    <details class="multi-filter" id="filter-set" title="Set - tick several"><summary class="select"></summary><div class="multi-panel"></div></details>
+                    <details class="multi-filter" id="filter-finish" title="Finish - tick several"><summary class="select"></summary><div class="multi-panel"></div></details>
+                    <details class="multi-filter" id="filter-location" title="Location - tick several"><summary class="select"></summary><div class="multi-panel"></div></details>
+                    <details class="multi-filter" id="filter-tags" title="Tags - tick several: the cards that have any of them"><summary class="select"></summary><div class="multi-panel"></div></details>
+                    <select id="filter-added" class="select" title="When the cards were added to the collection"></select>
+                </div>
+                <div class="filter-row filter-chips" id="filter-chips" hidden></div>
+                <div class="filter-row filter-toolbar">
+                    <label class="chip-toggle" id="select-all-label" title="Select every card the filters show, to move, tag or delete them together. For a few in a row: tick the first, then hold Shift and tick the last"><input type="checkbox" id="select-all"><span>Select all</span></label>
+                    <span class="spacer"></span>
+                    <select id="inventory-sort" class="select" title="Sort">
+                        <option value="added">Last added to the collection</option>
+                        <option value="newest">Scanned: newest first</option>
+                        <option value="oldest">Scanned: oldest first</option>
+                        <option value="name">Name A–Z</option>
+                        <option value="price_desc">Price: high to low</option>
+                        <option value="price_asc">Price: low to high</option>
+                        <option value="value_desc">Total value (price × qty)</option>
+                        <option value="quantity_desc">Quantity: most first</option>
+                        <option value="rarity">Rarity: mythic first</option>
+                        <option value="set">Set and number</option>
+                    </select>
+                    <select id="inventory-page-size" class="select" title="How many cards a page shows"></select>
+                    <div class="segmented" id="view-switch">
+                        <button data-view="list" class="is-active" title="List"><svg class="icon"><use href="#i-list"/></svg></button>
+                        <button data-view="grid" title="Card images"><svg class="icon"><use href="#i-grid"/></svg></button>
+                    </div>
+                    <select id="export-select" class="select" title="Download your collection as a file for another site or app - with cards ticked or the list filtered, it asks which of them"></select>
+                    <button class="btn btn-small" id="import-button" onclick="document.getElementById('import-file-input').click()">Import</button>
+                    <input type="file" id="import-file-input" accept=".csv" style="display: none;">
+                </div>
+                <div class="filter-row inventory-summary-row">
+                    <span class="summary" id="inventory-summary"></span>
+                    <select id="sell-rate" class="select sell-rate-select" title="Store sell / trade-in percentage (applied to totals)">
+                        <option value="0">Sell %: Off</option>
+                        <option value="50">50%</option>
+                        <option value="55">55%</option>
+                        <option value="60">60%</option>
+                        <option value="65">65%</option>
+                        <option value="70" selected>70%</option>
+                        <option value="75">75%</option>
+                        <option value="80">80%</option>
+                        <option value="85">85%</option>
+                        <option value="90">90%</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Shown while entries are selected -->
+            <div class="bulk-bar" id="bulk-bar" hidden>
+                <strong id="bulk-count"></strong>
+                <button class="btn btn-small" data-bulk="location">Move to location</button>
+                <button class="btn btn-small" data-bulk="add_tag">Add tag</button>
+                <button class="btn btn-small" data-bulk="remove_tag">Remove tag</button>
+                <button class="btn btn-small" data-bulk="condition">Set condition</button>
+                <button class="btn btn-small" data-bulk="deck" id="bulk-deck">Add to deck</button>
+                <button class="btn btn-small" data-bulk="trade" title="Keep these cards for a trade: they stay in your collection until you confirm it on the Trades tab">Set aside for trade</button>
+                <button class="btn btn-small btn-danger" data-bulk="delete">Delete</button>
+                <span class="spacer"></span>
+                <button class="btn btn-small btn-ghost" id="bulk-all">Select all shown</button>
+                <button class="btn btn-small btn-ghost" id="bulk-none">Clear selection</button>
+            </div>
+
+            <div id="inventory-list" class="inventory-list collection-list">
+                <div class="empty-state">Loading inventory...</div>
+            </div>
+            <div class="more-row pager" id="inventory-pager" hidden>
+                <button class="btn btn-small" id="page-first" title="First page">«</button>
+                <button class="btn btn-small" id="page-prev">‹ Previous</button>
+                <span class="summary" id="page-text"></span>
+                <button class="btn btn-small" id="page-next">Next ›</button>
+                <button class="btn btn-small" id="page-last" title="Last page">»</button>
+            </div>
+        </section>
+
+
+        <!-- A delete or a bulk change waits here for a few seconds (collection.js: changeLater) -->
+        <div class="undo-bar" id="undo-bar" hidden>
+            <span id="undo-text"></span>
+            <button class="btn btn-small" id="undo-button" title="Ctrl+Z">Undo</button>
+            <span class="undo-time" id="undo-time"></span>
+        </div>
+
+        <!-- ================= Trades ================= -->
+        <section id="tab-trades" class="tab-panel" hidden>
+            <div class="panel trades-header">
+                <div class="trades-nav-row">
+                    <h2>Trades</h2>
+                    <div class="segmented trades-subtabs" id="trades-views" role="tablist">
+                        <button type="button" data-trade-view="open" class="is-active">Open trades <span class="tab-count" id="trades-open-count" hidden></span></button>
+                        <button type="button" data-trade-view="find">Find cards</button>
+                        <button type="button" data-trade-view="others">Other collections &amp; Buy list <span class="tab-count" id="trades-others-count" hidden></span></button>
+                        <button type="button" data-trade-view="history">History <span class="tab-count" id="trades-done-count" hidden></span></button>
+                    </div>
+                </div>
+                <p class="hint trades-blurb" id="trades-blurb">Cards set aside for a trade stay in your collection, marked, until you confirm the trade - only then are they removed.</p>
+            </div>
+
+            <!-- Sub-view 1: Open trades -->
+            <div id="trades-view-open" class="trades-view">
+                <div id="trades-open"></div>
+            </div>
+
+            <!-- Sub-view 2: Instant local finder for cards to sell or trade -->
+            <div id="trades-view-find" class="trades-view" hidden>
+                <div class="panel spare-panel" id="spare-panel">
+                    <div class="filter-row spare-presets-row">
+                        <div class="segmented spare-presets" id="spare-presets" role="group" aria-label="Quick filters">
+                            <button type="button" data-preset="free" class="is-active" title="Free copies of cards that none of your decks uses">Not in a deck</button>
+                            <button type="button" data-preset="extra1" title="Cards where you have more than 1 free copy (keeps 1 copy in your collection)">Extra copies (keep 1)</button>
+                            <button type="button" data-preset="extra4" title="Cards where you have more than 4 free copies (keeps a playset of 4)">Extra copies (keep 4)</button>
+                            <button type="button" data-preset="buylist" title="Free copies with an active Card Kingdom buylist offer">Buylist offers</button>
+                            <button type="button" data-preset="all" title="Every card with free copies not already held in a trade">All free</button>
+                        </div>
+                    </div>
+                    <div class="filter-row">
+                        <input type="search" id="spare-search" class="text-input filter-text" placeholder="Search name, set:HOB, tag:trade, rarity:rare…" title='Looks in name, set, type, rarity, location and tags. Supports set:, name:, type:, rarity:, tag:, loc:, finish:, qty: and -term'>
+                        <span class="price-range" title="Minimum price of one copy">
+                            {{ price_symbol }} <input type="number" id="spare-min-price" class="text-input" min="0" step="0.5" placeholder="min">
+                        </span>
+                        <select id="spare-location" class="select" title="Only the cards in one place - a binder, a box - or all"></select>
+                        <select id="spare-tag" class="select" title="Only cards with this tag" hidden></select>
+                        <select id="spare-sort" class="select" title="Order of the cards">
+                            <option value="value_desc">Total value: high to low</option>
+                            <option value="price_desc">Single price: high to low</option>
+                            <option value="buylist_desc">Buylist offer: high to low</option>
+                            <option value="copies_desc">Most copies</option>
+                            <option value="name">Name A–Z</option>
+                        </select>
+                        <button type="button" class="btn btn-small btn-ghost" id="spare-clear" hidden>Clear</button>
+                    </div>
+                    <div class="filter-row spare-action-row">
+                        <label class="chip-toggle"><input type="checkbox" id="spare-all"><span>Select all</span></label>
+                        <span class="summary" id="spare-summary"></span>
+                        <span class="spacer"></span>
+                        <button type="button" class="btn btn-small btn-primary" id="spare-aside" disabled>Set aside for a trade</button>
+                    </div>
+                    <div class="trade-cards" id="spare-list"></div>
+                    <div class="filter-row spare-pager" id="spare-pager" hidden>
+                        <span class="summary" id="spare-page-info"></span>
+                        <span class="spacer"></span>
+                        <button type="button" class="btn btn-small" id="spare-prev">Previous</button>
+                        <button type="button" class="btn btn-small" id="spare-next">Next</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Sub-view 3: Other people's collections & Buy list -->
+            <div id="trades-view-others" class="trades-view" hidden>
+                <div class="panel others-panel" id="others-panel">
+                    <div class="section-head">
+                        <h3 class="section-title">Other people's collections</h3>
+                    </div>
+                    <p class="hint">Import someone else's collection file (this app's export, Moxfield or ManaBox) under their name to browse it. From there, <strong>Receive</strong> puts a card in a trade as something you would get, and <strong>Buy</strong> puts it on your buy list. Nothing here is part of your collection or its backups.</p>
+                    <div class="filter-row">
+                        <input type="text" id="others-name" class="text-input" maxlength="60" placeholder="Whose collection is it?" title="A name for this collection, for example the person's">
+                        <button class="btn btn-small btn-primary" id="others-import" title="Choose a .csv file: this app's export, Moxfield's or ManaBox's">Import a CSV…</button>
+                        <input type="file" id="others-file" accept=".csv" style="display: none;">
+                    </div>
+                    <div id="others-list"></div>
+                    <div id="others-browse" hidden>
+                        <div class="filter-row">
+                            <strong id="others-title"></strong>
+                            <input type="search" id="others-search" class="text-input" placeholder="Search name, set, type, rarity">
+                            <select id="others-sort" class="select" title="Order of the cards">
+                                <option value="name">Name</option>
+                                <option value="price">Value of all its copies</option>
+                                <option value="price_each">Price of one</option>
+                                <option value="set">Set and number</option>
+                                <option value="quantity">Most copies</option>
+                            </select>
+                            <span class="summary" id="others-summary"></span>
+                            <span class="spacer"></span>
+                            <button class="btn btn-small" id="others-prev">Previous</button>
+                            <button class="btn btn-small" id="others-next">Next</button>
+                            <button class="btn btn-small btn-ghost" id="others-close">Close</button>
+                        </div>
+                        <div class="trade-cards" id="others-cards"></div>
+                    </div>
+                </div>
+                <div class="panel others-panel" id="buy-panel">
+                    <div class="section-head">
+                        <h3 class="section-title">Buy list <span class="summary" id="buy-summary"></span></h3>
+                    </div>
+                    <div class="filter-row">
+                        <select id="buy-export" class="select" title="Download the whole list as a file for another site or app"></select>
+                        <span class="spacer"></span>
+                        <button class="btn btn-small btn-ghost" id="buy-clear">Empty the list</button>
+                    </div>
+                    <div id="buy-list"></div>
+                </div>
+            </div>
+
+            <!-- Sub-view 4: Confirmed trade history -->
+            <div id="trades-view-history" class="trades-view" hidden>
+                <div id="trades-done"></div>
+            </div>
+        </section>
+
+        <!-- ================= Statistics ================= -->
+        <section id="tab-stats" class="tab-panel" hidden>
+            <div class="inventory-stats" id="stats-tiles"></div>
+            <div class="filter-row stats-controls">
+                <span class="hint">Bars show</span>
+                <div class="segmented" id="stats-measure">
+                    <button data-measure="value" class="is-active">Value</button>
+                    <button data-measure="cards">Cards</button>
+                </div>
+            </div>
+            <div class="stats-grid" id="stats-grid"></div>
+        </section>
+    </main>
+
+    {% include '_value_dialog.html' %}
+
+    <!-- A picture of a trade's cards for a sale post: 3 x 3 scans with their names, drawn in the
+         browser (collection.js: openSalePicture) -->
+    <div id="sale-modal" class="modal" role="dialog" aria-modal="true">
+        <div class="modal-content sale-modal">
+            <div class="modal-header">
+                <h2 id="sale-title">Picture for a sale</h2>
+                <button type="button" class="close" aria-label="Close" onclick="closeSalePicture()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p class="hint">Tick the scans to show - nine cards a picture, more make several pictures. A <strong>click on a card in the picture turns it upside down</strong> (some scans are). A card without a scan shows Scryfall's picture of its printing; <span class="sale-small-badge">low res</span> marks a scan kept only as a small copy.</p>
+                <div class="filter-row">
+                    <select id="sale-background" class="select" title="The colour around the cards">
+                        <option value="dark">Dark background</option>
+                        <option value="light">White background</option>
+                        <option value="grey">Grey background</option>
+                    </select>
+                    <select id="sale-size" class="select" title="How large the picture is">
+                        <option value="facebook">2048 px (what Facebook keeps)</option>
+                        <option value="full">Full size (about 2770 × 4240 px)</option>
+                    </select>
+                    <span class="summary" id="sale-summary"></span>
+                    <span class="spacer"></span>
+                    <button class="btn btn-small" id="sale-previous" title="Previous picture">&#8249;</button>
+                    <span class="summary" id="sale-page"></span>
+                    <button class="btn btn-small" id="sale-next" title="Next picture">&#8250;</button>
+                    <button class="btn btn-small btn-primary" id="sale-download">Download</button>
+                    <button class="btn btn-small" id="sale-download-all" title="Every picture, one file each">Download all</button>
+                </div>
+                <div class="sale-layout">
+                    <div class="sale-tiles" id="sale-tiles"></div>
+                    <div class="sale-preview"><canvas id="sale-canvas" title="A click on a card turns it upside down"></canvas></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Card image beside the row under the mouse -->
+    <div id="card-preview" class="card-preview" hidden>
+        <img class="card-preview-front" alt="">
+        <img class="card-preview-back" alt="" hidden>
+    </div>
+
+    {% include '_dialogs.html' %}
+
+    <script src="{{ url_for('static', filename='js/common.js') }}?v=33"></script>
+    <script src="{{ url_for('static', filename='js/library.js') }}?v=10"></script>
+    <script src="{{ url_for('static', filename='js/collection.js') }}?v=94"></script>
+</body>
+</html>

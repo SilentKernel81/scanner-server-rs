@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Card Scanner Station
+Comment=Camera station that captures cards and sends them to a Card Scanner server
+Exec=mtg-scanner-station
+Icon=mtg-scanner-station
+Categories=Utility;
+Terminal=false

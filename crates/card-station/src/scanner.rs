@@ -1,0 +1,768 @@
+use crate::camera::{decode_frame, encode_jpeg, UsbCamera};
+use crate::config::{camera_index_from, StationRuntimeConfig};
+use crate::corner_net::CornerNet;
+use crate::detector::{warp_card, Detection, ObjectDetector};
+use card_cv::geom::Point;
+use card_cv::img::{laplacian_variance, laplacian_variance_rgb_roi, resize_area_rgb, ImgRgb};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub struct CapturedCard {
+    pub image_path: PathBuf,
+    pub foil_is_image: bool,
+}
+
+#[derive(Clone)]
+pub struct SharedScanner {
+    pub state: Arc<Mutex<ScannerState>>,
+    pub cfg: Arc<StationRuntimeConfig>,
+    pub camera_source: Arc<Mutex<String>>,
+}
+
+pub struct ScannerState {
+    pub camera_open: bool,
+    pub camera_error: Option<String>,
+    pub frame_rate: f64,
+    pub frame_id: u64,
+    pub preview_wanted: bool,
+    pub wake_until: Instant,
+
+    // Controls / settings mirrored with server
+    pub auto_capture_enabled: bool,
+    pub fast_scan_mode: bool,
+    pub card_under_review: bool,
+    pub capture_pending: bool,
+    pub require_drop_signal: bool,
+    pub enable_detection: bool,
+    pub debug_trace_enabled: bool,
+    pub rotation: i32,
+    pub refocus_every: i32,
+    pub refocus_on_drop: f64,
+    pub fixed_area_enabled: bool,
+    pub fixed_area: Option<[f64; 4]>,
+    pub required_stable_frames: usize,
+    pub auto_capture_delay: f64,
+    pub focus_locked_value: Option<i64>,
+    pub focus_range: Option<(i64, i64)>,
+    pub focus_sweep_running: bool,
+    pub focus_probe_running: bool,
+
+    // Detection & settling
+    pub card_detected: bool,
+    pub stable_frames: usize,
+    pub awaiting_new_card: bool,
+    pub card_in_focus: bool,
+    pub missing_frames: usize,
+    pub last_auto_capture: Option<Instant>,
+    pub settled_corners: Option<[Point; 4]>,
+    pub last_detection: Option<Detection>,
+    pub current_frame: Option<ImgRgb>,
+    pub whole_frame: Option<ImgRgb>,
+    pub latest_raw_mjpg: Option<Vec<u8>>,
+    pub half_res: bool,
+    pub latest_preview_jpeg: Option<(u64, Vec<u8>)>,
+
+    // Pending commands for the capture thread
+    pub pending_autofocus: Option<bool>,
+    pub pending_focus_pos: Option<i64>,
+    pub pending_reset_focus: bool,
+    pub capture_number: u64,
+}
+
+impl SharedScanner {
+    pub fn new(cfg: StationRuntimeConfig, camera_source: String) -> Self {
+        let state = ScannerState {
+            camera_open: false,
+            camera_error: Some("Initializing camera...".to_string()),
+            frame_rate: cfg.fps as f64,
+            frame_id: 0,
+            preview_wanted: false,
+            wake_until: Instant::now(),
+            auto_capture_enabled: false,
+            fast_scan_mode: true,
+            card_under_review: false,
+            capture_pending: false,
+            require_drop_signal: false,
+            enable_detection: true,
+            debug_trace_enabled: false,
+            rotation: cfg.rotate,
+            refocus_every: cfg.refocus_every,
+            refocus_on_drop: cfg.refocus_on_drop,
+            fixed_area_enabled: false,
+            fixed_area: None,
+            required_stable_frames: cfg.fast_scan_stability_frames,
+            auto_capture_delay: cfg.auto_capture_delay,
+            focus_locked_value: None,
+            focus_range: None,
+            focus_sweep_running: false,
+            focus_probe_running: false,
+            card_detected: false,
+            stable_frames: 0,
+            awaiting_new_card: false,
+            card_in_focus: false,
+            missing_frames: 0,
+            last_auto_capture: None,
+            settled_corners: None,
+            last_detection: None,
+            current_frame: None,
+            whole_frame: None,
+            latest_raw_mjpg: None,
+            half_res: false,
+            latest_preview_jpeg: None,
+            pending_autofocus: None,
+            pending_focus_pos: None,
+            pending_reset_focus: false,
+            capture_number: 0,
+        };
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            cfg: Arc::new(cfg),
+            camera_source: Arc::new(Mutex::new(camera_source)),
+        }
+    }
+
+    /// Wake the capture loop and wait briefly for one fresh decoded frame if currently idle.
+    pub fn wake_for_frame(&self, timeout_ms: u64, wake_secs: f64) {
+        let (was_idle, start_id) = {
+            let mut st = self.state.lock().unwrap();
+            let idle = !st.preview_wanted
+                && !st.auto_capture_enabled
+                && !st.focus_sweep_running
+                && !st.focus_probe_running
+                && !st.capture_pending
+                && st.current_frame.is_some()
+                && Instant::now() >= st.wake_until;
+            let target = Instant::now() + Duration::from_secs_f64(wake_secs);
+            if target > st.wake_until {
+                st.wake_until = target;
+            }
+            (idle, st.frame_id)
+        };
+        if !was_idle {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        while Instant::now() < deadline {
+            {
+                let st = self.state.lock().unwrap();
+                if st.frame_id != start_id || !st.camera_open {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub fn get_detection_status(&self) -> Value {
+        let st = self.state.lock().unwrap();
+        json!({
+            "detected": st.card_detected,
+            "stable_frames": st.stable_frames,
+            "required_frames": st.required_stable_frames,
+            "is_stable": st.stable_frames >= st.required_stable_frames,
+            "awaiting_new_card": st.awaiting_new_card && st.auto_capture_enabled,
+            "in_focus": st.card_in_focus,
+            "focusing": st.focus_sweep_running,
+            "capturing": st.capture_pending,
+            "camera_error": st.camera_error,
+        })
+    }
+
+    pub fn state_payload(&self, dropper_state: Value, auto_capture_revision: Option<Value>) -> Value {
+        let st = self.state.lock().unwrap();
+        let mut obj = json!({
+            "camera_type": if st.camera_open { Value::String("usb".into()) } else { Value::Null },
+            "camera_error": st.camera_error,
+            "rotation": st.rotation,
+            "refocus_every": st.refocus_every,
+            "refocus_on_drop": st.refocus_on_drop,
+            "fixed_area_enabled": st.fixed_area_enabled,
+            "fixed_area": st.fixed_area,
+            "focus_locked_value": st.focus_locked_value,
+            "focus_sweep_running": st.focus_sweep_running,
+            "focus_probe_running": st.focus_probe_running,
+            "enable_detection": st.enable_detection,
+            "auto_capture_enabled": st.auto_capture_enabled,
+            "card_under_review": st.card_under_review,
+            "capture_pending": st.capture_pending,
+            "stable_frames": st.stable_frames,
+            "dropper_state": dropper_state,
+        });
+        if let Some(rev) = auto_capture_revision {
+            obj["auto_capture_revision"] = rev;
+        }
+        obj
+    }
+
+    pub fn get_whole_picture_jpeg(&self) -> Option<Vec<u8>> {
+        self.wake_for_frame(500, 2.0);
+        let (raw_opt, frame_opt) = {
+            let st = self.state.lock().unwrap();
+            (st.latest_raw_mjpg.clone(), st.whole_frame.clone())
+        };
+        if let Some(raw) = raw_opt {
+            return Some(raw);
+        }
+        encode_jpeg(&frame_opt?, 80)
+    }
+
+    pub fn capture_now(&self) -> Option<(u64, CapturedCard)> {
+        self.wake_for_frame(500, 2.0);
+        let (num, frame_opt, raw_mjpg, half_res, rotation, det_opt, fixed_active, fixed_area) = {
+            let mut st = self.state.lock().unwrap();
+            st.capture_number += 1;
+            st.awaiting_new_card = true;
+            st.stable_frames = 0;
+            (
+                st.capture_number,
+                st.current_frame.clone(),
+                st.latest_raw_mjpg.clone(),
+                st.half_res,
+                st.rotation,
+                st.last_detection.clone(),
+                st.fixed_area_enabled && st.fixed_area.is_some() && st.enable_detection,
+                st.fixed_area,
+            )
+        };
+        let mut frame = frame_opt?;
+        let mut det_opt = det_opt;
+        // Re-decode the full-resolution MJPEG for capture when live tracking ran at half resolution.
+        if half_res {
+            if let Some(raw) = raw_mjpg {
+                if let Some(full_whole) = decode_frame(&raw, 0, 0, true) {
+                    let full_cropped = apply_crop(&full_whole, self.cfg.crop);
+                    let full_frame = if rotation != 0 {
+                        full_cropped.rotate_cw(rotation)
+                    } else {
+                        full_cropped
+                    };
+                    let sx = full_frame.w as f32 / frame.w.max(1) as f32;
+                    let sy = full_frame.h as f32 / frame.h.max(1) as f32;
+                    if let Some(ref mut d) = det_opt {
+                        for p in &mut d.corners {
+                            p.x *= sx;
+                            p.y *= sy;
+                        }
+                        d.bbox = (
+                            ((d.bbox.0 as f32 * sx).round() as usize).min(full_frame.w),
+                            ((d.bbox.1 as f32 * sy).round() as usize).min(full_frame.h),
+                            ((d.bbox.2 as f32 * sx).round() as usize).min(full_frame.w),
+                            ((d.bbox.3 as f32 * sy).round() as usize).min(full_frame.h),
+                        );
+                    }
+                    frame = full_frame;
+                }
+            }
+        }
+        let (card_img, foil_is_image) = if fixed_active {
+            if let Some(area) = fixed_area {
+                let x1 = (area[0] * frame.w as f64).round() as usize;
+                let y1 = (area[1] * frame.h as f64).round() as usize;
+                let x2 = (area[2] * frame.w as f64).round() as usize;
+                let y2 = (area[3] * frame.h as f64).round() as usize;
+                if x2 > x1 + 16 && y2 > y1 + 16 {
+                    (frame.crop(x1, y1, x2 - x1, y2 - y1), false)
+                } else {
+                    (frame, false)
+                }
+            } else {
+                (frame, false)
+            }
+        } else if let Some(det) = det_opt {
+            if let Some(warped) = warp_card(&frame, det.corners) {
+                (warped, true)
+            } else {
+                let (x1, y1, x2, y2) = det.bbox;
+                (frame.crop(x1, y1, x2.saturating_sub(x1), y2.saturating_sub(y1)), false)
+            }
+        } else {
+            (frame, false)
+        };
+
+        let _ = std::fs::create_dir_all(&self.cfg.captures_dir);
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let path = self.cfg.captures_dir.join(format!("card_{num}_{ts}.jpg"));
+        let jpeg = encode_jpeg(&card_img, 95)?;
+        if std::fs::write(&path, jpeg).is_err() {
+            return None;
+        }
+        Some((
+            num,
+            CapturedCard {
+                image_path: path,
+                foil_is_image,
+            },
+        ))
+    }
+
+    /// Blocking capture loop thread. Calls `on_auto_capture()` whenever a card settles and is ready,
+    /// and `on_focus_locked(pos)` whenever a focus sweep locks onto a focus position.
+    pub fn run_capture_thread<F, G>(
+        self,
+        shutdown: Arc<std::sync::atomic::AtomicBool>,
+        on_auto_capture: F,
+        on_focus_locked: G,
+    ) where
+        F: Fn() + Send + 'static,
+        G: Fn(i64) + Send + 'static,
+    {
+        let neural = CornerNet::load(&self.cfg.neural, &self.cfg.top_dir);
+        let detector = ObjectDetector::new(self.cfg.allow_landscape, neural);
+
+        let mut camera: Option<UsbCamera> = None;
+        let mut last_frame_at: Option<Instant> = None;
+        let mut next_process_at: Option<Instant> = None;
+        let mut last_preview_encoded: Option<Instant> = None;
+        let mut was_idle = false;
+        let mut prev_corners: Option<[Point; 4]> = None;
+        let active_interval = Duration::from_secs_f64(1.0 / (self.cfg.fps.max(1) as f64));
+        let preview_only_interval = Duration::from_secs_f64(1.0 / (self.cfg.fps.clamp(1, 10) as f64));
+        let pacing_slack = Duration::from_millis(3);
+
+        while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            // Open camera if not open
+            if camera.is_none() {
+                let source = self.camera_source.lock().unwrap().clone();
+                match camera_index_from(&source).and_then(|idx| {
+                    UsbCamera::open(idx, self.cfg.resolution.0, self.cfg.resolution.1, self.cfg.fps)
+                }) {
+                    Ok(cam) => {
+                        let mut st = self.state.lock().unwrap();
+                        st.camera_open = true;
+                        st.camera_error = None;
+                        st.focus_range = cam.focus_range;
+                        if let Some(pos) = st.focus_locked_value {
+                            if cam.focus_range.is_some() {
+                                cam.set_autofocus(false);
+                                cam.set_focus_absolute(pos);
+                            } else {
+                                st.focus_locked_value = None;
+                            }
+                        }
+                        tracing::info!(
+                            "USB camera opened ({}x{}, mjpg={}, focus_range={:?})",
+                            cam.width,
+                            cam.height,
+                            cam.is_mjpg,
+                            cam.focus_range
+                        );
+                        camera = Some(cam);
+                    }
+                    Err(e) => {
+                        let mut st = self.state.lock().unwrap();
+                        st.camera_open = false;
+                        if st.camera_error.as_deref() != Some(e.as_str()) {
+                            tracing::warn!("No camera: {e} - waiting");
+                        }
+                        st.camera_error = Some(e);
+                        drop(st);
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+                }
+            }
+
+            let cam = camera.as_mut().unwrap();
+
+            // Apply pending focus control commands
+            let mut run_sweep_range: Option<(i64, i64)> = None;
+            {
+                let mut st = self.state.lock().unwrap();
+                if let Some(af) = st.pending_autofocus.take() {
+                    if af {
+                        cam.set_autofocus(true);
+                        st.focus_locked_value = None;
+                    } else if let Some(range) = cam.focus_range {
+                        if st.focus_locked_value.is_none() {
+                            st.focus_sweep_running = true;
+                            run_sweep_range = Some(range);
+                        } else {
+                            cam.set_autofocus(false);
+                        }
+                    } else {
+                        cam.set_autofocus(false);
+                    }
+                }
+                if let Some(pos) = st.pending_focus_pos.take() {
+                    run_sweep_range = None;
+                    st.focus_sweep_running = false;
+                    cam.set_autofocus(false);
+                    cam.set_focus_absolute(pos);
+                    st.focus_locked_value = Some(pos);
+                }
+                if st.pending_reset_focus {
+                    st.pending_reset_focus = false;
+                    run_sweep_range = None;
+                    st.focus_sweep_running = false;
+                    cam.set_autofocus(true);
+                    st.focus_locked_value = None;
+                }
+            }
+
+            if let Some((fmin, fmax)) = run_sweep_range {
+                let rotation = self.state.lock().unwrap().rotation;
+                let locked = run_focus_sweep(cam, fmin, fmax, self.cfg.crop, rotation, &shutdown);
+                {
+                    let mut st = self.state.lock().unwrap();
+                    st.focus_sweep_running = false;
+                    if let Some(pos) = locked {
+                        st.focus_locked_value = Some(pos);
+                    }
+                }
+                if let Some(pos) = locked {
+                    tracing::info!("Focus sweep locked at {pos} (range {fmin}..={fmax})");
+                    on_focus_locked(pos);
+                }
+                next_process_at = None;
+                continue;
+            }
+
+            // Idle drain when nobody watches preview and scanning is off
+            let (is_idle, auto_cap_on) = {
+                let st = self.state.lock().unwrap();
+                let idle = !st.preview_wanted
+                    && !st.auto_capture_enabled
+                    && !st.focus_sweep_running
+                    && !st.focus_probe_running
+                    && !st.capture_pending
+                    && st.current_frame.is_some()
+                    && Instant::now() >= st.wake_until;
+                (idle, st.auto_capture_enabled)
+            };
+            if is_idle {
+                if !was_idle {
+                    tracing::info!("Camera entering idle mode (preview off, scanning off)");
+                    was_idle = true;
+                }
+                last_frame_at = None;
+                next_process_at = None;
+                if cam.drain_one().is_err() {
+                    camera = None;
+                    let mut st = self.state.lock().unwrap();
+                    st.camera_open = false;
+                    st.camera_error = Some("Camera read failed".to_string());
+                } else {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                continue;
+            }
+            if was_idle {
+                tracing::info!("Camera waking up (auto_capture={auto_cap_on})");
+                was_idle = false;
+            }
+
+            let raw = match cam.next_raw() {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!("Camera read error ({e}) - reopening");
+                    camera = None;
+                    let mut st = self.state.lock().unwrap();
+                    st.camera_open = false;
+                    st.camera_error = Some(e);
+                    continue;
+                }
+            };
+
+            let now = Instant::now();
+            let target_interval = if auto_cap_on {
+                active_interval
+            } else {
+                preview_only_interval
+            };
+            if let Some(next_at) = next_process_at {
+                if now + pacing_slack < next_at {
+                    continue;
+                }
+            }
+            next_process_at = Some(now + target_interval);
+
+            let Some(decoded) = decode_frame(&raw, cam.width, cam.height, cam.is_mjpg) else {
+                continue;
+            };
+            let use_half = cam.is_mjpg && decoded.w >= 1920;
+            let whole = if use_half {
+                decoded.downsample_2x()
+            } else {
+                decoded
+            };
+
+            let (rotation, enable_det, preview_wanted) = {
+                let st = self.state.lock().unwrap();
+                (st.rotation, st.enable_detection, st.preview_wanted)
+            };
+
+            let cropped = apply_crop(&whole, self.cfg.crop);
+            let frame = if rotation != 0 {
+                cropped.rotate_cw(rotation)
+            } else {
+                cropped
+            };
+
+            if let Some(prev_t) = last_frame_at {
+                let dt = now.duration_since(prev_t).as_secs_f64();
+                if dt > 0.0 && dt < 0.5 {
+                    let mut st = self.state.lock().unwrap();
+                    st.frame_rate += 0.1 * (1.0 / dt - st.frame_rate);
+                }
+            }
+            last_frame_at = Some(now);
+
+            let det = if enable_det {
+                detector.detect(&frame, prev_corners)
+            } else {
+                None
+            };
+            prev_corners = det.as_ref().map(|d| d.corners);
+
+            // Compute sharpness on card ROI only (avoids whole-frame grayscale conversion)
+            let mut trigger_capture = false;
+            let sharpness = match &det {
+                Some(d) => {
+                    let (x1, y1, x2, y2) = d.bbox;
+                    let mx = (x2.saturating_sub(x1)) / 8;
+                    let my = (y2.saturating_sub(y1)) / 8;
+                    laplacian_variance_rgb_roi(
+                        &frame,
+                        (x1 + mx, y1 + my, x2.saturating_sub(mx), y2.saturating_sub(my)),
+                    )
+                }
+                None => 0.0,
+            };
+
+            let should_encode_preview = preview_wanted
+                && last_preview_encoded.is_none_or(|t| t.elapsed() >= Duration::from_millis(95));
+            let preview_jpeg = if should_encode_preview {
+                last_preview_encoded = Some(Instant::now());
+                let max_h = 540usize;
+                let mut prev = if frame.h > max_h {
+                    let nw = (frame.w * max_h / frame.h).max(16);
+                    resize_area_rgb(&frame, nw, max_h)
+                } else {
+                    frame.clone()
+                };
+                if let Some(ref d) = det {
+                    let sx = prev.w as f32 / frame.w as f32;
+                    let sy = prev.h as f32 / frame.h as f32;
+                    draw_quad_outline(&mut prev, &d.corners, sx, sy, [0, 230, 118]);
+                }
+                encode_jpeg(&prev, 72)
+            } else {
+                None
+            };
+
+            {
+                let mut st = self.state.lock().unwrap();
+                st.frame_id += 1;
+                let fid = st.frame_id;
+                st.half_res = use_half;
+                st.latest_raw_mjpg = if cam.is_mjpg { Some(raw) } else { None };
+                st.whole_frame = Some(whole);
+                st.current_frame = Some(frame);
+                if let Some(jpg) = preview_jpeg {
+                    st.latest_preview_jpeg = Some((fid, jpg));
+                }
+
+                if let Some(d) = det {
+                    st.missing_frames = 0;
+                    st.card_detected = true;
+                    st.card_in_focus = sharpness >= self.cfg.min_sharpness;
+
+                    let still = if let Some(prev_c) = st.settled_corners {
+                        let size = d.corners[0].dist(d.corners[3]).max(1.0);
+                        let max_move = d
+                            .corners
+                            .iter()
+                            .zip(prev_c.iter())
+                            .map(|(a, b)| a.dist(*b) / size)
+                            .fold(0.0f32, f32::max);
+                        (max_move as f64) < self.cfg.max_movement
+                    } else {
+                        true
+                    };
+
+                    if st.card_in_focus && still {
+                        st.stable_frames += 1;
+                    } else {
+                        st.stable_frames = 0;
+                    }
+                    st.settled_corners = Some(d.corners);
+                    st.last_detection = Some(d);
+
+                    let delay_ok = st
+                        .last_auto_capture
+                        .is_none_or(|t| t.elapsed().as_secs_f64() >= st.auto_capture_delay);
+                    if st.auto_capture_enabled
+                        && !st.card_under_review
+                        && !st.capture_pending
+                        && !st.awaiting_new_card
+                        && !st.focus_sweep_running
+                        && !st.focus_probe_running
+                        && st.stable_frames >= st.required_stable_frames
+                        && delay_ok
+                    {
+                        st.capture_pending = true;
+                        st.card_under_review = true;
+                        st.last_auto_capture = Some(now);
+                        trigger_capture = true;
+                    }
+                } else {
+                    st.card_detected = false;
+                    st.stable_frames = 0;
+                    st.card_in_focus = false;
+                    st.settled_corners = None;
+                    st.last_detection = None;
+                    st.missing_frames += 1;
+                    if st.awaiting_new_card && !st.require_drop_signal && st.missing_frames >= 6 {
+                        st.awaiting_new_card = false;
+                    }
+                }
+            }
+
+            if trigger_capture {
+                on_auto_capture();
+            }
+        }
+    }
+}
+
+fn run_focus_sweep(
+    cam: &mut UsbCamera,
+    fmin: i64,
+    fmax: i64,
+    crop: Option<[f64; 4]>,
+    rotation: i32,
+    shutdown: &std::sync::atomic::AtomicBool,
+) -> Option<i64> {
+    if fmax <= fmin {
+        return None;
+    }
+    cam.set_autofocus(false);
+
+    let measure = |cam: &mut UsbCamera, pos: i64| -> Option<f64> {
+        cam.set_focus_absolute(pos);
+        // Drain a couple frames while the lens settles (~220ms)
+        let settle_until = Instant::now() + Duration::from_millis(220);
+        while Instant::now() < settle_until {
+            if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
+            if cam.drain_one().is_err() {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let raw = cam.next_raw().ok()?;
+        let whole = decode_frame(&raw, cam.width, cam.height, cam.is_mjpg)?;
+        let cropped = apply_crop(&whole, crop);
+        let frame = if rotation != 0 {
+            cropped.rotate_cw(rotation)
+        } else {
+            cropped
+        };
+        let gray = frame.to_gray();
+        let x1 = frame.w / 4;
+        let y1 = frame.h / 4;
+        let x2 = (frame.w * 3) / 4;
+        let y2 = (frame.h * 3) / 4;
+        Some(laplacian_variance(&gray, Some((x1, y1, x2, y2))))
+    };
+
+    let coarse_steps = 10i64;
+    let span = fmax - fmin;
+    let mut best_pos = fmin + span / 2;
+    let mut best_score = -1.0f64;
+
+    for i in 0..=coarse_steps {
+        if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let pos = fmin + (span * i) / coarse_steps;
+        if let Some(score) = measure(cam, pos) {
+            if score > best_score {
+                best_score = score;
+                best_pos = pos;
+            }
+        }
+    }
+
+    let coarse_step = (span / coarse_steps).max(1);
+    let fine_lo = (best_pos - coarse_step).max(fmin);
+    let fine_hi = (best_pos + coarse_step).min(fmax);
+    let fine_steps = 6i64;
+    for i in 0..=fine_steps {
+        if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let pos = fine_lo + ((fine_hi - fine_lo) * i) / fine_steps;
+        if let Some(score) = measure(cam, pos) {
+            if score > best_score {
+                best_score = score;
+                best_pos = pos;
+            }
+        }
+    }
+
+    // Approach best position from below to reduce lens gear backlash
+    let approach = (best_pos - (coarse_step / 2).max(1)).max(fmin);
+    if approach < best_pos {
+        cam.set_focus_absolute(approach);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    cam.set_focus_absolute(best_pos);
+    Some(best_pos)
+}
+
+fn apply_crop(img: &ImgRgb, crop: Option<[f64; 4]>) -> ImgRgb {
+    let Some([x1, y1, x2, y2]) = crop else {
+        return img.clone();
+    };
+    let left = (x1 * img.w as f64).round() as usize;
+    let top = (y1 * img.h as f64).round() as usize;
+    let right = (x2 * img.w as f64).round() as usize;
+    let bottom = (y2 * img.h as f64).round() as usize;
+    if right.saturating_sub(left) < 32 || bottom.saturating_sub(top) < 32 {
+        return img.clone();
+    }
+    img.crop(left, top, right - left, bottom - top)
+}
+
+fn draw_quad_outline(img: &mut ImgRgb, corners: &[Point; 4], sx: f32, sy: f32, color: [u8; 3]) {
+    for i in 0..4 {
+        let a = corners[i];
+        let b = corners[(i + 1) % 4];
+        draw_line(
+            img,
+            (a.x * sx) as i32,
+            (a.y * sy) as i32,
+            (b.x * sx) as i32,
+            (b.y * sy) as i32,
+            color,
+        );
+    }
+}
+
+fn draw_line(img: &mut ImgRgb, x0: i32, y0: i32, x1: i32, y1: i32, color: [u8; 3]) {
+    let dx = (x1 - x0).abs();
+    let dy = (y1 - y0).abs();
+    let steps = dx.max(dy).max(1);
+    for s in 0..=steps {
+        let t = s as f32 / steps as f32;
+        let cx = (x0 as f32 + (x1 - x0) as f32 * t).round() as i32;
+        let cy = (y0 as f32 + (y1 - y0) as f32 * t).round() as i32;
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let px = cx + ox;
+                let py = cy + oy;
+                if px >= 0 && py >= 0 && (px as usize) < img.w && (py as usize) < img.h {
+                    let i = (py as usize * img.w + px as usize) * 3;
+                    img.data[i..i + 3].copy_from_slice(&color);
+                }
+            }
+        }
+    }
+}

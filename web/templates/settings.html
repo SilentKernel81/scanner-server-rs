@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <title>Settings - Card Scanner</title>
+    {% include '_favicon.html' %}
+    <script src="{{ url_for('static', filename='js/vendor/socket.io-4.5.4.min.js') }}"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=72">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=10">
+</head>
+<body>
+    {% include '_icons.html' %}
+
+    {% set page = 'settings' %}
+    {% include '_topbar.html' %}
+
+    {# One page for every setting, in sections (the list on the left; #overview, #cameras, #reading, #carddata,
+       #backups, #storage, #server in the address - the old #sounds and #data still lead to Cameras and Backups: settings.js,
+       categoryFromAddress). Each setting is saved the moment it is changed. static/js/settings.js; the plan:
+       docs/plans/SETTINGS_REDESIGN_PLAN.md. Under Cameras, "This camera" is the camera chosen at the top, "All cameras"
+       the server's own; every other section is the server's, the same for every camera #}
+    <main class="container settings-page">
+        <h1 class="settings-title">Settings</h1>
+        <div class="settings-layout">
+            <nav class="settings-nav" id="settings-nav" aria-label="Settings sections">
+                <button type="button" data-category="overview"><svg class="icon"><use href="#i-grid"/></svg> Overview</button>
+                <button type="button" data-category="cameras"><svg class="icon"><use href="#i-camera"/></svg> Cameras</button>
+                <button type="button" data-category="reading"><svg class="icon"><use href="#i-card"/></svg> Card recognition</button>
+                <button type="button" data-category="carddata"><svg class="icon"><use href="#i-layers"/></svg> Card data</button>
+                <button type="button" data-category="backups"><svg class="icon"><use href="#i-download"/></svg> Backups</button>
+                <button type="button" data-category="storage"><svg class="icon"><use href="#i-list"/></svg> Storage</button>
+                <button type="button" data-category="server"><svg class="icon"><use href="#i-settings"/></svg> Server</button>
+            </nav>
+
+            <div class="settings-content">
+                <!-- ================= Overview: one line per section, how things stand (settings.js: renderOverview) ================= -->
+                <section class="settings-category" id="cat-overview" hidden>
+                    <h2>Overview</h2>
+                    <p class="hint">How things stand. Choose a line to change it.</p>
+                    <div class="overview-list" id="overview-list"></div>
+                    <p class="hint lock-legend"><svg class="icon"><use href="#i-lock"/></svg> A padlock marks what asks for the settings password (Server).</p>
+                </section>
+
+                <!-- ================= Cameras: the chosen one, then what every camera shares ================= -->
+                <section class="settings-category" id="cat-cameras" hidden>
+                    <h2>Cameras</h2>
+                    <h3 class="settings-group">This camera</h3>
+                    <div class="settings-card">
+                        <div class="input-group">
+                            <label for="camera-select">Camera</label>
+                            <select id="camera-select" class="select"></select>
+                        </div>
+                        <div class="camera-status hint" id="camera-status"></div>
+                    </div>
+                    <div id="camera-empty" class="hint" hidden>No camera station has connected yet. A station connects with <code>station.py --server <span id="server-origin"></span></code> and appears here.</div>
+                    <div id="camera-settings" hidden>
+                        <div class="settings-card">
+                            <h3>Name and place</h3>
+                            <div class="input-group">
+                                <label for="camera-name">Name</label>
+                                <input type="text" id="camera-name" class="text-input" maxlength="60" autocomplete="off">
+                            </div>
+                            <div class="input-group">
+                                <label for="camera-location">Scan into location</label>
+                                <input type="text" id="camera-location" class="text-input" list="location-options" maxlength="60" placeholder="None" autocomplete="off">
+                                <datalist id="location-options"></datalist>
+                                <div class="hint">Where its cards go (a binder, a box). Change it when you start another pile.</div>
+                            </div>
+                            <div class="settings-actions">
+                                <a class="btn btn-small" id="camera-page" href="#">Open its page</a>
+                                <a class="btn btn-small" id="camera-setup" target="_blank" rel="noopener" hidden title="Which camera it uses, its name and the server it sends to - on the station">Camera setup</a>
+                                <button type="button" class="btn btn-small" id="camera-undo" title="Take back the last card this camera added">Undo last add</button>
+                                <button type="button" class="btn btn-small btn-danger" id="camera-forget" title="Remove it from the list, with its scanned cards and review cards">Forget this camera</button>
+                            </div>
+                        </div>
+
+                        <div class="settings-card">
+                            <h3>Scanning</h3>
+                            <label class="switch-row">
+                                <span class="switch-text">
+                                    <span class="switch-title">Add cards automatically</span>
+                                    <span class="switch-desc">Off: you confirm each card. An uncertain match always waits for review.</span>
+                                </span>
+                                <input type="checkbox" class="switch" id="toggle-auto-add">
+                            </label>
+                            <label class="switch-row">
+                                <span class="switch-text">
+                                    <span class="switch-title">Stop at a card back</span>
+                                    <span class="switch-desc">Drop one card face down to end a stack. Not for sleeved cards.</span>
+                                </span>
+                                <input type="checkbox" class="switch" id="toggle-stop-at-back">
+                            </label>
+                            <label class="switch-row">
+                                <span class="switch-text">
+                                    <span class="switch-title">Cards all face the same way</span>
+                                    <span class="switch-desc">For a stack or a dropper: cards are never read as upside down. A flipped card goes to review.</span>
+                                </span>
+                                <input type="checkbox" class="switch" id="toggle-cards-same-way">
+                            </label>
+                            <div class="input-group">
+                                <label for="camera-rotation">Camera rotation</label>
+                                <select id="camera-rotation" class="select narrow">
+                                    <option value="0">None</option>
+                                    <option value="90">90° clockwise</option>
+                                    <option value="270">90° counter-clockwise</option>
+                                    <option value="180">180°</option>
+                                </select>
+                                <div class="hint">For a camera mounted sideways (more detail per card, room for a taller pile).</div>
+                            </div>
+                            <div class="hint" id="fixed-area-state"></div>
+                        </div>
+
+                        <!-- The two locked-focus settings only act with the camera's autofocus OFF: greyed out while it is on (settings.js: applyFocusMode) -->
+                        <div class="settings-card">
+                            <h3>Focus</h3>
+                            <label class="switch-row">
+                                <span class="switch-text">
+                                    <span class="switch-title">Camera autofocus</span>
+                                    <span class="switch-desc">Off: the focus is found once and locked - steadier when cards drop quickly.</span>
+                                </span>
+                                <input type="checkbox" class="switch" id="toggle-autofocus">
+                            </label>
+                            <div class="input-group">
+                                <label for="refocus-every">Check the focus every (captures)</label>
+                                <input type="number" id="refocus-every" class="text-input narrow" min="0" max="100" step="1" inputmode="numeric">
+                                <div class="hint">With the focus locked. Each check holds the next card about a second; 0 = never.</div>
+                            </div>
+                            <div class="input-group">
+                                <label for="refocus-on-drop">Refocus when the cards get blurry</label>
+                                <select id="refocus-on-drop" class="select narrow">
+                                    <option value="0">Off</option>
+                                    <option value="0.5">When they are half as sharp</option>
+                                    <option value="0.35">When they are a third as sharp (recommended)</option>
+                                    <option value="0.2">When they are a fifth as sharp</option>
+                                </select>
+                                <div class="hint">With the focus locked: refocus (about 8 s) when the last 3 cards are much blurrier than before. At most once a minute.</div>
+                            </div>
+                        </div>
+
+                        <!-- The card dropper (station/dropper.py): a Wi-Fi feeder on the network paired with
+                             the station releases the next card - off unless switched on (settings.js: applyDropper) -->
+                        <div class="settings-card">
+                            <h3>Card dropper</h3>
+                            <label class="switch-row">
+                                <span class="switch-text">
+                                    <span class="switch-title">Release the next card by itself</span>
+                                    <span class="switch-desc">A Wi-Fi feeder paired with this station: one card after each capture</span>
+                                </span>
+                                <input type="checkbox" class="switch" id="toggle-dropper">
+                            </label>
+                            <div id="dropper-wifi">
+                                <div class="hint" id="dropper-feeder"></div>
+                                <div class="settings-actions">
+                                    <button type="button" class="btn btn-small" id="dropper-find">Find feeders</button>
+                                    <button type="button" class="btn btn-small" id="dropper-forget" hidden>Forget this feeder</button>
+                                </div>
+                                <div id="dropper-found"></div>
+                                <div class="input-group" id="dropper-pairing" hidden>
+                                    <label for="dropper-config-key">The feeder's key</label>
+                                    <input type="password" id="dropper-config-key" class="text-input narrow" autocomplete="off" spellcheck="false">
+                                    <div class="hint">The key set on the feeder's own Wi-Fi page. Used once to pair, kept nowhere: the feeder then
+                                        gives this station a key of its own, which only feeds cards.</div>
+                                </div>
+                            </div>
+                            <div class="settings-actions">
+                                <button type="button" class="btn btn-small" id="dropper-test">Drop one card</button>
+                            </div>
+                            <div class="hint" id="dropper-state"></div>
+                        </div>
+
+                        <details class="settings-advanced">
+                            <summary>Troubleshooting</summary>
+                            <label class="switch-row">
+                                <span class="switch-text">
+                                    <span class="switch-title">Debug trace</span>
+                                    <span class="switch-desc">Extra logs and pictures, for finding faults and training the detector. Makes the camera busier: leave it off day to day.</span>
+                                </span>
+                                <input type="checkbox" class="switch" id="toggle-debug-trace">
+                            </label>
+                        </details>
+                    </div>
+
+                    <h3 class="settings-group">All cameras</h3>
+                    <div class="settings-card">
+                        <h3>Capture size</h3>
+                        <div class="input-group">
+                            <label for="capture-copy-size">Picture kept with each card</label>
+                            <select id="capture-copy-size" class="select narrow">
+                                <option value="off">Off - thumbnails only</option>
+                                <option value="small">Small - 600 px tall, about 55 KB each</option>
+                                <option value="medium">Medium - 900 px tall, about 100 KB each</option>
+                                <option value="large">Large - 1200 px tall, about 145 KB each</option>
+                            </select>
+                            <div class="hint" id="capture-copy-hint">Loading...</div>
+                        </div>
+                    </div>
+                    <div class="settings-card">
+                        <h3>Sounds</h3>
+                        <p class="hint">Played by the scanner pages, for every camera.</p>
+                        <label class="switch-row">
+                            <span class="switch-text"><span class="switch-title">Sound effects</span></span>
+                            <input type="checkbox" class="switch" id="toggle-audio">
+                        </label>
+                        <label class="switch-row">
+                            <span class="switch-text">
+                                <span class="switch-title">Capture beep</span>
+                                <span class="switch-desc">When a card's picture is taken: the signal to drop the next card</span>
+                            </span>
+                            <input type="checkbox" class="switch" id="toggle-sound-capture">
+                        </label>
+                        <label class="switch-row">
+                            <span class="switch-text">
+                                <span class="switch-title">Card added</span>
+                                <span class="switch-desc">When a card goes into the scanned cards</span>
+                            </span>
+                            <input type="checkbox" class="switch" id="toggle-sound-added">
+                        </label>
+                        <div class="volume-row">
+                            <label for="audio-volume">Volume</label>
+                            <input type="range" id="audio-volume" min="0" max="100" value="30">
+                            <span id="volume-value">30%</span>
+                            <button type="button" id="audio-test" class="btn btn-small">Test</button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= Card recognition: the three steps, in their order ================= -->
+                <section class="settings-category" id="cat-reading" hidden>
+                    <h2>Card recognition</h2>
+                    <p class="hint">Each card is read in up to three steps, in this order. What none of them settles goes to the review queue.</p>
+
+                    <!-- 1. The picture: the reading by fingerprint, and what it may add on its own (its index is under Card data) -->
+                    <div class="settings-card reading-step" id="reading-evidence-card">
+                        <h3><span class="step-number">1</span> Picture</h3>
+                        <label class="switch-row">
+                            <span class="switch-text">
+                                <span class="switch-title" data-guarded>Read the card by its picture</span>
+                                <span class="switch-desc" id="reading-evidence-desc">On: the picture, then OCR in doubt, then the vision AI</span>
+                            </span>
+                            <input type="checkbox" class="switch" id="toggle-reading-evidence">
+                        </label>
+                        <p class="hint" id="reading-status"></p>
+                        <details class="settings-more">
+                            <summary>Details</summary>
+                            <p class="hint">The card's picture is compared with every printing's picture (the picture index, under Card data); a clear match settles it. With OCR on, the
+                                collector line at the bottom of the card is read too, to tell apart printings with the same art.</p>
+                            <label class="switch-row">
+                                <span class="switch-text">
+                                    <span class="switch-title" data-guarded>Add a card only the picture decided</span>
+                                    <span class="switch-desc">On: a clear match is added without the collector line. Off: such a card also needs OCR or the collector line to agree, else it goes on to the next step.</span>
+                                </span>
+                                <input type="checkbox" class="switch" id="toggle-picture-alone">
+                            </label>
+                            <label class="switch-row">
+                                <span class="switch-text">
+                                    <span class="switch-title" data-guarded>Break ties on pre-modern reprints (1993–2014)</span>
+                                    <span class="switch-desc">Experimental: when whole-card matching ties across same-card pre-2015 printings, compare the set symbol ("shield") and bottom collector number. Needs the shield index and "Add a card only the picture decided".</span>
+                                </span>
+                                <input type="checkbox" class="switch" id="toggle-premodern-tiebreak">
+                            </label>
+                        </details>
+                    </div>
+
+                    <!-- 2. OCR: read on this computer, for what the picture does not settle (and the collector line for the picture) -->
+                    <div class="settings-card reading-step">
+                        <h3><span class="step-number">2</span> OCR</h3>
+                        <label class="switch-row">
+                            <span class="switch-text">
+                                <span class="switch-title">Read with OCR</span>
+                                <span class="switch-desc" id="ocr-desc">Reads the card's text on this computer, when the picture is unsure</span>
+                            </span>
+                            <input type="checkbox" class="switch" id="toggle-ocr">
+                        </label>
+                    </div>
+
+                    <!-- 3. The vision AI: the last step - switched on or off, and configured -->
+                    <div class="settings-card reading-step">
+                        <h3><span class="step-number">3</span> Vision AI</h3>
+                        <label class="switch-row">
+                            <span class="switch-text">
+                                <span class="switch-title">Ask the vision AI</span>
+                                <span class="switch-desc" id="ai-desc">The last step: asked about what the picture and OCR could not decide</span>
+                            </span>
+                            <input type="checkbox" class="switch" id="toggle-ai">
+                        </label>
+                        <div class="input-group">
+                            <label for="ai-provider">Provider</label>
+                            <select id="ai-provider" class="select">
+                                <option value="gemini">Google Gemini</option>
+                                <option value="openai">OpenAI</option>
+                                <option value="anthropic">Anthropic Claude</option>
+                                <option value="local">Local (self-hosted)</option>
+                            </select>
+                        </div>
+                        <div class="input-group">
+                            <label for="ai-credential" id="ai-credential-label">API key</label>
+                            <div class="model-row">
+                                <input type="password" id="ai-credential" class="text-input" autocomplete="off" spellcheck="false">
+                                <button type="button" class="btn btn-small" id="save-credential" data-guarded>Save</button>
+                            </div>
+                            <div class="hint" id="ai-credential-hint"></div>
+                        </div>
+                        <div class="input-group">
+                            <label for="ai-model">Model</label>
+                            <div class="model-row">
+                                <select id="ai-model" class="select"><option value="">Loading models...</option></select>
+                                <button type="button" id="refresh-models" class="icon-btn" title="Refresh available models"><svg class="icon"><use href="#i-refresh"/></svg></button>
+                            </div>
+                        </div>
+                        <div class="input-group">
+                            <span class="field-label">Prompts</span>
+                            <a class="btn btn-block" id="edit-prompts" href="#">Edit prompts</a>
+                            <div class="hint" id="prompt-summary">What the AI is asked about each card. The editor is on a scanner page.</div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= Card data: the card database and the picture index, and their automatic updates ================= -->
+                <section class="settings-category" id="cat-carddata" hidden>
+                    <h2>Card data</h2>
+                    <p class="hint">What cards are recognised against: every printing with its prices, and a fingerprint of each printing's picture.</p>
+
+                    <div class="settings-card">
+                        <h3>Card database</h3>
+                        <div class="storage-usage" id="database-state">Loading...</div>
+                        <button type="button" id="update-database" class="btn btn-block" data-guarded>Update card database</button>
+                        <div class="hint" id="database-source-hint">Downloads the latest card data and prices. Scanning keeps working meanwhile.</div>
+                        <div class="hint" id="database-progress"></div>
+                    </div>
+
+                    <div class="settings-card">
+                        <h3>Prices</h3>
+                        <div class="schedule-row">
+                            <label for="price-source" data-guarded>Price source</label>
+                            <select id="price-source" class="select"></select>
+                        </div>
+                        <div class="hint" id="price-source-hint">Loading...</div>
+                        <!-- Card Kingdom's and Mana Pool's prices: MTGJSON's file of the day, apart from the card data (settings.js: showShopPrices) -->
+                        <div class="input-group">
+                            <div class="storage-usage" id="shop-prices-status">Loading...</div>
+                            <button type="button" id="update-shop-prices" class="btn btn-block" data-guarded>Update the shops' prices</button>
+                            <div class="hint">Card Kingdom and Mana Pool, from MTGJSON's prices of the day (about 16 MB). Nothing is downloaded when MTGJSON has nothing newer.</div>
+                        </div>
+                    </div>
+
+                    <div class="settings-card">
+                        <h3>Picture index</h3>
+                        <div class="input-group">
+                            <div class="storage-usage" id="index-status">Loading...</div>
+                            <button type="button" id="update-index" class="btn btn-block" data-guarded>Update the picture index</button>
+                            <button type="button" id="stop-index" class="btn btn-block" hidden data-guarded>Stop (what is done is kept)</button>
+                            <div class="hint" id="index-hint">Downloads only the pictures it lacks. The first build takes hours (about 12 GB); it can be stopped and goes on later.</div>
+                            <!-- Moving the index to another server or standalone program as one zip file (settings.js: downloadIndex, uploadIndex) -->
+                            <div class="settings-actions">
+                                <button type="button" class="btn btn-small" id="download-index" data-guarded>Download index file</button>
+                                <button type="button" class="btn btn-small" id="upload-index" data-guarded>Upload index file</button>
+                                <button type="button" class="btn btn-small" id="download-index-backup" hidden data-guarded>Download backup</button>
+                                <input type="file" id="upload-index-input" accept=".zip,application/zip" style="display: none;">
+                            </div>
+                            <div class="hint">Copies the index to another server or standalone program. An upload first keeps the current index as one backup: download it and upload that file to go back.</div>
+                        </div>
+                    </div>
+
+                    <div class="settings-card">
+                        <h3>Automatic updates</h3>
+                        <p class="hint">While the program runs; a computer that was off catches up when it starts.</p>
+                        <div class="schedule-row">
+                            <label for="database-every" data-guarded>Card database</label>
+                            <select id="database-every" class="select">
+                                <option value="0">Off</option>
+                                <option value="24">Every day</option>
+                                <option value="72">Every 3 days</option>
+                                <option value="168">Every week</option>
+                                <option value="720">Every month</option>
+                            </select>
+                        </div>
+                        <div class="hint" id="database-auto"></div>
+                        <label class="switch-row">
+                            <span class="switch-text">
+                                <span class="switch-title" data-guarded>The picture index follows</span>
+                                <span class="switch-desc">After each card data update, fetch the new printings' pictures</span>
+                            </span>
+                            <input type="checkbox" class="switch" id="toggle-extend-index">
+                        </label>
+                        <div class="schedule-row">
+                            <label for="index-every" data-guarded>Picture index: fetch what is missing</label>
+                            <select id="index-every" class="select">
+                                <option value="0">Off</option>
+                                <option value="6">Every 6 hours</option>
+                                <option value="24">Every day</option>
+                                <option value="168">Every week</option>
+                            </select>
+                        </div>
+                        <div class="hint" id="index-auto"></div>
+                        <div class="schedule-row">
+                            <label for="prices-every" data-guarded>Shops' prices</label>
+                            <select id="prices-every" class="select">
+                                <option value="0">Off</option>
+                                <option value="24">Every day</option>
+                                <option value="72">Every 3 days</option>
+                                <option value="168">Every week</option>
+                            </select>
+                        </div>
+                        <div class="hint" id="prices-auto"></div>
+                    </div>
+                </section>
+
+                <!-- ================= Backups ================= -->
+                <section class="settings-category" id="cat-backups" hidden>
+                    <h2>Backups</h2>
+                    <p class="hint">The collection, the scanned cards and the decks. Restoring puts all three back as they were.</p>
+                    <div class="settings-card">
+                        <h3>Automatic backups</h3>
+                        <div class="backup-schedule">
+                            <label for="backup-every">Automatic backup</label>
+                            <select id="backup-every" class="select">
+                                <option value="0">Off</option>
+                                <option value="6">Every 6 hours</option>
+                                <option value="12">Every 12 hours</option>
+                                <option value="24">Every day</option>
+                                <option value="168">Every week</option>
+                            </select>
+                            <label for="backup-keep">keep the last</label>
+                            <input type="number" id="backup-keep" class="text-input" min="1" max="60" value="7">
+                        </div>
+                        <div class="hint">Only when something changed. Older automatic ones are removed; the ones you make stay.</div>
+                    </div>
+                    <div class="settings-card">
+                        <h3>Your backups</h3>
+                        <p class="hint">Make one before a big change (adding scanned cards, importing a file). They are kept on the server's disk: download one (the arrow) to keep a copy elsewhere.</p>
+                        <div class="backup-create">
+                            <input type="text" id="backup-note" class="text-input" maxlength="80" placeholder="Note (optional)" autocomplete="off">
+                            <button type="button" class="btn btn-primary" id="backup-create">Back up now</button>
+                        </div>
+                        <div class="settings-actions">
+                            <button type="button" class="btn btn-small" id="backup-upload" data-guarded>Upload a backup file</button>
+                            <input type="file" id="backup-upload-input" accept=".zip,application/zip" style="display: none;">
+                        </div>
+                        <div id="backup-list" class="backup-list"></div>
+                    </div>
+                </section>
+
+                <!-- ================= Storage ================= -->
+                <section class="settings-category" id="cat-storage" hidden>
+                    <h2>Storage</h2>
+                    <div class="settings-card">
+                        <h3>Capture files</h3>
+                        <div class="input-group">
+                            <div class="storage-usage" id="capture-usage">Loading...</div>
+                        </div>
+                        <div class="input-group">
+                            <label for="cleanup-days" data-guarded>Keep pictures received from the cameras (days)</label>
+                            <input type="number" id="cleanup-days" class="text-input narrow" min="1" max="3650" step="1">
+                            <div class="hint">Older ones are deleted daily. The pictures kept with your cards stay.</div>
+                            <button type="button" id="cleanup-now" class="btn btn-block" data-guarded>Clean up now</button>
+                            <div class="hint" id="cleanup-result"></div>
+                        </div>
+                        <div class="input-group">
+                            <label>Large copies</label>
+                            <button type="button" id="compress-copies" class="btn btn-block" data-guarded>Compress large copies</button>
+                            <div class="hint" id="compress-hint">Shrinks the pictures already kept to the capture size (Cameras, All cameras).</div>
+                        </div>
+                        <label class="switch-row">
+                            <span class="switch-text">
+                                <span class="switch-title">Keep camera frames after clearing or adding</span>
+                                <span class="switch-desc" id="keep-frames-hint">With Debug trace on, a camera sends the whole frame behind each capture (training data for the card detector).</span>
+                            </span>
+                            <input type="checkbox" class="switch" id="keep-frames">
+                        </label>
+                    </div>
+                </section>
+
+                <!-- ================= Server ================= -->
+                <section class="settings-category" id="cat-server" hidden>
+                    <h2>Server</h2>
+                    <div class="settings-card">
+                        <h3>Restart</h3>
+                        <p class="hint">A few seconds. Your cards are saved and the cameras reconnect. Needed by settings that say "applies after a restart".</p>
+                        <button type="button" class="btn btn-block" id="restart-program" data-guarded>Restart Card Scanner</button>
+                        {% if app_mode %}
+                        <button type="button" class="btn btn-block" id="quit-program" data-guarded>Quit Card Scanner</button>
+                        <div class="hint">Stops the program on this computer; your cards are saved.</div>
+                        {% endif %}
+                    </div>
+
+                    <div class="settings-card">
+                        <h3>Network</h3>
+                        <label class="switch-row">
+                            <span class="switch-text">
+                                <span class="switch-title" data-guarded>Reachable from other devices</span>
+                                <span class="switch-desc" id="network-access-desc" data-saved="{{ 'true' if network_access else 'false' }}" data-running="{{ 'true' if network_access_running else 'false' }}">Phones and other computers on your network can open these pages. Applies after a restart</span>
+                            </span>
+                            <input type="checkbox" class="switch" id="toggle-network-access" {% if network_access %}checked{% endif %}>
+                        </label>
+                    </div>
+
+                    <div class="settings-card" id="lock-card">
+                        <h3>Settings password</h3>
+                        <p class="hint">Optional. What is marked with a padlock then asks for it; scanning, the collection and the decks stay open.</p>
+                        <div class="hint" id="lock-status"></div>
+                        <div class="lock-row" id="lock-set-row">
+                            <input type="password" id="lock-new" class="text-input" placeholder="New password (8 characters or more)" autocomplete="new-password">
+                            <button type="button" class="btn" id="lock-set">Set password</button>
+                        </div>
+                        <div class="lock-row">
+                            <button type="button" class="btn" id="lock-unlock" hidden>Unlock this browser</button>
+                            <button type="button" class="btn" id="lock-lock" hidden>Lock this browser</button>
+                            <button type="button" class="btn btn-danger" id="lock-remove" hidden>Remove the password</button>
+                        </div>
+                        <details class="settings-more">
+                            <summary>Details</summary>
+                            <p class="hint">The pages are plain HTTP, so the password crosses the network unencrypted: it keeps out mistakes and the curious, not someone listening on the network.
+                                Forgotten: delete <code>data/settings_login.json</code> and restart.</p>
+                        </details>
+                    </div>
+
+                    <!-- The support file: shown first, downloaded by the person, sent by them (settings.js: previewSupport; core/support.py) -->
+                    <div class="settings-card">
+                        <h3>Support file</h3>
+                        <p class="hint">If something goes wrong, this collects what is needed to find out why into one file you can read and send to whoever helps you. Nothing is sent by the program.</p>
+                        <button type="button" class="btn btn-block" id="support-prepare" data-guarded>See what it holds</button>
+                        <div id="support-review" hidden>
+                            <div class="storage-usage" id="support-files"></div>
+                            <p class="hint">Keys, passwords, your home folder, network addresses and this computer's name are removed. <strong>Card names, camera names and what was read from your cards stay</strong>, so the file shows part of your collection.</p>
+                            <button type="button" class="btn btn-block btn-primary" id="support-download" data-guarded>Download support file</button>
+                        </div>
+                    </div>
+
+                    <details class="settings-advanced">
+                        <summary>Troubleshooting</summary>
+                        <label class="switch-row">
+                            <span class="switch-text">
+                                <span class="switch-title" data-guarded>Debug mode</span>
+                                <span class="switch-desc" id="debug-mode-desc">A log of every request and, on a server only this computer can reach, an interactive debugger. Applies after a restart.</span>
+                            </span>
+                            <input type="checkbox" class="switch" id="toggle-debug-mode">
+                        </label>
+                    </details>
+                </section>
+            </div>
+        </div>
+    </main>
+
+    {% include '_dialogs.html' %}
+
+    <script src="{{ url_for('static', filename='js/audio.js') }}?v=30"></script>
+    <script src="{{ url_for('static', filename='js/common.js') }}?v=33"></script>
+    <script src="{{ url_for('static', filename='js/settings.js') }}?v=38"></script>
+</body>
+</html>

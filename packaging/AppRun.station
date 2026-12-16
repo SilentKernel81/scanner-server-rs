@@ -1,0 +1,8 @@
+#!/bin/sh
+# What the camera station AppImage runs (built by scripts/build-station-appimage.sh):
+# the native Rust card-station binary (camera capture, CornerNet, setup web UI, and Linux tray icon).
+# Options are passed on: --server, --id, --name, --token, --setup-port, --no-tray, --no-browser, --quit.
+# Nothing is exported that a browser opened by the tray would inherit, apart from APPDIR.
+HERE="$(dirname "$(readlink -f "$0")")"
+export APPDIR="$HERE"
+exec "$HERE/usr/bin/card-station" "$@"

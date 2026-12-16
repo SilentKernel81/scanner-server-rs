@@ -1,0 +1,437 @@
+/* The settings page (templates/settings.html): categories on the left, one category at a time on
+   the right. The look of switches, buttons and fields is style.css's; this is the layout and the
+   few rows the drawers had in collection.css (backups). */
+
+.settings-page {
+    padding-top: 16px;
+    padding-bottom: 48px;
+}
+
+.settings-title {
+    margin: 4px 0 18px;
+    font-size: 24px;
+    letter-spacing: -0.02em;
+}
+
+.settings-layout {
+    display: grid;
+    grid-template-columns: 224px minmax(0, 1fr);
+    gap: 28px;
+    align-items: start;
+}
+
+.settings-nav {
+    position: sticky;
+    top: calc(var(--topbar-nav) + 16px);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.settings-nav button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 9px 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+}
+
+.settings-nav button:hover {
+    background: var(--surface-2);
+    color: var(--text);
+}
+
+.settings-nav button:focus-visible,
+.mini-btn:focus-visible,
+.settings-advanced > summary:focus-visible,
+.settings-more > summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+.settings-nav button.is-active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.settings-nav .icon {
+    width: 17px;
+    height: 17px;
+    flex: none;
+    color: currentColor;
+}
+
+.settings-content {
+    max-width: 760px;
+}
+
+.settings-category > h2 {
+    margin: 0 0 6px;
+    font-size: 19px;
+    letter-spacing: -0.015em;
+}
+
+/* A part of a section whose settings have another scope: Cameras' "This camera" (the one chosen) and "All cameras" */
+.settings-category > h3.settings-group {
+    margin: 22px 0 0;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.settings-category > h2 + h3.settings-group {
+    margin-top: 10px;
+}
+
+.settings-card {
+    margin-top: 14px;
+    padding: 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm), var(--panel-inset);
+}
+
+.settings-card.flat {
+    border: 0;
+    padding: 0;
+    background: none;
+}
+
+.settings-card > h3 {
+    margin: 0 0 8px;
+    font-size: 15px;
+}
+
+.settings-card .input-group + .input-group,
+.settings-card .switch-row + .input-group,
+.settings-card .input-group + .switch-row,
+.settings-card .hint + .input-group {
+    margin-top: 14px;
+}
+
+.settings-card .btn-block + .hint,
+.settings-card .btn-block {
+    margin-top: 8px;
+}
+
+.settings-card .narrow {
+    width: auto;
+    min-width: 120px;
+    max-width: 100%;
+}
+
+.settings-card input.narrow {
+    width: 110px;
+}
+
+.settings-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.settings-advanced {
+    margin-top: 16px;
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+}
+
+.settings-advanced > summary {
+    cursor: pointer;
+    color: var(--text-muted, var(--text));
+    font-weight: 600;
+}
+
+.settings-advanced[open] > summary {
+    margin-bottom: 10px;
+}
+
+.camera-status {
+    margin-top: 10px;
+}
+
+.backup-schedule,
+.schedule-row {             /* a label and a select on one line: the automatic backup, card data update and index retry */
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 12px 0 6px;
+    font-size: 13px;
+}
+
+.backup-schedule select,
+.schedule-row select {
+    width: auto;
+}
+
+.backup-schedule input {
+    width: 70px;
+}
+
+.backup-create {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.backup-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.backup-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.backup-row .idea-name {
+    font-weight: 600;
+}
+
+.backup-row .idea-meta {
+    font-size: 12px;
+    color: var(--text-subtle);
+}
+
+.backup-auto {
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 99px;
+    background: var(--surface-2);
+    font-size: 11px;
+    font-weight: 400;
+}
+
+.mini-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+}
+
+.mini-btn .icon {
+    width: 16px;
+    height: 16px;
+}
+
+@media (max-width: 720px) {
+    .settings-layout {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .settings-nav {
+        position: static;
+        flex-direction: row;
+        flex-wrap: wrap;
+    }
+
+    .settings-nav button {
+        width: auto;
+    }
+}
+
+/* The settings password card (Server) */
+.lock-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.lock-row input {
+    flex: 1 1 220px;
+    min-width: 0;
+}
+
+/* Storage: how much the capture files take (settings.js: showCaptureUsage) */
+.storage-usage {
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+}
+.storage-total {
+    font-size: 22px;
+    font-weight: 700;
+    margin-bottom: 6px;
+}
+.storage-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 3px 0;
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+/* A setting that does not act in the present state of another (settings.js: setDependents): greyed out, its value kept */
+.is-dependent-off {
+    opacity: 0.45;
+}
+.is-dependent-off .switch,
+.is-dependent-off select,
+.is-dependent-off input,
+.is-dependent-off button {
+    cursor: not-allowed;
+}
+
+/* ---- The overview (settings.js: renderOverview): one line per section, each a button to it ---- */
+.overview-list {
+    margin-top: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm), var(--panel-inset);
+    overflow: hidden;
+}
+
+.overview-row {
+    display: grid;
+    grid-template-columns: 150px 1fr auto;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 12px 16px;
+    border: 0;
+    border-top: 1px solid var(--border);
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.overview-row:first-child {
+    border-top: 0;
+}
+
+.overview-row:hover,
+.overview-row:focus-visible {
+    background: var(--accent-soft);
+}
+
+.overview-label {
+    font-weight: 600;
+    font-size: 14px;
+}
+
+.overview-text {
+    font-size: 14px;
+    color: var(--text-muted);
+}
+
+.overview-go {
+    font-size: 18px;
+    color: var(--text-subtle);
+}
+
+/* Something to look at: no camera connected, data out of date, no backup... */
+.overview-row.is-warn {
+    box-shadow: inset 3px 0 0 var(--warning);
+}
+
+.overview-row.is-warn .overview-text {
+    color: var(--warning);
+}
+
+@media (max-width: 600px) {
+    .overview-row {
+        grid-template-columns: 1fr auto;
+    }
+    .overview-text {
+        grid-column: 1;
+    }
+    .overview-go {
+        grid-row: 1 / span 2;
+        grid-column: 2;
+    }
+}
+
+/* ---- The padlocks on what asks for the settings password: every [data-guarded] (the server's @guarded routes and events), only while
+   a password is set (settings.js: loadLock sets the body's class). Drawn here, not inserted into the element: the script rewrites the
+   text of some of them ("Update the picture index", "Uploading...") and would wipe an icon inside. The drawing is the sprite's i-lock ---- */
+body.has-settings-password [data-guarded]::after {
+    content: "";
+    display: inline-block;
+    width: 0.95em;
+    height: 0.95em;
+    margin-left: 5px;
+    vertical-align: -0.12em;
+    background-color: currentColor;
+    opacity: 0.7;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='11' width='14' height='10' rx='2'/%3E%3Cpath d='M8 11V7a4 4 0 0 1 8 0v4'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='11' width='14' height='10' rx='2'/%3E%3Cpath d='M8 11V7a4 4 0 0 1 8 0v4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.lock-legend {
+    display: none;
+}
+
+body.has-settings-password .lock-legend {
+    display: block;
+}
+
+.lock-legend .icon {
+    width: 1em;
+    height: 1em;
+    vertical-align: -0.12em;
+}
+
+/* ---- Card recognition's three steps, numbered in the order a card goes through them ---- */
+.step-number {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 700;
+    vertical-align: 1px;
+}
+
+/* ---- "Details": what a control does in full, folded under its card (the card itself says it in one line) ---- */
+.settings-more {
+    margin-top: 10px;
+}
+
+.settings-more > summary {
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--accent);
+}
+
+.settings-more[open] > summary {
+    margin-bottom: 6px;
+}

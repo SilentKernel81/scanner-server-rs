@@ -1,0 +1,21 @@
+# Rust build output
+target/
+
+# Runtime data, captures, and secrets
+data/
+scanned_cards/
+station_captures/
+.env
+.env.*
+!.env.example
+
+# Fetched ONNX Runtime binaries & PP-OCRv6 model weights (fetched by scripts/Docker)
+models/runtime/
+
+# Packaging build cache & output AppImages
+build/
+dist/
+
+# Editor / OS
+.DS_Store
+*.swp

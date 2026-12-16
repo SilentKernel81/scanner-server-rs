@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<!--
+  The camera station's setup page (served by station_setup.py at http://<station>:8080).
+  One file on purpose: the station serves nothing else, so the styles and the script are
+  inline and nothing is loaded from the internet - it works on a network without it.
+
+  How it works: the script asks /api/state for everything it shows, fills the form, and
+  sends the form to /api/save. The station then restarts and the page waits for it.
+
+  The page is behind a password (station_login.py). The station answers 401 to anything
+  asked without a login; the script then shows the login form instead of the settings.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera station setup</title>
+<!-- The tab's icon: the same card outline as the server's pages (its static/favicon.svg),
+     written into this page as a data: address - the setup page is this one file, and every
+     address but the page itself needs a login, which a browser's request for an icon has not -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23cd2355'/%3E%3Crect x='9.5' y='5.5' width='13' height='21' rx='2.5' fill='none' stroke='%23ffffff' stroke-width='2.5'/%3E%3C/svg%3E">
+<style>
+  /* Colours in one place; the dark set is used when the device asks for dark pages.
+     The look follows the server's pages (static/css/style.css), without their font file */
+  :root { --bg: #f1f5f9; --card: #ffffff; --card-2: #f8fafc; --field: #ffffff; --text: #0f172a; --muted: #475569; --line: #e2e8f0; --line-strong: #cbd5e1;
+          --accent: #2563eb; --accent-hover: #1d4ed8; --accent-soft: rgba(37, 99, 235, .10); --fill: #2563eb; --fill-hover: #1d4ed8; --ring: #60a5fa;
+          --good: #15803d; --bad: #dc2626; --warn: #b45309;
+          --shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 1px 3px rgba(15, 23, 42, .04); }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b1120; --card: #111827; --card-2: #1e293b; --field: #0f172a; --text: #f1f5f9; --muted: #94a3b8; --line: rgba(148, 163, 184, .16); --line-strong: rgba(148, 163, 184, .28);
+            --accent: #60a5fa; --accent-hover: #93c5fd; --accent-soft: rgba(96, 165, 250, .14); --fill: #2563eb; --fill-hover: #3b82f6; --ring: #60a5fa;
+            --good: #4ade80; --bad: #f87171; --warn: #fbbf24;
+            --shadow: 0 1px 2px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .04); }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 28px 16px 56px; background: var(--bg); color: var(--text);
+         font: 15px/1.5 Roboto, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 26px; font-weight: 700; letter-spacing: -.02em; margin: 4px 0 4px; }
+  h2 { font-size: 16px; font-weight: 700; letter-spacing: -.01em; margin: 0 0 12px; }
+  p.lead { margin: 0 0 22px; color: var(--muted); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+            padding: 20px 22px; margin-bottom: 16px; box-shadow: var(--shadow); }
+  label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 14px 0 5px; }
+  label:first-of-type { margin-top: 0; }
+  .hint { color: var(--muted); font-size: 13px; margin: 5px 0 0; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  input[type=text], input[type=password], select {
+    width: 100%; padding: 8px 12px; font: inherit; color: var(--text); background: var(--field);
+    border: 1px solid var(--line-strong); border-radius: 8px; transition: border-color .15s, box-shadow .15s; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  input:disabled, select:disabled { opacity: .6; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row > input, .row > select { flex: 1 1 220px; }
+  /* Buttons: crisp rounded surfaces; primary filled */
+  button { padding: 7px 14px; font: inherit; font-weight: 500; cursor: pointer; border-radius: 8px;
+           border: 1px solid var(--line-strong); background: var(--card); color: var(--text);
+           box-shadow: 0 1px 2px rgba(15, 23, 42, .05);
+           transition: background .15s, border-color .15s, color .15s; }
+  button:hover:not(:disabled) { border-color: var(--accent); background: var(--card-2);
+                                color: var(--accent); }
+  button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  button.primary { background: var(--fill); border-color: var(--fill); color: #fff; font-weight: 600;
+                   box-shadow: 0 1px 2px rgba(37, 99, 235, .28); }
+  button.primary:hover:not(:disabled) { background: var(--fill-hover); border-color: var(--fill-hover); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .message { margin: 8px 0 0; font-size: 14px; min-height: 1.2em; }
+  .good { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+  /* The status list: a name on the left, its value on the right */
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+  dt { color: var(--muted); } dd { margin: 0; }
+  /* The picture, with a canvas of the same size on top of it for drawing the crop */
+  #pictureBox { position: relative; margin-top: 12px; display: none; line-height: 0; }
+  #picture { width: 100%; border-radius: 8px; }
+  #cropCanvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Camera station setup</h1>
+  <p class="lead">Where this station sends its cards, what it is called, and which camera it uses.
+    Focus, rotation and auto scanning are set on the camera's page on the server.</p>
+
+  <!-- Shown instead of everything below while the browser is not logged in -->
+  <section id="loginSection" style="display:none">
+    <h2 id="loginTitle">Log in</h2>
+    <p class="hint" id="loginHint"></p>
+    <label for="loginPassword" id="loginLabel">Password</label>
+    <div class="row">
+      <input type="password" id="loginPassword" autocomplete="current-password">
+      <button type="button" class="primary" id="loginButton">Log in</button>
+    </div>
+    <p class="message" id="loginMessage"></p>
+  </section>
+
+  <div id="setup" style="display:none">
+  <section>
+    <h2>Status</h2>
+    <dl id="status"><dt>Station</dt><dd>loading…</dd></dl>
+  </section>
+
+  <section>
+    <h2>Server</h2>
+    <label for="server">Server address</label>
+    <div class="row">
+      <input type="text" id="server" placeholder="http://192.168.1.20:5000" autocomplete="off" spellcheck="false">
+      <button type="button" id="testButton">Test connection</button>
+    </div>
+    <p class="hint" data-fixed-for="server"></p>
+    <p class="message" id="testMessage"></p>
+
+    <label for="token">Station token</label>
+    <input type="password" id="token" autocomplete="new-password" placeholder="only if the server asks for one">
+    <p class="hint" id="tokenHint"></p>
+    <label id="removeTokenRow" style="display:none; font-weight:400">
+      <input type="checkbox" id="removeToken"> Remove the saved token</label>
+    <p class="hint" data-fixed-for="token"></p>
+  </section>
+
+  <section>
+    <h2>This station</h2>
+    <label for="name">Name</label>
+    <input type="text" id="name" maxlength="60" autocomplete="off">
+    <p class="hint">Shown on the server, e.g. "Desk camera".</p>
+    <p class="hint" data-fixed-for="name"></p>
+
+    <label for="id">Id</label>
+    <input type="text" id="id" maxlength="40" autocomplete="off" spellcheck="false">
+    <p class="hint">How the server tells stations apart: letters, digits, - and _. Changing it makes
+      this a new station on the server, without the old one's settings and scanned cards.</p>
+    <p class="hint" data-fixed-for="id"></p>
+  </section>
+
+  <section>
+    <h2>Camera</h2>
+    <label for="camera">Camera to use</label>
+    <div class="row">
+      <select id="camera"></select>
+      <button type="button" id="pictureButton">Show picture</button>
+    </div>
+    <p class="hint" data-fixed-for="camera"></p>
+    <p class="message" id="pictureMessage"></p>
+    <div id="pictureBox">
+      <img id="picture" alt="The camera's picture">
+      <canvas id="cropCanvas"></canvas>
+    </div>
+    <div id="cropTools" style="display:none">
+      <p class="hint">Drag a rectangle around the box to use only that part of the picture, so every
+        camera shows the box the same way. The station cuts the crop from the camera's picture.
+        The picture is shown as the camera sends it; turning it is done on the server's page.
+        After changing the crop, draw the fixed area again if you use one.</p>
+      <div class="actions" style="margin-top:8px">
+        <label for="cropShape">Shape</label>
+        <select id="cropShape" title="Every camera set to the same shape gives the same live view">
+          <option value="0.8">4:5, upright - the same on every camera</option>
+          <option value="1.7778">16:9, wide</option>
+          <option value="0">Free</option>
+        </select>
+        <button type="button" id="cropClear">Use the whole picture</button>
+        <span class="hint" id="cropText"></span>
+      </div>
+      <p class="hint">Drag inside the green rectangle to move it, right-click the picture to clear it.
+        The shape only decides what you can drag. It changes how the camera's live view
+        looks, not how cards are found or what a capture is: the card is cut from the full picture
+        by its own outline, at the same size with or without a crop.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="actions">
+      <button type="button" class="primary" id="saveButton">Save and restart</button>
+      <button type="button" id="restartButton">Restart only</button>
+      <span class="message" id="saveMessage" style="margin:0"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>This page's password</h2>
+    <div id="passwordForm">
+      <label for="oldPassword">Current password</label>
+      <input type="password" id="oldPassword" autocomplete="current-password">
+      <label for="newPassword">New password</label>
+      <input type="password" id="newPassword" autocomplete="new-password">
+      <p class="hint">At least 8 characters. Forgotten: delete data/station_login.json on the station
+        and restart it - the page then asks for a new one.</p>
+    </div>
+    <p class="hint" id="passwordFixed"></p>
+    <div class="actions" style="margin-top:10px">
+      <button type="button" id="passwordButton">Change password</button>
+      <button type="button" id="logoutButton">Log out</button>
+      <span class="message" id="passwordMessage" style="margin:0"></span>
+    </div>
+  </section>
+  </div>
+</main>
+
+<script>
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+const $ = id => document.getElementById(id);
+
+// Ask the station something and get its JSON answer. `body` given = a POST with that JSON.
+async function api(path, body) {
+  const options = body === undefined ? {} :
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const response = await fetch(path, options);
+  const answer = await response.json();
+  // 401 = not logged in (or the login ran out): show the login form. `answer.login` says
+  // whether a password exists ('needed') or has to be chosen first ('create').
+  if (response.status === 401 && answer.login) showLogin(answer.login);
+  return answer;
+}
+
+// ---------------------------------------------------------------------------
+// Login
+// ---------------------------------------------------------------------------
+let loginKind = null;  // 'needed', 'create', or null while logged in
+
+function showLogin(kind) {
+  if (loginKind === kind) return;  // already showing: don't wipe what is being typed
+  loginKind = kind;
+  const create = kind === 'create';
+  $('setup').style.display = 'none';
+  $('loginSection').style.display = 'block';
+  $('loginTitle').textContent = create ? 'Choose a password' : 'Log in';
+  $('loginLabel').textContent = create ? 'New password' : 'Password';
+  $('loginButton').textContent = create ? 'Set password' : 'Log in';
+  $('loginPassword').autocomplete = create ? 'new-password' : 'current-password';
+  $('loginHint').textContent = create
+    ? 'This station has no password for its setup page yet. Choose one (at least 8 characters): ' +
+      'it will be asked for from now on.'
+    : '';
+  $('loginPassword').focus();
+}
+
+async function logIn() {
+  const password = $('loginPassword').value;
+  say('loginMessage', '');
+  const answer = await api('/api/login', loginKind === 'create' ? { new_password: password } : { password });
+  if (answer.error) return say('loginMessage', answer.error, 'bad');
+  $('loginPassword').value = '';
+  loginKind = null;
+  $('loginSection').style.display = 'none';
+  formFilled = false;  // fill the form with what the station now tells us
+  refresh();
+}
+$('loginButton').onclick = logIn;
+$('loginPassword').onkeydown = event => { if (event.key === 'Enter') logIn(); };
+
+// Put a sentence under a field, coloured by kind ('good', 'bad', 'warn' or nothing)
+function say(id, text, kind) {
+  const element = $(id);
+  element.textContent = text || '';
+  element.className = 'message' + (kind ? ' ' + kind : '');
+}
+
+// ---------------------------------------------------------------------------
+// State: what the station told us last, and what the form holds
+// ---------------------------------------------------------------------------
+let state = null;       // the last answer of /api/state
+let crop = null;        // [x1, y1, x2, y2] as fractions of the picture, or null = all of it
+let formFilled = false; // the form is filled once; after that only the status is refreshed
+
+// The camera list's values are "usb:<index>" and "auto"
+function cameraChoice() {
+  const value = $('camera').value;
+  if (value.startsWith('usb:')) return { camera: 'usb', camera_index: value.slice(4) };
+  return { camera: value, camera_index: '' };
+}
+
+async function refresh() {
+  try {
+    state = await api('/api/state');
+  } catch (error) {
+    return;  // the station is restarting: keep what is shown, the next refresh will get it
+  }
+  if (!state.status) return;  // not logged in: api() has put up the login form
+  $('setup').style.display = 'block';
+  showStatus();
+  if (!formFilled) { fillForm(); formFilled = true; }
+  else if (JSON.stringify(state.cameras.map(c => [c.kind, c.index])) !== cameraListKey) fillCameraList(true);
+}
+
+function showStatus() {
+  if (heldAsking) return;  // "Really delete?" is showing: leave it until it is answered
+  const s = state.status, rows = [];
+  const row = (name, value, kind) => rows.push(`<dt>${name}</dt><dd class="${kind || ''}">${value}</dd>`);
+  if (!s.set_up) row('Station', 'Not set up yet - type the server address below and save', 'warn');
+  else if (s.connected) row('Server', 'Connected', 'good');
+  else row('Server', 'Not connected - trying again every few seconds', 'bad');
+  if (s.set_up) {
+    if (s.camera_error) row('Camera', 'No camera: ' + escapeHtml(s.camera_error), 'bad');
+    else if (s.scanning) row('Camera', `Working (USB camera, ${s.frames_per_second} pictures a second)`, 'good');
+    else row('Camera', 'Opens when the server has answered', '');
+    if (s.waiting_uploads) row('Waiting to be sent', s.waiting_uploads + ' captured cards', 'warn');
+    // Captures an earlier run took for another server (or under another id): the station
+    // keeps them and sends nothing until one of the two buttons is pressed
+    const held = s.held_uploads;
+    if (held) row('Kept, not sent',
+      `${held.count} captured card${held.count === 1 ? '' : 's'} taken for ${escapeHtml(held.server || '?')}` +
+      ` as "${escapeHtml(held.station || '?')}" (since ${escapeHtml(held.oldest || '?')}).<br>` +
+      (held.parked ? `<br>${held.parked} of them: the server kept answering with something other than "received" or "refused" - ` +
+        `they are tried again at the next start, or now with the button.` : '') + `<br>` +
+      `<button type="button" onclick="heldCaptures('send')">Send them to this server</button> ` +
+      `<button type="button" onclick="heldCaptures('delete', this)">Delete them</button>`, 'warn');
+  }
+  if (s.temperature !== null)
+    row('Temperature', s.temperature + ' °C', s.temperature >= 80 ? 'bad' : s.temperature >= 72 ? 'warn' : '');
+  $('status').innerHTML = rows.join('');
+}
+
+// The two buttons of "Kept, not sent". Deleting cannot be undone, so it asks once more: the
+// first press only changes the button's text, the second one deletes.
+async function heldCaptures(action, button) {
+  if (action === 'delete' && button && !button.dataset.sure) {
+    button.dataset.sure = '1';
+    button.textContent = 'Really delete? Press again';
+    heldAsking = true;  // keep the status from being redrawn (and the button reset) meanwhile
+    return;
+  }
+  heldAsking = false;
+  await api('/api/held', { action });
+  refresh();
+}
+let heldAsking = false;
+
+// Text from the station goes into HTML: make sure it stays text
+function escapeHtml(text) {
+  const element = document.createElement('span');
+  element.textContent = text;
+  return element.innerHTML;
+}
+
+// The camera list: "automatic", then every camera found. A saved camera that is not
+// plugged in right now is listed too, so that saving does not silently change it.
+// It is made again whenever the cameras the station finds change (a camera plugged in after
+// the page was opened shows up by itself); keepChoice then leaves what the person has
+// chosen in the list, saved or not, as it is.
+let cameraListKey = null;
+
+function fillCameraList(keepChoice) {
+  const settings = state.settings;
+  const select = $('camera');
+  const chosen = keepChoice ? select.value : null;
+  select.innerHTML = '';
+  const add = (value, label) => select.add(new Option(label, value));
+  add('auto', 'Automatic (first external USB camera)');
+  for (const camera of state.cameras)
+    add('usb:' + camera.index, camera.label);
+  let current = settings.camera === 'usb' ? 'usb:' + settings.camera_index : 'auto';
+  if (settings.camera === 'usb' && ![...select.options].some(o => o.value === current)) {
+    // The saved USB camera may be listed under its stable name instead of its number
+    const same = state.cameras.find(c => c.kind === 'usb' && c.label.endsWith(`(/dev/video${settings.camera_index})`));
+    if (same) current = 'usb:' + same.index;
+    else add(current, `Camera ${settings.camera_index} (not found right now)`);
+  }
+  select.value = chosen !== null && [...select.options].some(o => o.value === chosen) ? chosen : current;
+  cameraListKey = JSON.stringify(state.cameras.map(c => [c.kind, c.index]));
+}
+
+function fillForm() {
+  const settings = state.settings;
+  $('server').value = settings.server || '';
+  $('name').value = settings.name || '';
+  $('id').value = settings.id || '';
+  $('tokenHint').textContent = state.has_token ? 'A token is saved. Leave this empty to keep it.' : '';
+  $('removeTokenRow').style.display = state.has_token && !state.fixed.token ? 'block' : 'none';
+  $('removeToken').checked = false;
+
+  fillCameraList(false);
+
+  crop = settings.crop || null;
+  showCropText();
+
+  // The page's password: fixed when it comes from the station's environment
+  $('passwordForm').style.display = state.password_fixed ? 'none' : 'block';
+  $('passwordButton').style.display = state.password_fixed ? 'none' : '';
+  $('passwordFixed').textContent = state.password_fixed
+    ? 'Set by SCANNER_SETUP_PASSWORD in the environment - change it there.' : '';
+
+  // Fields decided by the environment or the command line: shown, but not editable
+  for (const hint of document.querySelectorAll('[data-fixed-for]')) {
+    const field = hint.dataset.fixedFor, source = state.fixed[field];
+    const fixed = source || (field === 'camera' && state.fixed.camera_index);
+    hint.textContent = fixed ? `Set by ${fixed} - change it there.` : '';
+    $(field).disabled = Boolean(fixed);
+  }
+  cameraChanged();
+}
+
+// ---------------------------------------------------------------------------
+// Server: test connection
+// ---------------------------------------------------------------------------
+$('testButton').onclick = async () => {
+  say('testMessage', 'Asking…');
+  const answer = await api('/api/test', { server: $('server').value, token: $('token').value });
+  if (answer.address) $('server').value = answer.address;  // tidied: http:// added, no slash at the end
+  say('testMessage', answer.message, answer.ok ? 'good' : 'bad');
+};
+
+// ---------------------------------------------------------------------------
+// Camera: picture and crop
+// ---------------------------------------------------------------------------
+function cameraChanged() {
+  // Another camera chosen: the old picture is not this camera's
+  $('pictureBox').style.display = 'none';
+  $('cropTools').style.display = 'none';
+  say('pictureMessage', '');
+}
+$('camera').onchange = cameraChanged;
+
+$('pictureButton').onclick = async () => {
+  let { camera, camera_index } = cameraChoice();
+  if (camera === 'auto') {  // show what "automatic" would pick: the first camera found
+    const first = state.cameras.find(c => c.kind === 'usb') || state.cameras[0];
+    if (!first) return say('pictureMessage', 'No camera found on this machine.', 'bad');
+    camera = first.kind; camera_index = first.index;
+  }
+  say('pictureMessage', 'Taking a picture…');
+  $('pictureButton').disabled = true;
+  try {
+    const response = await fetch(`/api/picture?kind=${camera}&index=${encodeURIComponent(camera_index)}&t=${Date.now()}`);
+    if (!response.ok) throw new Error((await response.json()).error);
+    $('picture').src = URL.createObjectURL(await response.blob());
+    await $('picture').decode();  // wait until the browser has it, so its size is known
+    $('pictureBox').style.display = 'block';
+    $('cropTools').style.display = 'block';   // any camera: a USB camera is cropped by the station
+    say('pictureMessage', '');
+    drawCrop();
+  } catch (error) {
+    say('pictureMessage', 'No picture: ' + error.message, 'bad');
+  }
+  $('pictureButton').disabled = false;
+};
+
+function showCropText() {
+  const picture = $('picture');
+  let shape = '';
+  if (crop && picture.naturalWidth && picture.naturalHeight) {
+    const ratio = ((crop[2] - crop[0]) * picture.naturalWidth) / ((crop[3] - crop[1]) * picture.naturalHeight);
+    shape = ` - shape ${ratio.toFixed(2)} (wide / tall)`;
+  }
+  $('cropText').textContent = crop
+    ? `Using ${Math.round((crop[2] - crop[0]) * 100)}% of the width and ${Math.round((crop[3] - crop[1]) * 100)}% of the height${shape}`
+    : 'Using the whole picture';
+}
+
+// The crop is drawn on a canvas lying over the picture: everything outside it is dimmed.
+// `draft` is the rectangle being dragged right now, if any.
+function drawCrop(draft) {
+  const canvas = $('cropCanvas'), picture = $('picture');
+  if ($('cropTools').style.display === 'none') {  // no picture taken yet: nothing to draw on
+    canvas.width = canvas.height = 0;
+    return;
+  }
+  canvas.width = picture.clientWidth; canvas.height = picture.clientHeight;
+  const context = canvas.getContext('2d'), area = draft || crop;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  if (!area) return;
+  const x = area[0] * canvas.width, y = area[1] * canvas.height;
+  const width = (area[2] - area[0]) * canvas.width, height = (area[3] - area[1]) * canvas.height;
+  context.fillStyle = 'rgba(0, 0, 0, .55)';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.clearRect(x, y, width, height);          // the part that is used stays clear
+  context.strokeStyle = '#4ade80'; context.lineWidth = 2;
+  context.strokeRect(x, y, width, height);
+}
+
+// Dragging: pointer events cover mouse, pen and finger alike
+let dragStart = null;
+const position = event => {
+  const box = $('cropCanvas').getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)),
+          Math.min(1, Math.max(0, (event.clientY - box.top) / box.height))];
+};
+// fitShape begin
+// A rectangle dragged from `anchor` towards `point` (both [x, y] as fractions of the picture) that
+// has the width / height `ratio` in PIXELS - the picture's own shape counted in - and stays inside
+// the picture. ratio 0: free (the plain rectangle). The anchor is one corner and stays put.
+function fitShape(anchor, point, ratio, pictureWidth, pictureHeight) {
+  if (!ratio) return [Math.min(anchor[0], point[0]), Math.min(anchor[1], point[1]),
+                      Math.max(anchor[0], point[0]), Math.max(anchor[1], point[1])];
+  const sx = point[0] >= anchor[0] ? 1 : -1, sy = point[1] >= anchor[1] ? 1 : -1;
+  let width = Math.abs(point[0] - anchor[0]) * pictureWidth, height = Math.abs(point[1] - anchor[1]) * pictureHeight;
+  // as large as the drag asks for in either direction
+  if (width / ratio > height) height = width / ratio; else width = height * ratio;
+  // ... but inside the picture, on the side it is dragged to
+  const room = [(sx > 0 ? 1 - anchor[0] : anchor[0]) * pictureWidth, (sy > 0 ? 1 - anchor[1] : anchor[1]) * pictureHeight];
+  const scale = Math.min(1, room[0] / width, room[1] / height);
+  width *= scale; height *= scale;
+  const x2 = anchor[0] + sx * width / pictureWidth, y2 = anchor[1] + sy * height / pictureHeight;
+  return [Math.min(anchor[0], x2), Math.min(anchor[1], y2), Math.max(anchor[0], x2), Math.max(anchor[1], y2)];
+}
+
+// The rectangle `area` moved by (dx, dy) (fractions of the picture), kept inside the picture:
+// its size never changes, it stops at the edge.
+function moveBox(area, dx, dy) {
+  const width = area[2] - area[0], height = area[3] - area[1];
+  const left = Math.min(1 - width, Math.max(0, area[0] + dx)), top = Math.min(1 - height, Math.max(0, area[1] + dy));
+  return [left, top, left + width, top + height];
+}
+// fitShape end
+
+// The rectangle to draw for a drag: in the chosen shape
+const dragged = (a, b) => {
+  const picture = $('picture');
+  return fitShape(a, b, parseFloat($('cropShape').value) || 0, picture.naturalWidth || 1, picture.naturalHeight || 1);
+};
+// A drag that starts inside the crop that is already there moves it (same size); one that starts
+// outside draws a new one. `moving` holds where the move began: {from: [x, y], area: the crop then}.
+let moving = null;
+const insideCrop = point => crop && point[0] >= crop[0] && point[0] <= crop[2] && point[1] >= crop[1] && point[1] <= crop[3];
+$('cropCanvas').onpointerdown = event => {
+  if (event.button !== 0) return;                       // the right button clears (below)
+  const point = position(event);
+  if (insideCrop(point)) moving = {from: point, area: crop};
+  else dragStart = point;
+  $('cropCanvas').setPointerCapture(event.pointerId);  // keep getting moves outside the canvas
+};
+$('cropCanvas').onpointermove = event => {
+  const point = position(event);
+  if (moving) {
+    drawCrop(moveBox(moving.area, point[0] - moving.from[0], point[1] - moving.from[1]));
+  } else if (dragStart) {
+    drawCrop(dragged(dragStart, point));
+  } else {
+    $('cropCanvas').style.cursor = insideCrop(point) ? 'move' : 'crosshair';
+  }
+};
+$('cropCanvas').onpointerup = event => {
+  if (moving) {
+    const point = position(event);
+    crop = moveBox(moving.area, point[0] - moving.from[0], point[1] - moving.from[1]).map(v => Math.round(v * 10000) / 10000);
+    moving = null;
+    showCropText(); drawCrop();
+    return;
+  }
+  if (!dragStart) return;
+  const area = dragged(dragStart, position(event));
+  dragStart = null;
+  // A click without dragging is not a crop
+  if (area[2] - area[0] >= 0.05 && area[3] - area[1] >= 0.05) crop = area.map(v => Math.round(v * 10000) / 10000);
+  showCropText(); drawCrop();
+};
+$('cropClear').onclick = () => { crop = null; showCropText(); drawCrop(); };
+// A right click on the picture clears the crop (and no menu opens)
+$('cropCanvas').oncontextmenu = event => { event.preventDefault(); crop = null; showCropText(); drawCrop(); };
+window.addEventListener('resize', () => drawCrop());
+
+// ---------------------------------------------------------------------------
+// Save and restart
+// ---------------------------------------------------------------------------
+$('saveButton').onclick = async () => {
+  const form = { server: $('server').value, name: $('name').value, id: $('id').value,
+                 token: $('token').value, remove_token: $('removeToken').checked,
+                 crop: crop, ...cameraChoice() };
+  say('saveMessage', 'Saving…');
+  const answer = await api('/api/save', form);
+  if (answer.error) return say('saveMessage', answer.error, 'bad');
+  waitForRestart('Saved.');
+};
+
+$('restartButton').onclick = async () => {
+  await api('/api/restart', {});
+  waitForRestart('');
+};
+
+// The station stops and starts again, which takes a few seconds: keep asking until it answers,
+// then fill the form afresh with what it now runs with.
+async function waitForRestart(prefix) {
+  say('saveMessage', (prefix + ' Restarting…').trim());
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  for (let attempt = 0; attempt < 40; attempt++) {
+    try {
+      const answer = await api('/api/state');
+      if (!answer.status) return say('saveMessage', '');  // asked to log in again
+      formFilled = false;
+      $('token').value = '';
+      await refresh();
+      return say('saveMessage', (prefix + ' The station is running again.').trim(), 'good');
+    } catch (error) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+  say('saveMessage', 'The station did not come back - look at its log.', 'bad');
+}
+
+// ---------------------------------------------------------------------------
+// The page's password
+// ---------------------------------------------------------------------------
+$('passwordButton').onclick = async () => {
+  const answer = await api('/api/password', { password: $('oldPassword').value, new_password: $('newPassword').value });
+  if (answer.error) return say('passwordMessage', answer.error, 'bad');
+  $('oldPassword').value = $('newPassword').value = '';
+  say('passwordMessage', 'Password changed. Other browsers have to log in again.', 'good');
+};
+
+$('logoutButton').onclick = async () => {
+  await api('/api/logout', {});
+  refresh();  // the answer is 401, which puts up the login form
+};
+
+// ---------------------------------------------------------------------------
+refresh();
+setInterval(refresh, 2000);  // the status keeps itself up to date
+</script>
+</body>
+</html>

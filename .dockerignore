@@ -1,0 +1,11 @@
+target/
+data/
+scanned_cards/
+station_captures/
+.env
+.env.*
+!.env.example
+models/runtime/
+build/
+dist/
+.git/

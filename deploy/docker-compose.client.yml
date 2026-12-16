@@ -1,0 +1,35 @@
+name: scanner-server-rs
+
+services:
+  station:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: client
+    image: mtg-scanner-station-rs
+    container_name: mtg-scanner-station
+    init: true
+    stop_signal: SIGINT
+    restart: unless-stopped
+    environment:
+      SCANNER_SERVER: ${SCANNER_SERVER:-}
+      SCANNER_CAMERA: ${SCANNER_CAMERA:-}
+      SCANNER_CAMERA_INDEX: ${SCANNER_CAMERA_INDEX:-}
+      SCANNER_STATION_ID: ${SCANNER_STATION_ID:-}
+      SCANNER_STATION_NAME: ${SCANNER_STATION_NAME:-}
+      SCANNER_STATION_TOKEN: ${SCANNER_STATION_TOKEN:-}
+      SCANNER_SETUP_PASSWORD: ${SCANNER_SETUP_PASSWORD:-}
+    ports:
+      - "${SCANNER_SETUP_PORT:-8080}:8080"
+    volumes:
+      - /dev:/dev
+      - /etc/hostname:/etc/host_hostname:ro
+      - /etc/localtime:/etc/localtime:ro
+      - station-data:/app/data
+      - station-captures:/app/station_captures
+    device_cgroup_rules:
+      - "c 81:* rmw"
+
+volumes:
+  station-data:
+  station-captures:

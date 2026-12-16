@@ -1,0 +1,8 @@
+[package]
+name = "card-cv"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+ort.workspace = true
+thiserror.workspace = true
