@@ -1,0 +1,394 @@
+use card_server::build_router;
+use card_server::state::AppState;
+use futures_util::{SinkExt, StreamExt};
+use reqwest::multipart::{Form, Part};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+
+fn temp_data_dir(prefix: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn seed_cards_db(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE cards (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            flavor_name TEXT,
+            set_code TEXT,
+            set_name TEXT,
+            collector_number TEXT,
+            rarity TEXT,
+            price_usd REAL,
+            price_usd_foil REAL,
+            price_usd_etched REAL,
+            price REAL,
+            price_foil REAL,
+            price_etched REAL,
+            image_uri TEXT,
+            oracle_text TEXT,
+            type_line TEXT,
+            colors TEXT,
+            mana_cost TEXT,
+            color_identity TEXT,
+            cmc REAL,
+            released_at TEXT
+        );
+        INSERT INTO cards (id, name, set_code, set_name, collector_number, rarity, price_usd, price_usd_foil, price, price_foil, image_uri, type_line, mana_cost, released_at)
+        VALUES
+          ('ltr-208', 'Gandalf''s Sanction', 'ltr', 'Tales of Middle-earth', '208', 'uncommon', 0.25, 0.75, 0.25, 0.75, 'https://img.example/gandalf.jpg', 'Sorcery', '{1}{U}{R}', '2023-06-23');",
+    )
+    .unwrap();
+}
+
+async fn login_cookie(http: &reqwest::Client, base: &str, user: &str, pass: &str) -> String {
+    let resp = http
+        .post(format!("{base}/api/auth/login"))
+        .json(&json!({ "username": user, "password": pass }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    resp.headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
+    let dir = temp_data_dir("card-server-phase3");
+    seed_cards_db(&dir.join("cards_database.db"));
+    let state = AppState::open(&dir).unwrap();
+    let app = build_router(state.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let ws_url = format!("ws://{addr}/socket.io/?EIO=4&transport=websocket");
+
+    let srv = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let http = reqwest::Client::new();
+
+    // Bootstrap admin + create Alice & Bob
+    let boot = http
+        .post(format!("{base}/api/auth/bootstrap"))
+        .json(&json!({ "username": "admin", "password": "admin-password-1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(boot.status(), 201);
+    let admin_ck = boot
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    for (u, dn, pw) in [("alice", "Alice", "alice-pass-1"), ("bob", "Bob", "bob-pass-1")] {
+        let r = http
+            .post(format!("{base}/api/admin/users"))
+            .header("cookie", &admin_ck)
+            .json(&json!({ "username": u, "display_name": dn, "password": pw }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 201);
+    }
+    let alice_ck = login_cookie(&http, &base, "alice", "alice-pass-1").await;
+    let bob_ck = login_cookie(&http, &base, "bob", "bob-pass-1").await;
+
+    // Create personal station token for Alice & shared station token for Admin
+    let alice_tok: Value = http
+        .post(format!("{base}/api/station-tokens"))
+        .header("cookie", &alice_ck)
+        .json(&json!({ "label": "Alice Cam" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let raw_alice_tok = alice_tok["token"].as_str().unwrap().to_string();
+
+    let shared_tok: Value = http
+        .post(format!("{base}/api/station-tokens"))
+        .header("cookie", &admin_ck)
+        .json(&json!({ "label": "Shared Box", "shared": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let raw_shared_tok = shared_tok["token"].as_str().unwrap().to_string();
+
+    // 1. Bad station token rejected on /station WebSocket
+    {
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+        let open = ws.next().await.unwrap().unwrap();
+        assert!(open.into_text().unwrap().starts_with('0'));
+        ws.send(Message::Text(
+            format!("40/station,{}", json!({"id": "bad", "name": "Bad", "token": "wrong"})).into(),
+        ))
+        .await
+        .unwrap();
+        let resp = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(resp.starts_with("44/station"), "expected 44/station, got {resp}");
+    }
+
+    // 2. Alice's personal station connects via real Socket.IO /station protocol
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let _open = ws.next().await.unwrap().unwrap();
+    ws.send(Message::Text(
+        format!(
+            "40/station,{}",
+            json!({"id": "alice-cam", "name": "Alice Desk", "token": raw_alice_tok, "setup_port": 8080})
+        )
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let ns_ok = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(ns_ok.starts_with("40/station"), "expected 40/station, got {ns_ok}");
+
+    // hello -> ack
+    ws.send(Message::Text("42/station,1[\"hello\",{}]".into()))
+        .await
+        .unwrap();
+    let hello_ack = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(hello_ack.starts_with("43/station,1["), "got {hello_ack}");
+
+    // status while nobody watches preview -> preview: false
+    ws.send(Message::Text(
+        "42/station,2[\"status\",{\"state\":{\"camera_type\":\"usb\"},\"detection\":{\"detected\":false}}]".into(),
+    ))
+    .await
+    .unwrap();
+    let st_ack = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(st_ack.contains("\"preview\":false"), "got {st_ack}");
+
+    // Bob is forbidden from Alice's video feed & commands
+    let bob_vid = http
+        .get(format!("{base}/api/stations/alice-cam/video_feed"))
+        .header("cookie", &bob_ck)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bob_vid.status(), 403);
+
+    let bob_cmd = http
+        .post(format!("{base}/api/stations/alice-cam/command"))
+        .header("cookie", &bob_ck)
+        .json(&json!({ "method": "capture" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bob_cmd.status(), 403);
+
+    // Alice opens MJPEG video_feed -> next status reports preview: true -> binary preview reaches Alice!
+    let http_vid = http.clone();
+    let base_vid = base.clone();
+    let alice_ck_vid = alice_ck.clone();
+    let vid_task = tokio::spawn(async move {
+        let mut resp = http_vid
+            .get(format!("{base_vid}/api/stations/alice-cam/video_feed"))
+            .header("cookie", &alice_ck_vid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let chunk = resp.chunk().await.unwrap().unwrap();
+        chunk.to_vec()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    ws.send(Message::Text(
+        "42/station,3[\"status\",{\"state\":{},\"detection\":{}}]".into(),
+    ))
+    .await
+    .unwrap();
+    let st_ack2 = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(st_ack2.contains("\"preview\":true"), "got {st_ack2}");
+
+    // Station sends 451-/station + binary JPEG
+    ws.send(Message::Text(
+        "451-/station,[\"preview\",{\"jpeg\":{\"_placeholder\":true,\"num\":0}}]".into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(Message::Binary(vec![0xFF, 0xD8, 0xFF, 0xD9].into()))
+        .await
+        .unwrap();
+    let frame_chunk = tokio::time::timeout(std::time::Duration::from_secs(3), vid_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(frame_chunk.starts_with(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"));
+    assert!(frame_chunk.windows(4).any(|w| w == [0xFF, 0xD8, 0xFF, 0xD9]));
+
+    // Alice sends a station command -> station receives it and acks -> Alice gets reply
+    let http_cmd = http.clone();
+    let base_cmd = base.clone();
+    let alice_ck_cmd = alice_ck.clone();
+    let cmd_task = tokio::spawn(async move {
+        http_cmd
+            .post(format!("{base_cmd}/api/stations/alice-cam/command"))
+            .header("cookie", &alice_ck_cmd)
+            .json(&json!({ "method": "set_rotation", "args": [90] }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    let cmd_pkt = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(cmd_pkt.starts_with("42/station,") && cmd_pkt.contains("set_rotation"));
+    let ack_num: u64 = cmd_pkt
+        .strip_prefix("42/station,")
+        .unwrap()
+        .split('[')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    ws.send(Message::Text(
+        format!("43/station,{ack_num}[{{\"ok\":true,\"result\":false}}]").into(),
+    ))
+    .await
+    .unwrap();
+    let cmd_reply = cmd_task.await.unwrap();
+    assert_eq!(cmd_reply["success"], true);
+    assert_eq!(cmd_reply["reply"]["ok"], true);
+
+    // 3. Upload a real card JPEG (Gandalf's Sanction) from Alice's station with mode=auto
+    let sample_card = PathBuf::from("/home/fsibinel/Projects/scanner-server/brag-output/work/card.jpg");
+    let card_bytes = if sample_card.is_file() {
+        std::fs::read(&sample_card).unwrap()
+    } else {
+        // Minimal valid 1x1 JPEG fallback if fixture absent
+        let img = image::RgbImage::new(16, 16);
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut buf, image::ImageFormat::Jpeg)
+            .unwrap();
+        buf.into_inner()
+    };
+    let has_real_card = sample_card.is_file()
+        && card_ocr::find_bundle(None).is_some()
+        && card_cv::ort_loader::find_ort_dylib().is_some();
+
+    let alice_user = state.db.find_user_by_username("alice").unwrap().unwrap().user;
+    let bob_user = state.db.find_user_by_username("bob").unwrap().unwrap().user;
+    let mut alice_ev_rx = state.event_hub.subscribe(&alice_user.id);
+    let mut bob_ev_rx = state.event_hub.subscribe(&bob_user.id);
+
+    let form = Form::new()
+        .part("image", Part::bytes(card_bytes.clone()).file_name("card.jpg").mime_str("image/jpeg").unwrap())
+        .text("mode", "auto")
+        .text("capture_id", "cap001");
+    let up = http
+        .post(format!("{base}/api/stations/alice-cam/captures"))
+        .header("X-Station-Token", &raw_alice_tok)
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up.status(), 200);
+    let up_json: Value = up.json().await.unwrap();
+    assert_eq!(up_json["success"], true);
+
+    // Alice received the isolated event; Bob received NOTHING
+    let ev = alice_ev_rx.try_recv().expect("Alice should receive card_captured event");
+    assert_eq!(ev.event, "card_captured");
+    assert!(bob_ev_rx.try_recv().is_err(), "Bob must NOT receive Alice's scan event");
+
+    if has_real_card {
+        assert_eq!(up_json["status"], "added");
+        assert_eq!(up_json["identify"]["matched"]["name"], "Gandalf's Sanction");
+        assert_eq!(up_json["identify"]["ocr"]["set_code"], "LTR");
+        assert_eq!(up_json["identify"]["ocr"]["collector_number"], "0208");
+
+        // Verify Alice's collection has Gandalf's Sanction, Bob's has 0 cards
+        let alice_col: Value = http
+            .get(format!("{base}/api/collection"))
+            .header("cookie", &alice_ck)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(alice_col["stats"]["total_cards"], 1);
+        assert_eq!(alice_col["items"][0]["card_name"], "Gandalf's Sanction");
+
+        let bob_col: Value = http
+            .get(format!("{base}/api/collection"))
+            .header("cookie", &bob_ck)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bob_col["stats"]["total_cards"], 0);
+    }
+
+    // 4. Shared station rejects upload when unclaimed (409), then routes to Bob after Bob claims it
+    let form_unclaimed = Form::new()
+        .part("image", Part::bytes(card_bytes.clone()).file_name("c2.jpg").mime_str("image/jpeg").unwrap())
+        .text("mode", "review")
+        .text("capture_id", "cap002");
+    let up_unclaimed = http
+        .post(format!("{base}/api/stations/shared-box/captures"))
+        .header("X-Station-Token", &raw_shared_tok)
+        .multipart(form_unclaimed)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_unclaimed.status(), 409);
+
+    let claim = http
+        .post(format!("{base}/api/stations/shared-box/claim"))
+        .header("cookie", &bob_ck)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), 200);
+
+    let form_claimed = Form::new()
+        .part("image", Part::bytes(card_bytes).file_name("c3.jpg").mime_str("image/jpeg").unwrap())
+        .text("mode", "auto")
+        .text("capture_id", "cap003");
+    let up_claimed = http
+        .post(format!("{base}/api/stations/shared-box/captures"))
+        .header("X-Station-Token", &raw_shared_tok)
+        .multipart(form_claimed)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_claimed.status(), 200);
+    assert!(bob_ev_rx.try_recv().is_ok(), "Bob should receive event for claimed shared station");
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

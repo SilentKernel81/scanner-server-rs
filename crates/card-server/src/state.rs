@@ -1,5 +1,7 @@
 use crate::cards_db::CardsDb;
 use crate::db::{DbError, ServerDb};
+use crate::identify::InProcessOcr;
+use crate::station_hub::{EventHub, StationHub};
 use crate::user_store::UserStore;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,9 @@ pub struct AppState {
     pub db: Arc<ServerDb>,
     pub cards_db: CardsDb,
     pub throttle: Arc<AuthThrottle>,
+    pub station_hub: Arc<StationHub>,
+    pub event_hub: Arc<EventHub>,
+    pub ocr: Arc<InProcessOcr>,
 }
 
 impl AppState {
@@ -19,11 +24,15 @@ impl AppState {
         let _ = std::fs::create_dir_all(data_dir);
         let db = ServerDb::open(&data_dir.join("server.db"))?;
         let cards_db = CardsDb::new(data_dir.join("cards_database.db"));
+        let ocr_pref = std::env::var("OCR_PROVIDER").unwrap_or_else(|_| "auto".to_string());
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
             db: Arc::new(db),
             cards_db,
             throttle: Arc::new(AuthThrottle::default()),
+            station_hub: Arc::new(StationHub::default()),
+            event_hub: Arc::new(EventHub::default()),
+            ocr: Arc::new(InProcessOcr::new(ocr_pref)),
         })
     }
 

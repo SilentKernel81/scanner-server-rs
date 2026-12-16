@@ -10,7 +10,9 @@ card-cv = { path = "../card-cv" }
 card-ocr = { path = "../card-ocr" }
 chrono.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 hex.workspace = true
+image.workspace = true
 rand.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -23,4 +25,6 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
 tower.workspace = true

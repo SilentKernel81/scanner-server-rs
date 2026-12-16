@@ -2,8 +2,10 @@ pub mod auth;
 pub mod cards_db;
 pub mod collection_db;
 pub mod db;
+pub mod identify;
 pub mod routes;
 pub mod state;
+pub mod station_hub;
 pub mod user_store;
 pub mod web;
 
@@ -26,6 +28,11 @@ async fn health() -> Json<serde_json::Value> {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        // Engine.IO / Socket.IO WebSocket for camera stations (/station namespace)
+        .route("/socket.io/", get(station_hub::socketio_ws))
+        .route("/socket.io", get(station_hub::socketio_ws))
+        // Per-user live events (SSE)
+        .route("/api/events", get(routes::events::user_events_sse))
         // Auth & login UI
         .route("/login", get(web::auth_pages::login_page))
         .route("/api/auth/status", get(routes::auth::status))
@@ -106,7 +113,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/share/{token}/decks/{deck_id}",
             get(routes::shares::share_deck_detail),
         )
-        // Personal & shared stations + tokens
+        // Personal & shared stations + tokens + live MJPEG + capture uploads
         .route(
             "/api/station-tokens",
             get(routes::stations::list_station_tokens).post(routes::stations::create_station_token),
@@ -123,6 +130,22 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/stations/{id}/release",
             post(routes::stations::release_station),
+        )
+        .route(
+            "/api/stations/{id}/command",
+            post(routes::stations::station_command),
+        )
+        .route(
+            "/api/stations/{id}/auto-capture",
+            post(routes::stations::set_auto_capture),
+        )
+        .route(
+            "/api/stations/{id}/video_feed",
+            get(routes::stations::video_feed),
+        )
+        .route(
+            "/api/stations/{id}/captures",
+            post(routes::stations::upload_capture),
         )
         .route(
             "/api/admin/stations/{id}/owner",

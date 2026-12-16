@@ -959,6 +959,58 @@ impl ServerDb {
         Ok(updated)
     }
 
+    pub fn get_station(&self, station_id: &str) -> Result<Option<StationRecord>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let Some(mut st) = Self::fetch_station_in(&conn, station_id)? else {
+            return Ok(None);
+        };
+        if st.owner_user_id.is_none() {
+            if let Some(c_at) = st.claimed_at {
+                if now - c_at > SHARED_STATION_IDLE_SECS {
+                    st.active_user_id = None;
+                    st.active_display_name = None;
+                    st.claimed_at = None;
+                }
+            }
+        }
+        Ok(Some(st))
+    }
+
+    pub fn update_station_setting(
+        &self,
+        station_id: &str,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<(), DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let cur: Option<String> = tx
+            .query_row(
+                "SELECT settings_json FROM stations WHERE id = ?1",
+                params![station_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(cur) = cur else {
+            return Err(DbError::NotFound);
+        };
+        let mut map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&cur)
+            .unwrap_or_default();
+        if value.is_null() {
+            map.remove(key);
+        } else {
+            map.insert(key.to_string(), value.clone());
+        }
+        let encoded = serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string());
+        tx.execute(
+            "UPDATE stations SET settings_json = ?1, last_seen = ?2 WHERE id = ?3",
+            params![encoded, now_unix(), station_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_station_owner(
         &self,
         station_id: &str,

@@ -1,0 +1,471 @@
+use crate::auth::hash_token;
+use crate::state::AppState;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::response::IntoResponse;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+const NAMESPACE: &str = "/station";
+const PREVIEW_WATCH_WINDOW: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone)]
+pub struct UserEvent {
+    pub event: String,
+    pub data: Value,
+}
+
+/// Per-user isolated broadcast channels (used by SSE `/api/events`).
+#[derive(Default)]
+pub struct EventHub {
+    channels: Mutex<HashMap<String, broadcast::Sender<UserEvent>>>,
+}
+
+impl EventHub {
+    pub fn subscribe(&self, user_id: &str) -> broadcast::Receiver<UserEvent> {
+        let mut map = self.channels.lock().unwrap();
+        let tx = map
+            .entry(user_id.to_string())
+            .or_insert_with(|| broadcast::channel(64).0);
+        tx.subscribe()
+    }
+
+    pub fn emit_to_user(&self, user_id: &str, event: &str, data: Value) {
+        let map = self.channels.lock().unwrap();
+        if let Some(tx) = map.get(user_id) {
+            let _ = tx.send(UserEvent {
+                event: event.to_string(),
+                data,
+            });
+        }
+    }
+}
+
+struct LiveStation {
+    tx: mpsc::UnboundedSender<String>,
+    pending_acks: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    next_ack: Arc<AtomicU64>,
+    state: Value,
+    detection: Value,
+    setup_port: u16,
+    last_watched: Option<Instant>,
+    preview_tx: watch::Sender<Option<(u64, Vec<u8>)>>,
+    preview_rx: watch::Receiver<Option<(u64, Vec<u8>)>>,
+    preview_seq: u64,
+    auto_capture_enabled: bool,
+    revision: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StationLiveSnapshot {
+    pub connected: bool,
+    pub setup_port: Option<u16>,
+    pub state: Value,
+    pub detection: Value,
+}
+
+pub struct StationHub {
+    server_start: String,
+    stations: Mutex<HashMap<String, LiveStation>>,
+}
+
+impl Default for StationHub {
+    fn default() -> Self {
+        Self {
+            server_start: uuid::Uuid::new_v4().simple().to_string(),
+            stations: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl StationHub {
+    pub fn snapshot(&self, station_id: &str) -> StationLiveSnapshot {
+        let map = self.stations.lock().unwrap();
+        if let Some(st) = map.get(station_id) {
+            StationLiveSnapshot {
+                connected: true,
+                setup_port: (st.setup_port > 0).then_some(st.setup_port),
+                state: st.state.clone(),
+                detection: st.detection.clone(),
+            }
+        } else {
+            StationLiveSnapshot {
+                connected: false,
+                setup_port: None,
+                state: Value::Null,
+                detection: Value::Null,
+            }
+        }
+    }
+
+    pub fn mark_preview_watched(&self, station_id: &str) -> Option<watch::Receiver<Option<(u64, Vec<u8>)>>> {
+        let mut map = self.stations.lock().unwrap();
+        let st = map.get_mut(station_id)?;
+        st.last_watched = Some(Instant::now());
+        Some(st.preview_rx.clone())
+    }
+
+    pub fn touch_preview_watched(&self, station_id: &str) {
+        if let Some(st) = self.stations.lock().unwrap().get_mut(station_id) {
+            st.last_watched = Some(Instant::now());
+        }
+    }
+
+    pub fn set_auto_capture(&self, station_id: &str, enabled: bool) -> Result<(), String> {
+        let packet = {
+            let mut map = self.stations.lock().unwrap();
+            let Some(st) = map.get_mut(station_id) else {
+                return Err("Station is not connected".into());
+            };
+            st.auto_capture_enabled = enabled;
+            st.revision += 1;
+            let payload = json!({
+                "auto_capture_enabled": enabled,
+                "_revision": [self.server_start, st.revision],
+            });
+            let pkt = format!("42{NAMESPACE},{}", json!(["set", payload]));
+            st.tx
+                .send(pkt)
+                .map_err(|_| "Station channel closed".to_string())?;
+            ()
+        };
+        let _ = packet;
+        Ok(())
+    }
+
+    pub async fn send_command(
+        &self,
+        station_id: &str,
+        method: &str,
+        args: Vec<Value>,
+        kwargs: serde_json::Map<String, Value>,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let (rx, pending, ack_id) = {
+            let map = self.stations.lock().unwrap();
+            let Some(st) = map.get(station_id) else {
+                return Err("Station is not connected".into());
+            };
+            let ack_id = st.next_ack.fetch_add(1, Ordering::Relaxed);
+            let (otx, orx) = oneshot::channel();
+            st.pending_acks.lock().unwrap().insert(ack_id, otx);
+            let payload = json!({
+                "method": method,
+                "args": args,
+                "kwargs": kwargs,
+            });
+            let pkt = format!("42{NAMESPACE},{ack_id}{}", json!(["command", payload]));
+            if st.tx.send(pkt).is_err() {
+                st.pending_acks.lock().unwrap().remove(&ack_id);
+                return Err("Station disconnected".into());
+            }
+            (orx, st.pending_acks.clone(), ack_id)
+        };
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(val)) => Ok(val),
+            _ => {
+                pending.lock().unwrap().remove(&ack_id);
+                Err("Station command timed out".into())
+            }
+        }
+    }
+
+    fn register(
+        &self,
+        station_id: String,
+        setup_port: u16,
+        tx: mpsc::UnboundedSender<String>,
+        pending_acks: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    ) {
+        let (ptx, prx) = watch::channel(None);
+        let mut map = self.stations.lock().unwrap();
+        map.insert(
+            station_id,
+            LiveStation {
+                tx,
+                pending_acks,
+                next_ack: Arc::new(AtomicU64::new(1)),
+                state: Value::Null,
+                detection: Value::Null,
+                setup_port,
+                last_watched: None,
+                preview_tx: ptx,
+                preview_rx: prx,
+                preview_seq: 0,
+                auto_capture_enabled: false,
+                revision: 1,
+            },
+        );
+    }
+
+    fn unregister(&self, station_id: &str) {
+        self.stations.lock().unwrap().remove(station_id);
+    }
+
+    fn update_status(&self, station_id: &str, state: Value, detection: Value) -> bool {
+        let mut map = self.stations.lock().unwrap();
+        let Some(st) = map.get_mut(station_id) else {
+            return false;
+        };
+        st.state = state;
+        st.detection = detection;
+        st.last_watched
+            .is_some_and(|t| t.elapsed() < PREVIEW_WATCH_WINDOW)
+    }
+
+    fn push_preview(&self, station_id: &str, jpeg: Vec<u8>) {
+        let mut map = self.stations.lock().unwrap();
+        if let Some(st) = map.get_mut(station_id) {
+            st.preview_seq += 1;
+            let _ = st.preview_tx.send(Some((st.preview_seq, jpeg)));
+        }
+    }
+
+    fn hello_set_payload(&self, station_id: &str) -> Value {
+        let map = self.stations.lock().unwrap();
+        let (auto_cap, rev) = map
+            .get(station_id)
+            .map(|s| (s.auto_capture_enabled, s.revision))
+            .unwrap_or((false, 1));
+        json!({
+            "auto_capture_enabled": auto_cap,
+            "_revision": [self.server_start, rev],
+        })
+    }
+}
+
+/// Axum WebSocket handler for Engine.IO v4 / Socket.IO `/station` namespace.
+pub async fn socketio_ws(
+    ws: WebSocketUpgrade,
+    State(st): State<AppState>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_station_socket(socket, st))
+}
+
+async fn handle_station_socket(socket: WebSocket, st: AppState) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+
+    let sid = uuid::Uuid::new_v4().simple().to_string();
+    let open_pkt = format!(
+        "0{}",
+        json!({
+            "sid": sid,
+            "upgrades": [],
+            "pingInterval": 25000,
+            "pingTimeout": 20000,
+            "maxPayload": 10_000_000
+        })
+    );
+    if out_tx.send(open_pkt).is_err() {
+        return;
+    }
+
+    let writer = tokio::spawn(async move {
+        while let Some(txt) = out_rx.recv().await {
+            if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let pending_acks: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let mut authed_station: Option<String> = None;
+    let mut awaiting_preview_bin = false;
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
+    ping_interval.tick().await; // skip immediate first tick
+
+    loop {
+        tokio::select! {
+            _ = ping_interval.tick() => {
+                if out_tx.send("2".to_string()).is_err() {
+                    break;
+                }
+            }
+            msg = ws_rx.next() => {
+                let Some(Ok(msg)) = msg else { break };
+                match msg {
+                    Message::Close(_) => break,
+                    Message::Binary(bin) => {
+                        if awaiting_preview_bin {
+                            awaiting_preview_bin = false;
+                            if let Some(ref sid_str) = authed_station {
+                                st.station_hub.push_preview(sid_str, bin.to_vec());
+                            }
+                        }
+                    }
+                    Message::Text(txt) => {
+                        let s = txt.as_str();
+                        if s == "3" {
+                            // Engine.IO pong
+                            continue;
+                        }
+                        if s == "2" {
+                            let _ = out_tx.send("3".to_string());
+                            continue;
+                        }
+                        // Namespace connect: 40/station,{...}
+                        if let Some(rest) = s.strip_prefix(&format!("40{NAMESPACE}")) {
+                            let auth_val: Value = rest
+                                .strip_prefix(',')
+                                .and_then(|j| serde_json::from_str(j).ok())
+                                .unwrap_or(Value::Null);
+                            let station_id = auth_val
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            let station_name = auth_val
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                                .unwrap_or(&station_id)
+                                .to_string();
+                            let raw_token = auth_val
+                                .get("token")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let setup_port = auth_val
+                                .get("setup_port")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0) as u16;
+
+                            if station_id.is_empty() || station_id.len() > 40 {
+                                let _ = out_tx.send(format!("44{NAMESPACE},{}", json!({"message": "invalid station id"})));
+                                break;
+                            }
+                            let token_owner = match st.db.resolve_station_token(&hash_token(raw_token)) {
+                                Ok(Some(owner)) => owner,
+                                _ => {
+                                    let _ = out_tx.send(format!("44{NAMESPACE},{}", json!({"message": "invalid station token"})));
+                                    break;
+                                }
+                            };
+                            if let Err(e) = st.db.upsert_station(&station_id, &station_name, token_owner.as_deref()) {
+                                tracing::error!("Station upsert failed for {station_id}: {e}");
+                                let _ = out_tx.send(format!("44{NAMESPACE},{}", json!({"message": "server error"})));
+                                break;
+                            }
+                            st.station_hub.register(
+                                station_id.clone(),
+                                setup_port,
+                                out_tx.clone(),
+                                pending_acks.clone(),
+                            );
+                            authed_station = Some(station_id.clone());
+                            let ns_sid = uuid::Uuid::new_v4().simple().to_string();
+                            let _ = out_tx.send(format!("40{NAMESPACE},{}", json!({"sid": ns_sid})));
+                            tracing::info!(
+                                "Station '{station_id}' connected (owner={:?}, setup_port={setup_port})",
+                                token_owner
+                            );
+                            continue;
+                        }
+
+                        let Some(ref station_id) = authed_station else {
+                            continue;
+                        };
+
+                        // Binary event header: 451-/station,["preview",...]
+                        if s.starts_with(&format!("451-{NAMESPACE},")) {
+                            awaiting_preview_bin = true;
+                            continue;
+                        }
+
+                        // Ack from station for server command: 43/station,<id>[reply]
+                        if let Some(rest) = s.strip_prefix(&format!("43{NAMESPACE},")) {
+                            if let Some(idx) = rest.find('[') {
+                                if let Ok(ack_id) = rest[..idx].parse::<u64>() {
+                                    if let Ok(arr) = serde_json::from_str::<Vec<Value>>(&rest[idx..]) {
+                                        let val = arr.into_iter().next().unwrap_or(Value::Null);
+                                        if let Some(waiter) = pending_acks.lock().unwrap().remove(&ack_id) {
+                                            let _ = waiter.send(val);
+                                        }
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+
+                        // Regular station event: 42/station,[ack_id]["event", payload]
+                        if let Some(rest) = s.strip_prefix(&format!("42{NAMESPACE},")) {
+                            let Some(idx) = rest.find('[') else { continue };
+                            let ack_id = rest[..idx].parse::<u64>().ok();
+                            let Ok(arr) = serde_json::from_str::<Vec<Value>>(&rest[idx..]) else { continue };
+                            let Some(ev_name) = arr.first().and_then(|v| v.as_str()) else { continue };
+                            let payload = arr.get(1).cloned().unwrap_or(Value::Null);
+
+                            match ev_name {
+                                "hello" => {
+                                    let settings = st
+                                        .db
+                                        .get_station(station_id)
+                                        .ok()
+                                        .flatten()
+                                        .map(|rec| rec.settings)
+                                        .unwrap_or_else(|| json!({}));
+                                    let reply = json!({
+                                        "settings": settings,
+                                        "set": st.station_hub.hello_set_payload(station_id),
+                                        "review_done": Value::Null,
+                                    });
+                                    if let Some(aid) = ack_id {
+                                        let _ = out_tx.send(format!("43{NAMESPACE},{aid}{}", json!([reply])));
+                                    }
+                                }
+                                "status" => {
+                                    let state_v = payload.get("state").cloned().unwrap_or(Value::Null);
+                                    let det_v = payload.get("detection").cloned().unwrap_or(Value::Null);
+                                    let want_preview = st.station_hub.update_status(station_id, state_v, det_v);
+                                    if let Some(aid) = ack_id {
+                                        let _ = out_tx.send(format!(
+                                            "43{NAMESPACE},{aid}{}",
+                                            json!([{"preview": want_preview}])
+                                        ));
+                                    }
+                                }
+                                "setting" => {
+                                    if let Some(key) = payload.get("key").and_then(|v| v.as_str()) {
+                                        let val = payload.get("value").cloned().unwrap_or(Value::Null);
+                                        let _ = st.db.update_station_setting(station_id, key, &val);
+                                    }
+                                }
+                                "captured" | "log" => {
+                                    if let Ok(Some(rec)) = st.db.get_station(station_id) {
+                                        if let Some(uid) = rec.active_user_id.or(rec.owner_user_id) {
+                                            st.event_hub.emit_to_user(
+                                                &uid,
+                                                &format!("station_{ev_name}"),
+                                                json!({ "station": station_id, "data": payload }),
+                                            );
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if let Some(station_id) = authed_station {
+        st.station_hub.unregister(&station_id);
+        tracing::info!("Station '{station_id}' disconnected");
+    }
+    // Drop out_tx so the writer task flushes any final message (e.g. 44/station auth error) cleanly
+    drop(out_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(1), writer).await;
+}
