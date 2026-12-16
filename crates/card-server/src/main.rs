@@ -1,10 +1,11 @@
-use axum::{routing::get, Json, Router};
+use card_server::state::AppState;
+use card_server::build_router;
 use clap::Parser;
-use serde_json::json;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(name = "card-server", about = "Native Rust Card Scanner server (in progress)")]
+#[command(name = "card-server", about = "Native Rust multi-user Card Scanner server")]
 struct Cli {
     /// Listen host
     #[arg(long, env = "SCANNER_HOST", default_value = "127.0.0.1")]
@@ -13,17 +14,10 @@ struct Cli {
     /// Listen port
     #[arg(long, env = "SCANNER_PORT", default_value_t = 5000)]
     port: u16,
-}
 
-async fn health() -> Json<serde_json::Value> {
-    let ort_found = card_cv::ort_loader::find_ort_dylib().is_some();
-    let ocr_bundle = card_ocr::find_bundle(None).is_some();
-    Json(json!({
-        "status": "ok",
-        "server": "card-server-rs",
-        "ort_available": ort_found,
-        "ocr_bundle_available": ocr_bundle,
-    }))
+    /// Data directory (contains server.db, cards_database.db, users/)
+    #[arg(long, env = "SCANNER_DATA_DIR", default_value = "data")]
+    data_dir: PathBuf,
 }
 
 #[tokio::main]
@@ -36,12 +30,16 @@ async fn main() {
         .init();
 
     let cli = Cli::parse();
-    let app = Router::new().route("/api/health", get(health));
+    let state = AppState::open(&cli.data_dir).expect("open server database");
+    let app = build_router(state);
 
     let addr: SocketAddr = format!("{}:{}", cli.host, cli.port)
         .parse()
         .expect("invalid listen address");
-    tracing::info!("card-server listening at http://{addr}");
+    tracing::info!(
+        "card-server listening at http://{addr} (data_dir={})",
+        cli.data_dir.display()
+    );
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("bind TCP listener");

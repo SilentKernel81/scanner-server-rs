@@ -1,0 +1,980 @@
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+
+pub const SHARED_STATION_IDLE_SECS: i64 = 4 * 3600;
+
+#[derive(Debug, Error)]
+pub enum DbError {
+    #[error("database error: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("already initialized")]
+    AlreadyBootstrapped,
+    #[error("username already exists")]
+    DuplicateUsername,
+    #[error("not found")]
+    NotFound,
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+    #[error("bad request: {0}")]
+    BadRequest(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Admin,
+    Member,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::Member => "member",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, DbError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "admin" => Ok(Role::Admin),
+            "member" => Ok(Role::Member),
+            other => Err(DbError::BadRequest(format!("invalid role '{other}'"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShareScope {
+    #[serde(rename = "collection")]
+    Collection,
+    #[serde(rename = "decks")]
+    Decks,
+    #[serde(rename = "collection+decks")]
+    CollectionAndDecks,
+}
+
+impl ShareScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShareScope::Collection => "collection",
+            ShareScope::Decks => "decks",
+            ShareScope::CollectionAndDecks => "collection+decks",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, DbError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "collection" => Ok(ShareScope::Collection),
+            "decks" => Ok(ShareScope::Decks),
+            "collection+decks" => Ok(ShareScope::CollectionAndDecks),
+            other => Err(DbError::BadRequest(format!("invalid share scope '{other}'"))),
+        }
+    }
+
+    pub fn allows_collection(self) -> bool {
+        matches!(self, ShareScope::Collection | ShareScope::CollectionAndDecks)
+    }
+
+    pub fn allows_decks(self) -> bool {
+        matches!(self, ShareScope::Decks | ShareScope::CollectionAndDecks)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct User {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: Role,
+    pub disabled: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct UserWithHash {
+    pub user: User,
+    pub password_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ShareLink {
+    pub token: String,
+    pub owner_user_id: String,
+    pub label: String,
+    pub scope: ShareScope,
+    pub show_prices: bool,
+    pub show_locations: bool,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StationTokenInfo {
+    pub id: String,
+    pub owner_user_id: Option<String>,
+    pub label: String,
+    pub created_at: i64,
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StationRecord {
+    pub id: String,
+    pub name: String,
+    pub owner_user_id: Option<String>,
+    pub active_user_id: Option<String>,
+    pub active_display_name: Option<String>,
+    pub claimed_at: Option<i64>,
+    pub settings: serde_json::Value,
+    pub created_at: i64,
+    pub last_seen: i64,
+}
+
+pub fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+pub struct ServerDb {
+    conn: Mutex<Connection>,
+}
+
+impl ServerDb {
+    pub fn open(path: &Path) -> Result<Self, DbError> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&self) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS users (
+                id            TEXT PRIMARY KEY,
+                username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                display_name  TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                role          TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+                disabled      INTEGER NOT NULL DEFAULT 0,
+                created_at    INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash    TEXT PRIMARY KEY,
+                user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at    INTEGER NOT NULL,
+                expires_at    INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+            CREATE TABLE IF NOT EXISTS share_links (
+                token          TEXT PRIMARY KEY,
+                owner_user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                label          TEXT NOT NULL DEFAULT '',
+                scope          TEXT NOT NULL CHECK (scope IN ('collection', 'decks', 'collection+decks')),
+                show_prices    INTEGER NOT NULL DEFAULT 1,
+                show_locations INTEGER NOT NULL DEFAULT 0,
+                created_at     INTEGER NOT NULL,
+                expires_at     INTEGER NULL,
+                revoked_at     INTEGER NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_share_links_owner ON share_links(owner_user_id);
+
+            CREATE TABLE IF NOT EXISTS station_tokens (
+                id             TEXT PRIMARY KEY,
+                token_hash     TEXT NOT NULL UNIQUE,
+                owner_user_id  TEXT NULL REFERENCES users(id) ON DELETE CASCADE,
+                label          TEXT NOT NULL DEFAULT '',
+                created_at     INTEGER NOT NULL,
+                revoked_at     INTEGER NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_station_tokens_owner ON station_tokens(owner_user_id);
+
+            CREATE TABLE IF NOT EXISTS stations (
+                id             TEXT PRIMARY KEY,
+                name           TEXT NOT NULL,
+                owner_user_id  TEXT NULL REFERENCES users(id) ON DELETE SET NULL,
+                active_user_id TEXT NULL REFERENCES users(id) ON DELETE SET NULL,
+                claimed_at     INTEGER NULL,
+                settings_json  TEXT NOT NULL DEFAULT '{}',
+                created_at     INTEGER NOT NULL,
+                last_seen      INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS server_settings (
+                key            TEXT PRIMARY KEY,
+                value_json     TEXT NOT NULL
+            );",
+        )?;
+        Ok(())
+    }
+
+    pub fn user_count(&self) -> Result<i64, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+        Ok(count)
+    }
+
+    /// Atomically create the very first admin account if and only if no users exist yet.
+    pub fn bootstrap_first_admin(
+        &self,
+        username: &str,
+        display_name: &str,
+        password_hash: &str,
+    ) -> Result<User, DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+        if count > 0 {
+            return Err(DbError::AlreadyBootstrapped);
+        }
+        let user = User {
+            id: uuid::Uuid::new_v4().to_string(),
+            username: username.to_string(),
+            display_name: display_name.to_string(),
+            role: Role::Admin,
+            disabled: false,
+            created_at: now_unix(),
+        };
+        tx.execute(
+            "INSERT INTO users (id, username, display_name, password_hash, role, disabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+            params![
+                &user.id,
+                &user.username,
+                &user.display_name,
+                password_hash,
+                user.role.as_str(),
+                user.created_at
+            ],
+        )?;
+        tx.commit()?;
+        Ok(user)
+    }
+
+    pub fn create_user(
+        &self,
+        username: &str,
+        display_name: &str,
+        password_hash: &str,
+        role: Role,
+    ) -> Result<User, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let user = User {
+            id: uuid::Uuid::new_v4().to_string(),
+            username: username.to_string(),
+            display_name: display_name.to_string(),
+            role,
+            disabled: false,
+            created_at: now_unix(),
+        };
+        let res = conn.execute(
+            "INSERT INTO users (id, username, display_name, password_hash, role, disabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+            params![
+                &user.id,
+                &user.username,
+                &user.display_name,
+                password_hash,
+                user.role.as_str(),
+                user.created_at
+            ],
+        );
+        match res {
+            Ok(_) => Ok(user),
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(DbError::DuplicateUsername)
+            }
+            Err(e) => Err(DbError::Sql(e)),
+        }
+    }
+
+    pub fn find_user_by_username(&self, username: &str) -> Result<Option<UserWithHash>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, username, display_name, password_hash, role, disabled, created_at
+             FROM users WHERE username = ?1",
+            params![username],
+            |r| {
+                let role_s: String = r.get(4)?;
+                let disabled_i: i64 = r.get(5)?;
+                Ok(UserWithHash {
+                    user: User {
+                        id: r.get(0)?,
+                        username: r.get(1)?,
+                        display_name: r.get(2)?,
+                        role: Role::parse(&role_s).unwrap_or(Role::Member),
+                        disabled: disabled_i != 0,
+                        created_at: r.get(6)?,
+                    },
+                    password_hash: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    pub fn find_user_by_id(&self, user_id: &str) -> Result<Option<User>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, username, display_name, role, disabled, created_at
+             FROM users WHERE id = ?1",
+            params![user_id],
+            |r| {
+                let role_s: String = r.get(3)?;
+                let disabled_i: i64 = r.get(4)?;
+                Ok(User {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    display_name: r.get(2)?,
+                    role: Role::parse(&role_s).unwrap_or(Role::Member),
+                    disabled: disabled_i != 0,
+                    created_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    pub fn list_users(&self) -> Result<Vec<User>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, username, display_name, role, disabled, created_at
+             FROM users ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let role_s: String = r.get(3)?;
+                let disabled_i: i64 = r.get(4)?;
+                Ok(User {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    display_name: r.get(2)?,
+                    role: Role::parse(&role_s).unwrap_or(Role::Member),
+                    disabled: disabled_i != 0,
+                    created_at: r.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn update_user(
+        &self,
+        user_id: &str,
+        display_name: Option<&str>,
+        role: Option<Role>,
+        disabled: Option<bool>,
+    ) -> Result<User, DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        let existing: Option<(String, String, i64)> = tx
+            .query_row(
+                "SELECT display_name, role, disabled FROM users WHERE id = ?1",
+                params![user_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((cur_name, cur_role_s, cur_disabled_i)) = existing else {
+            return Err(DbError::NotFound);
+        };
+        let cur_role = Role::parse(&cur_role_s).unwrap_or(Role::Member);
+        let new_name = display_name.unwrap_or(&cur_name);
+        let new_role = role.unwrap_or(cur_role);
+        let new_disabled = disabled.unwrap_or(cur_disabled_i != 0);
+
+        // Guard against demoting or disabling the last active admin
+        if cur_role == Role::Admin && (new_role != Role::Admin || new_disabled) {
+            let active_admins: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0 AND id != ?1",
+                params![user_id],
+                |r| r.get(0),
+            )?;
+            if active_admins == 0 {
+                return Err(DbError::Conflict(
+                    "cannot disable or demote the last active admin".into(),
+                ));
+            }
+        }
+
+        tx.execute(
+            "UPDATE users SET display_name = ?1, role = ?2, disabled = ?3 WHERE id = ?4",
+            params![new_name, new_role.as_str(), new_disabled as i64, user_id],
+        )?;
+        if new_disabled {
+            tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+        }
+        let updated = tx.query_row(
+            "SELECT id, username, display_name, role, disabled, created_at FROM users WHERE id = ?1",
+            params![user_id],
+            |r| {
+                let rs: String = r.get(3)?;
+                let di: i64 = r.get(4)?;
+                Ok(User {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    display_name: r.get(2)?,
+                    role: Role::parse(&rs).unwrap_or(Role::Member),
+                    disabled: di != 0,
+                    created_at: r.get(5)?,
+                })
+            },
+        )?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn set_user_password(
+        &self,
+        user_id: &str,
+        password_hash: &str,
+        revoke_sessions: bool,
+    ) -> Result<(), DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+            params![password_hash, user_id],
+        )?;
+        if changed == 0 {
+            return Err(DbError::NotFound);
+        }
+        if revoke_sessions {
+            tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_user(&self, user_id: &str) -> Result<(), DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let role_s: Option<String> = tx
+            .query_row("SELECT role FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
+            .optional()?;
+        let Some(role_s) = role_s else {
+            return Err(DbError::NotFound);
+        };
+        if Role::parse(&role_s).unwrap_or(Role::Member) == Role::Admin {
+            let other_admins: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0 AND id != ?1",
+                params![user_id],
+                |r| r.get(0),
+            )?;
+            if other_admins == 0 {
+                return Err(DbError::Conflict("cannot delete the last active admin".into()));
+            }
+        }
+        tx.execute("DELETE FROM users WHERE id = ?1", params![user_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---- Sessions ----
+
+    pub fn create_session(&self, token_hash: &str, user_id: &str, ttl_secs: i64) -> Result<i64, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let exp = now + ttl_secs;
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?1", params![now])?;
+        conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+            params![token_hash, user_id, now, exp],
+        )?;
+        Ok(exp)
+    }
+
+    pub fn validate_session(&self, token_hash: &str) -> Result<Option<User>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        conn.query_row(
+            "SELECT u.id, u.username, u.display_name, u.role, u.disabled, u.created_at
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = ?1 AND s.expires_at >= ?2 AND u.disabled = 0",
+            params![token_hash, now],
+            |r| {
+                let role_s: String = r.get(3)?;
+                let di: i64 = r.get(4)?;
+                Ok(User {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    display_name: r.get(2)?,
+                    role: Role::parse(&role_s).unwrap_or(Role::Member),
+                    disabled: di != 0,
+                    created_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    pub fn delete_session(&self, token_hash: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash])?;
+        Ok(())
+    }
+
+    // ---- Share links ----
+
+    pub fn create_share_link(
+        &self,
+        token: &str,
+        owner_user_id: &str,
+        label: &str,
+        scope: ShareScope,
+        show_prices: bool,
+        show_locations: bool,
+        expires_at: Option<i64>,
+    ) -> Result<ShareLink, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO share_links (token, owner_user_id, label, scope, show_prices, show_locations, created_at, expires_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
+            params![
+                token,
+                owner_user_id,
+                label,
+                scope.as_str(),
+                show_prices as i64,
+                show_locations as i64,
+                now,
+                expires_at
+            ],
+        )?;
+        Ok(ShareLink {
+            token: token.to_string(),
+            owner_user_id: owner_user_id.to_string(),
+            label: label.to_string(),
+            scope,
+            show_prices,
+            show_locations,
+            created_at: now,
+            expires_at,
+            revoked_at: None,
+        })
+    }
+
+    pub fn list_share_links(&self, owner_user_id: &str) -> Result<Vec<ShareLink>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT token, owner_user_id, label, scope, show_prices, show_locations, created_at, expires_at, revoked_at
+             FROM share_links
+             WHERE owner_user_id = ?1 AND revoked_at IS NULL
+             ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![owner_user_id], |r| {
+                let scope_s: String = r.get(3)?;
+                Ok(ShareLink {
+                    token: r.get(0)?,
+                    owner_user_id: r.get(1)?,
+                    label: r.get(2)?,
+                    scope: ShareScope::parse(&scope_s).unwrap_or(ShareScope::Collection),
+                    show_prices: r.get::<_, i64>(4)? != 0,
+                    show_locations: r.get::<_, i64>(5)? != 0,
+                    created_at: r.get(6)?,
+                    expires_at: r.get(7)?,
+                    revoked_at: r.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn revoke_share_link(&self, token: &str, owner_user_id: &str, is_admin: bool) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let changed = if is_admin {
+            conn.execute(
+                "UPDATE share_links SET revoked_at = ?1 WHERE token = ?2 AND revoked_at IS NULL",
+                params![now, token],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE share_links SET revoked_at = ?1 WHERE token = ?2 AND owner_user_id = ?3 AND revoked_at IS NULL",
+                params![now, token, owner_user_id],
+            )?
+        };
+        if changed == 0 {
+            return Err(DbError::NotFound);
+        }
+        Ok(())
+    }
+
+    pub fn resolve_active_share(&self, token: &str) -> Result<Option<(ShareLink, User)>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        conn.query_row(
+            "SELECT s.token, s.owner_user_id, s.label, s.scope, s.show_prices, s.show_locations,
+                    s.created_at, s.expires_at, s.revoked_at,
+                    u.id, u.username, u.display_name, u.role, u.disabled, u.created_at
+             FROM share_links s
+             JOIN users u ON u.id = s.owner_user_id
+             WHERE s.token = ?1
+               AND s.revoked_at IS NULL
+               AND (s.expires_at IS NULL OR s.expires_at >= ?2)
+               AND u.disabled = 0",
+            params![token, now],
+            |r| {
+                let scope_s: String = r.get(3)?;
+                let role_s: String = r.get(12)?;
+                Ok((
+                    ShareLink {
+                        token: r.get(0)?,
+                        owner_user_id: r.get(1)?,
+                        label: r.get(2)?,
+                        scope: ShareScope::parse(&scope_s).unwrap_or(ShareScope::Collection),
+                        show_prices: r.get::<_, i64>(4)? != 0,
+                        show_locations: r.get::<_, i64>(5)? != 0,
+                        created_at: r.get(6)?,
+                        expires_at: r.get(7)?,
+                        revoked_at: r.get(8)?,
+                    },
+                    User {
+                        id: r.get(9)?,
+                        username: r.get(10)?,
+                        display_name: r.get(11)?,
+                        role: Role::parse(&role_s).unwrap_or(Role::Member),
+                        disabled: r.get::<_, i64>(13)? != 0,
+                        created_at: r.get(14)?,
+                    },
+                ))
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    // ---- Station tokens ----
+
+    pub fn create_station_token(
+        &self,
+        token_hash: &str,
+        owner_user_id: Option<&str>,
+        label: &str,
+    ) -> Result<StationTokenInfo, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let info = StationTokenInfo {
+            id: uuid::Uuid::new_v4().to_string(),
+            owner_user_id: owner_user_id.map(str::to_string),
+            label: label.to_string(),
+            created_at: now_unix(),
+            revoked_at: None,
+        };
+        conn.execute(
+            "INSERT INTO station_tokens (id, token_hash, owner_user_id, label, created_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
+            params![&info.id, token_hash, &info.owner_user_id, &info.label, info.created_at],
+        )?;
+        Ok(info)
+    }
+
+    pub fn list_station_tokens(&self, requester_id: &str, is_admin: bool) -> Result<Vec<StationTokenInfo>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let sql = if is_admin {
+            "SELECT id, owner_user_id, label, created_at, revoked_at
+             FROM station_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC"
+        } else {
+            "SELECT id, owner_user_id, label, created_at, revoked_at
+             FROM station_tokens WHERE revoked_at IS NULL AND owner_user_id = ?1 ORDER BY created_at DESC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let mapper = |r: &rusqlite::Row<'_>| {
+            Ok(StationTokenInfo {
+                id: r.get(0)?,
+                owner_user_id: r.get(1)?,
+                label: r.get(2)?,
+                created_at: r.get(3)?,
+                revoked_at: r.get(4)?,
+            })
+        };
+        let rows = if is_admin {
+            stmt.query_map([], mapper)?.collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map(params![requester_id], mapper)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn revoke_station_token(&self, token_id: &str, requester_id: &str, is_admin: bool) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let changed = if is_admin {
+            conn.execute(
+                "UPDATE station_tokens SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
+                params![now, token_id],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE station_tokens SET revoked_at = ?1 WHERE id = ?2 AND owner_user_id = ?3 AND revoked_at IS NULL",
+                params![now, token_id, requester_id],
+            )?
+        };
+        if changed == 0 {
+            return Err(DbError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Returns `Some(owner_user_id)` (which is `None` for a shared station token) if active.
+    pub fn resolve_station_token(&self, token_hash: &str) -> Result<Option<Option<String>>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT st.owner_user_id
+             FROM station_tokens st
+             LEFT JOIN users u ON u.id = st.owner_user_id
+             WHERE st.token_hash = ?1
+               AND st.revoked_at IS NULL
+               AND (st.owner_user_id IS NULL OR u.disabled = 0)",
+            params![token_hash],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    // ---- Stations (personal + shared) ----
+
+    pub fn upsert_station(
+        &self,
+        station_id: &str,
+        name: &str,
+        owner_user_id: Option<&str>,
+    ) -> Result<StationRecord, DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let now = now_unix();
+        let exists: Option<Option<String>> = tx
+            .query_row("SELECT owner_user_id FROM stations WHERE id = ?1", params![station_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        match exists {
+            Some(_) => {
+                tx.execute(
+                    "UPDATE stations SET name = ?1, last_seen = ?2 WHERE id = ?3",
+                    params![name, now, station_id],
+                )?;
+            }
+            None => {
+                let active = owner_user_id;
+                tx.execute(
+                    "INSERT INTO stations (id, name, owner_user_id, active_user_id, claimed_at, settings_json, created_at, last_seen)
+                     VALUES (?1, ?2, ?3, ?4, NULL, '{}', ?5, ?5)",
+                    params![station_id, name, owner_user_id, active, now],
+                )?;
+            }
+        }
+        let rec = Self::fetch_station_in(&tx, station_id)?
+            .ok_or(DbError::NotFound)?;
+        tx.commit()?;
+        Ok(rec)
+    }
+
+    fn fetch_station_in(conn: &Connection, station_id: &str) -> Result<Option<StationRecord>, DbError> {
+        conn.query_row(
+            "SELECT s.id, s.name, s.owner_user_id, s.active_user_id, u.display_name,
+                    s.claimed_at, s.settings_json, s.created_at, s.last_seen
+             FROM stations s
+             LEFT JOIN users u ON u.id = s.active_user_id
+             WHERE s.id = ?1",
+            params![station_id],
+            |r| {
+                let settings_s: String = r.get(6)?;
+                let settings = serde_json::from_str(&settings_s).unwrap_or_else(|_| serde_json::json!({}));
+                Ok(StationRecord {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    owner_user_id: r.get(2)?,
+                    active_user_id: r.get(3)?,
+                    active_display_name: r.get(4)?,
+                    claimed_at: r.get(5)?,
+                    settings,
+                    created_at: r.get(7)?,
+                    last_seen: r.get(8)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    pub fn list_visible_stations(
+        &self,
+        user_id: &str,
+        is_admin: bool,
+    ) -> Result<Vec<StationRecord>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let sql = if is_admin {
+            "SELECT s.id, s.name, s.owner_user_id, s.active_user_id, u.display_name,
+                    s.claimed_at, s.settings_json, s.created_at, s.last_seen
+             FROM stations s
+             LEFT JOIN users u ON u.id = s.active_user_id
+             ORDER BY s.created_at ASC"
+        } else {
+            "SELECT s.id, s.name, s.owner_user_id, s.active_user_id, u.display_name,
+                    s.claimed_at, s.settings_json, s.created_at, s.last_seen
+             FROM stations s
+             LEFT JOIN users u ON u.id = s.active_user_id
+             WHERE s.owner_user_id IS NULL OR s.owner_user_id = ?1
+             ORDER BY s.created_at ASC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let mapper = |r: &rusqlite::Row<'_>| {
+            let owner: Option<String> = r.get(2)?;
+            let mut active: Option<String> = r.get(3)?;
+            let mut active_name: Option<String> = r.get(4)?;
+            let mut claimed_at: Option<i64> = r.get(5)?;
+            // Auto-expire idle claims on shared stations
+            if owner.is_none() {
+                if let Some(c_at) = claimed_at {
+                    if now - c_at > SHARED_STATION_IDLE_SECS {
+                        active = None;
+                        active_name = None;
+                        claimed_at = None;
+                    }
+                }
+            }
+            let settings_s: String = r.get(6)?;
+            let settings = serde_json::from_str(&settings_s).unwrap_or_else(|_| serde_json::json!({}));
+            Ok(StationRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                owner_user_id: owner,
+                active_user_id: active,
+                active_display_name: active_name,
+                claimed_at,
+                settings,
+                created_at: r.get(7)?,
+                last_seen: r.get(8)?,
+            })
+        };
+        let rows = if is_admin {
+            stmt.query_map([], mapper)?.collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map(params![user_id], mapper)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn claim_shared_station(
+        &self,
+        station_id: &str,
+        user_id: &str,
+        is_admin: bool,
+        force: bool,
+    ) -> Result<StationRecord, DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(st) = Self::fetch_station_in(&tx, station_id)? else {
+            return Err(DbError::NotFound);
+        };
+        if let Some(ref owner) = st.owner_user_id {
+            if owner == user_id {
+                return Ok(st);
+            }
+            return Err(DbError::Forbidden(
+                "personal station belongs to another user".into(),
+            ));
+        }
+        let now = now_unix();
+        let expired = st
+            .claimed_at
+            .is_none_or(|t| now - t > SHARED_STATION_IDLE_SECS);
+        if let Some(ref current) = st.active_user_id {
+            if current != user_id && !expired && !(is_admin && force) {
+                let who = st.active_display_name.as_deref().unwrap_or("another user");
+                return Err(DbError::Conflict(format!("station is currently in use by {who}")));
+            }
+        }
+        tx.execute(
+            "UPDATE stations SET active_user_id = ?1, claimed_at = ?2 WHERE id = ?3",
+            params![user_id, now, station_id],
+        )?;
+        let updated = Self::fetch_station_in(&tx, station_id)?.ok_or(DbError::NotFound)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn release_shared_station(
+        &self,
+        station_id: &str,
+        user_id: &str,
+        is_admin: bool,
+    ) -> Result<StationRecord, DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(st) = Self::fetch_station_in(&tx, station_id)? else {
+            return Err(DbError::NotFound);
+        };
+        if st.owner_user_id.is_some() {
+            return Err(DbError::BadRequest(
+                "personal stations do not need to be released".into(),
+            ));
+        }
+        if let Some(ref current) = st.active_user_id {
+            if current != user_id && !is_admin {
+                return Err(DbError::Forbidden(
+                    "only the active user or an admin can release this station".into(),
+                ));
+            }
+        }
+        tx.execute(
+            "UPDATE stations SET active_user_id = NULL, claimed_at = NULL WHERE id = ?1",
+            params![station_id],
+        )?;
+        let updated = Self::fetch_station_in(&tx, station_id)?.ok_or(DbError::NotFound)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn set_station_owner(
+        &self,
+        station_id: &str,
+        owner_user_id: Option<&str>,
+    ) -> Result<StationRecord, DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE stations SET owner_user_id = ?1, active_user_id = ?1, claimed_at = NULL WHERE id = ?2",
+            params![owner_user_id, station_id],
+        )?;
+        if changed == 0 {
+            return Err(DbError::NotFound);
+        }
+        let updated = Self::fetch_station_in(&tx, station_id)?.ok_or(DbError::NotFound)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+}

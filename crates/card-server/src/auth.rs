@@ -1,0 +1,286 @@
+use crate::db::{Role, ShareLink, User};
+use crate::state::AppState;
+use crate::user_store::UserStore;
+use argon2::password_hash::rand_core::OsRng;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
+use axum::extract::{FromRef, FromRequestParts, Path as AxumPath};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use rand::RngCore;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+pub const SESSION_COOKIE: &str = "card_scanner_session";
+pub const SESSION_TTL_SECS: i64 = 14 * 24 * 3600; // 14 days
+pub const MIN_PASSWORD_LEN: usize = 8;
+
+pub fn validate_username(raw: &str) -> Result<String, String> {
+    let u = raw.trim();
+    if u.len() < 2 || u.len() > 32 {
+        return Err("Username must be 2 to 32 characters".into());
+    }
+    if !u
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return Err("Username may only contain letters, digits, ., - or _".into());
+    }
+    Ok(u.to_string())
+}
+
+pub fn validate_password(pw: &str) -> Result<(), String> {
+    if pw.len() < MIN_PASSWORD_LEN {
+        return Err(format!(
+            "Password must be at least {MIN_PASSWORD_LEN} characters"
+        ));
+    }
+    if pw.len() > 256 {
+        return Err("Password is too long".into());
+    }
+    Ok(())
+}
+
+pub fn hash_password(password: &str) -> Result<String, String> {
+    validate_password(password)?;
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| format!("password hashing failed: {e}"))
+}
+
+pub fn verify_password(password: &str, phc_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+pub fn generate_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+pub fn hash_token(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
+}
+
+pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+    for val in headers.get_all(header::COOKIE) {
+        let Ok(s) = val.to_str() else { continue };
+        for part in s.split(';') {
+            let trimmed = part.trim();
+            if let Some(rest) = trimmed.strip_prefix(&format!("{SESSION_COOKIE}=")) {
+                let tok = rest.trim();
+                if !tok.is_empty() {
+                    return Some(tok.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn session_cookie_header(token: &str, max_age: i64) -> String {
+    format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+    )
+}
+
+pub fn clear_session_cookie_header() -> String {
+    format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+}
+
+/// Axum extractor for any authenticated user (validates session cookie + active account).
+pub struct AuthUser {
+    pub user: User,
+    pub store: UserStore,
+    pub token_hash: String,
+}
+
+/// Axum extractor requiring an authenticated admin user.
+pub struct AdminUser {
+    pub user: User,
+    #[allow(dead_code)]
+    pub store: UserStore,
+}
+
+/// Axum extractor for read-only `/share/:token` and `/api/share/:token/*` routes.
+pub struct ShareAccess {
+    pub share: ShareLink,
+    pub owner: User,
+    #[allow(dead_code)]
+    pub owner_store: UserStore,
+}
+
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub message: String,
+    pub code: Option<&'static str>,
+}
+
+impl ApiError {
+    pub fn unauthorized(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: msg.into(),
+            code: Some("auth_required"),
+        }
+    }
+
+    pub fn forbidden(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            message: msg.into(),
+            code: Some("forbidden"),
+        }
+    }
+
+    pub fn bad_request(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: msg.into(),
+            code: None,
+        }
+    }
+
+    pub fn not_found(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            message: msg.into(),
+            code: None,
+        }
+    }
+
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            message: msg.into(),
+            code: None,
+        }
+    }
+
+    pub fn too_many_requests(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message: msg.into(),
+            code: Some("rate_limited"),
+        }
+    }
+
+    pub fn internal(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: msg.into(),
+            code: None,
+        }
+    }
+}
+
+impl From<crate::db::DbError> for ApiError {
+    fn from(e: crate::db::DbError) -> Self {
+        match e {
+            crate::db::DbError::AlreadyBootstrapped => Self::conflict("Server already initialized"),
+            crate::db::DbError::DuplicateUsername => Self::conflict("Username already exists"),
+            crate::db::DbError::NotFound => Self::not_found("Not found"),
+            crate::db::DbError::Conflict(m) => Self::conflict(m),
+            crate::db::DbError::Forbidden(m) => Self::forbidden(m),
+            crate::db::DbError::BadRequest(m) => Self::bad_request(m),
+            crate::db::DbError::Sql(err) => Self::internal(err.to_string()),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut body = json!({ "success": false, "error": self.message });
+        if let Some(code) = self.code {
+            body["code"] = json!(code);
+        }
+        (self.status, Json(body)).into_response()
+    }
+}
+
+impl<S> FromRequestParts<S> for AuthUser
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let app_state = AppState::from_ref(state);
+        let raw_token = extract_session_cookie(&parts.headers)
+            .ok_or_else(|| ApiError::unauthorized("Sign in required"))?;
+        let token_hash = hash_token(&raw_token);
+        let user = app_state
+            .db
+            .validate_session(&token_hash)
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .ok_or_else(|| ApiError::unauthorized("Invalid or expired session"))?;
+        let store = app_state
+            .user_store(&user.id)
+            .map_err(ApiError::internal)?;
+        Ok(AuthUser {
+            user,
+            store,
+            token_hash,
+        })
+    }
+}
+
+impl<S> FromRequestParts<S> for AdminUser
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let auth = AuthUser::from_request_parts(parts, state).await?;
+        if auth.user.role != Role::Admin {
+            return Err(ApiError::forbidden("Admin privileges required"));
+        }
+        Ok(AdminUser {
+            user: auth.user,
+            store: auth.store,
+        })
+    }
+}
+
+impl<S> FromRequestParts<S> for ShareAccess
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let app_state = AppState::from_ref(state);
+        let AxumPath(token) = AxumPath::<String>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiError::not_found("Share link not found"))?;
+        let (share, owner) = app_state
+            .db
+            .resolve_active_share(&token)
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .ok_or_else(|| ApiError::not_found("Share link not found or expired"))?;
+        let owner_store = app_state
+            .user_store(&owner.id)
+            .map_err(ApiError::internal)?;
+        Ok(ShareAccess {
+            share,
+            owner,
+            owner_store,
+        })
+    }
+}
