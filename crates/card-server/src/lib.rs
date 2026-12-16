@@ -1,4 +1,6 @@
 pub mod auth;
+pub mod cards_db;
+pub mod collection_db;
 pub mod db;
 pub mod routes;
 pub mod state;
@@ -44,6 +46,46 @@ pub fn build_router(state: AppState) -> Router {
             "/api/admin/users/{id}/reset-password",
             post(routes::users::reset_password),
         )
+        // Shared Scryfall card catalog
+        .route("/api/cards/search", get(routes::cards::search_cards))
+        .route("/api/cards/stats", get(routes::cards::catalog_stats))
+        .route("/api/cards/{id}", get(routes::cards::get_card))
+        // Per-user Collection (strictly isolated via AuthUser)
+        .route(
+            "/api/collection",
+            get(routes::collection::list_collection).post(routes::collection::add_item),
+        )
+        .route(
+            "/api/collection/stats",
+            get(routes::collection::collection_stats),
+        )
+        .route(
+            "/api/collection/{id}",
+            patch(routes::collection::update_item).delete(routes::collection::delete_item),
+        )
+        .route(
+            "/api/collection/captures/{file}",
+            get(routes::collection::get_capture_image),
+        )
+        // Per-user Decks (strictly isolated via AuthUser)
+        .route(
+            "/api/decks",
+            get(routes::decks::list_decks).post(routes::decks::create_deck),
+        )
+        .route(
+            "/api/decks/{id}",
+            get(routes::decks::get_deck)
+                .patch(routes::decks::update_deck)
+                .delete(routes::decks::delete_deck),
+        )
+        .route(
+            "/api/decks/{id}/cards",
+            post(routes::decks::upsert_deck_card),
+        )
+        .route(
+            "/api/decks/{id}/cards/{entry_id}",
+            delete(routes::decks::remove_deck_card),
+        )
         // Share links (owner CRUD + public read-only GET routes)
         .route(
             "/api/shares",
@@ -52,6 +94,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/shares/{token}", delete(routes::shares::revoke_share))
         .route("/share/{token}", get(routes::shares::share_page))
         .route("/api/share/{token}/info", get(routes::shares::share_info))
+        .route(
+            "/api/share/{token}/collection",
+            get(routes::shares::share_collection),
+        )
+        .route(
+            "/api/share/{token}/decks",
+            get(routes::shares::share_decks),
+        )
+        .route(
+            "/api/share/{token}/decks/{deck_id}",
+            get(routes::shares::share_deck_detail),
+        )
         // Personal & shared stations + tokens
         .route(
             "/api/station-tokens",

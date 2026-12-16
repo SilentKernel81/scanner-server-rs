@@ -1,8 +1,10 @@
 use crate::auth::{generate_token, ApiError, AuthUser, ShareAccess};
+use crate::collection_db::{CollectionDb, InventoryFilter};
 use crate::db::{now_unix, Role, ShareScope};
+use crate::routes::collection::CollectionQuery;
 use crate::state::AppState;
 use crate::web::auth_pages;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse};
 use axum::Json;
@@ -78,7 +80,7 @@ pub async fn revoke_share(
     Ok(Json(json!({ "success": true })))
 }
 
-/// Public read-only HTML shell for a shared collection/decks link.
+/// Public read-only HTML browser for a shared collection/decks link.
 pub async fn share_page(share: ShareAccess) -> impl IntoResponse {
     Html(auth_pages::render_share_page(&share.owner.display_name, &share.share))
 }
@@ -97,4 +99,74 @@ pub async fn share_info(share: ShareAccess) -> impl IntoResponse {
         "show_locations": share.share.show_locations,
         "expires_at": share.share.expires_at,
     }))
+}
+
+/// Public read-only collection endpoint (strictly enforces `allows_collection`, `show_prices`, `show_locations`).
+pub async fn share_collection(
+    State(st): State<AppState>,
+    share: ShareAccess,
+    Query(query): Query<CollectionQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !share.share.scope.allows_collection() {
+        return Err(ApiError::forbidden(
+            "This share link does not include the collection",
+        ));
+    }
+    let cdb = CollectionDb::open(&share.owner_store.collection_db())?;
+    let filter: InventoryFilter = query.into();
+    let (items, total) = cdb.list_inventory(
+        &filter,
+        &st.cards_db,
+        share.share.show_prices,
+        share.share.show_locations,
+    )?;
+    let stats = cdb.inventory_stats(share.share.show_prices, share.share.show_locations)?;
+    Ok(Json(json!({
+        "success": true,
+        "read_only": true,
+        "owner": share.owner.display_name,
+        "total": total,
+        "items": items,
+        "stats": stats,
+    })))
+}
+
+/// Public read-only deck list endpoint.
+pub async fn share_decks(share: ShareAccess) -> Result<impl IntoResponse, ApiError> {
+    if !share.share.scope.allows_decks() {
+        return Err(ApiError::forbidden(
+            "This share link does not include decks",
+        ));
+    }
+    let cdb = CollectionDb::open(&share.owner_store.collection_db())?;
+    let decks = cdb.list_decks(None)?;
+    Ok(Json(json!({
+        "success": true,
+        "read_only": true,
+        "owner": share.owner.display_name,
+        "decks": decks,
+    })))
+}
+
+/// Public read-only deck detail endpoint.
+pub async fn share_deck_detail(
+    State(st): State<AppState>,
+    share: ShareAccess,
+    Path((_token, deck_id)): Path<(String, i64)>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !share.share.scope.allows_decks() {
+        return Err(ApiError::forbidden(
+            "This share link does not include decks",
+        ));
+    }
+    let cdb = CollectionDb::open(&share.owner_store.collection_db())?;
+    let detail = cdb
+        .get_deck_detail(deck_id, &st.cards_db, share.share.show_prices)?
+        .ok_or_else(|| ApiError::not_found("Deck not found"))?;
+    Ok(Json(json!({
+        "success": true,
+        "read_only": true,
+        "owner": share.owner.display_name,
+        "detail": detail,
+    })))
 }

@@ -266,12 +266,15 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let app_state = AppState::from_ref(state);
-        let AxumPath(token) = AxumPath::<String>::from_request_parts(parts, state)
+        let AxumPath(params) = AxumPath::<std::collections::HashMap<String, String>>::from_request_parts(parts, state)
             .await
             .map_err(|_| ApiError::not_found("Share link not found"))?;
+        let token = params
+            .get("token")
+            .ok_or_else(|| ApiError::not_found("Share link not found"))?;
         let (share, owner) = app_state
             .db
-            .resolve_active_share(&token)
+            .resolve_active_share(token)
             .map_err(|e| ApiError::internal(e.to_string()))?
             .ok_or_else(|| ApiError::not_found("Share link not found or expired"))?;
         let owner_store = app_state

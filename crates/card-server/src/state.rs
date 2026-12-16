@@ -1,3 +1,4 @@
+use crate::cards_db::CardsDb;
 use crate::db::{DbError, ServerDb};
 use crate::user_store::UserStore;
 use std::collections::HashMap;
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 pub struct AppState {
     pub data_dir: PathBuf,
     pub db: Arc<ServerDb>,
+    pub cards_db: CardsDb,
     pub throttle: Arc<AuthThrottle>,
 }
 
@@ -16,9 +18,11 @@ impl AppState {
     pub fn open(data_dir: &Path) -> Result<Self, DbError> {
         let _ = std::fs::create_dir_all(data_dir);
         let db = ServerDb::open(&data_dir.join("server.db"))?;
+        let cards_db = CardsDb::new(data_dir.join("cards_database.db"));
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
             db: Arc::new(db),
+            cards_db,
             throttle: Arc::new(AuthThrottle::default()),
         })
     }

@@ -333,6 +333,7 @@ dependencies = [
  "axum",
  "card-cv",
  "card-ocr",
+ "chrono",
  "clap",
  "hex",
  "rand 0.8.8",

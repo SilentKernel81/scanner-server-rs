@@ -44,9 +44,8 @@ impl UserStore {
         Ok(())
     }
 
-    #[allow(dead_code)]
-    pub fn inventory_db(&self) -> PathBuf {
-        self.root.join("inventory.db")
+    pub fn collection_db(&self) -> PathBuf {
+        self.root.join("collection.db")
     }
 
     #[allow(dead_code)]
@@ -108,6 +107,17 @@ impl UserStore {
                 move_dir_contents(&src, &dst)?;
                 let _ = fs::remove_dir(&src);
                 adopted.push(format!("{dir_name}/"));
+            }
+        }
+
+        // Adopt user tables (`inventory`, `decks`, `deck_cards`, `inventory_captures`) stored
+        // inside a legacy single-user `data/cards_database.db` into `users/<id>/collection.db`.
+        let legacy_cards = data_dir.join("cards_database.db");
+        if legacy_cards.is_file() {
+            if let Ok(cdb) = crate::collection_db::CollectionDb::open(&self.collection_db()) {
+                if let Ok(mut copied) = cdb.adopt_from_legacy_cards_db(&legacy_cards) {
+                    adopted.append(&mut copied);
+                }
             }
         }
 

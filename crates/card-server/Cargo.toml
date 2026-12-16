@@ -8,6 +8,7 @@ argon2.workspace = true
 axum.workspace = true
 card-cv = { path = "../card-cv" }
 card-ocr = { path = "../card-ocr" }
+chrono.workspace = true
 clap.workspace = true
 hex.workspace = true
 rand.workspace = true
