@@ -72,12 +72,37 @@ function cardMainType(typeLine) {
   return 'Other';
 }
 
+/* ---- Clipboard Helper (works on both HTTPS/localhost and LAN HTTP) ---- */
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fallback below */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 /* ---- Floating Hover Card Preview ---- */
 const hoverEl = $('hover-preview');
 let hoverActive = false;
+let hoverTarget = null;
 
 function showHoverPreview(imgUrl, ev) {
   if (!imgUrl || !hoverEl) return;
+  hoverTarget = ev?.currentTarget || null;
   let img = hoverEl.querySelector('img');
   if (!img) { img = document.createElement('img'); hoverEl.appendChild(img); }
   if (img.src !== imgUrl) img.src = imgUrl;
@@ -88,6 +113,10 @@ function showHoverPreview(imgUrl, ev) {
 
 function moveHoverPreview(ev) {
   if (!hoverActive || !hoverEl || !ev) return;
+  if (hoverTarget && (!hoverTarget.isConnected || !hoverTarget.matches(':hover'))) {
+    hideHoverPreview();
+    return;
+  }
   const pad = 18;
   const w = 265, h = 370;
   let x = ev.clientX + pad;
@@ -101,11 +130,16 @@ function moveHoverPreview(ev) {
 
 function hideHoverPreview() {
   hoverActive = false;
+  hoverTarget = null;
   if (hoverEl) hoverEl.style.display = 'none';
 }
 
 document.addEventListener('mousemove', (ev) => { if (hoverActive) moveHoverPreview(ev); });
 document.addEventListener('scroll', hideHoverPreview, true);
+document.addEventListener('pointerdown', hideHoverPreview, true);
+document.addEventListener('keydown', hideHoverPreview, true);
+document.documentElement.addEventListener('mouseleave', hideHoverPreview);
+window.addEventListener('blur', hideHoverPreview);
 
 /* ---- App State ---- */
 const S = {
@@ -567,6 +601,7 @@ function toggleSelect(id, idx, shiftKey, checked) {
 }
 
 function renderCollection() {
+  hideHoverPreview();
   const wrap = $('col-content');
   const pager = $('col-pager');
   const items = S.filteredItems;
@@ -1489,6 +1524,7 @@ async function openDeck(deckId) {
 $('btn-deck-back').onclick = () => { S.activeDeckId = null; S.activeDeckDetail = null; loadDecks(); };
 
 function renderDeckBuilder() {
+  hideHoverPreview();
   const det = S.activeDeckDetail;
   if (!det) return;
   const d = det.deck;
@@ -2092,6 +2128,7 @@ document.querySelectorAll('#scan-right-tabs button').forEach((btn) => {
 });
 
 function renderScanRightPanel() {
+  hideHoverPreview();
   const trayCnt = SCAN.tray.reduce((a, i) => a + (i.quantity || 1), 0);
   const revCnt = SCAN.review.length;
   $('tray-badge').textContent = String(trayCnt);
@@ -2356,7 +2393,10 @@ async function loadShares() {
     </div>`;
   }).join('');
   el.querySelectorAll('[data-copy]').forEach((b) => {
-    b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copy); toast('Share link copied'); };
+    b.onclick = async () => {
+      const ok = await copyText(b.dataset.copy);
+      toast(ok ? 'Share link copied' : 'Copy failed — select link manually', !ok);
+    };
   });
   el.querySelectorAll('[data-rev]').forEach((b) => {
     b.onclick = async () => { await api('/api/shares/' + encodeURIComponent(b.dataset.rev), { method: 'DELETE' }); toast('Share link revoked'); loadShares(); };
@@ -2379,29 +2419,67 @@ $('btn-create-share').onclick = async () => {
 };
 
 async function loadStationTokens() {
-  const res = await api('/api/station-tokens');
-  const el = $('tokens-list');
-  if (!res.tokens.length) { el.innerHTML = '<div class="muted">No station tokens created yet.</div>'; return; }
-  el.innerHTML = res.tokens.map((t) => `
-    <div class="row-between" style="padding:0.5rem 0;border-bottom:1px solid var(--border)">
-      <div><strong>${esc(t.label || 'Station Token')}</strong> <span class="pill muted">${t.owner_user_id ? 'Personal' : 'Shared'}</span></div>
-      <button class="sm danger" data-tok="${esc(t.id)}">Revoke</button>
-    </div>`).join('');
-  el.querySelectorAll('[data-tok]').forEach((b) => {
-    b.onclick = async () => { await api('/api/station-tokens/' + encodeURIComponent(b.dataset.tok), { method: 'DELETE' }); toast('Token revoked'); loadStationTokens(); };
-  });
+  try {
+    const res = await api('/api/station-tokens');
+    const el = $('tokens-list');
+    if (!res.tokens.length) { el.innerHTML = '<div class="muted">No station tokens saved on the server yet.</div>'; return; }
+    el.innerHTML = res.tokens.map((t) => {
+      const dt = t.created_at ? new Date(t.created_at * 1000).toLocaleString() : '';
+      return `<div class="row-between" style="padding:0.5rem 0;border-bottom:1px solid var(--border)">
+        <div>
+          <strong>${esc(t.label || 'Station Token')}</strong>
+          <span class="pill muted">${t.owner_user_id ? 'Personal' : 'Shared'}</span>
+          <span class="pill">Active</span>
+          ${dt ? `<div class="muted" style="font-size:0.75rem">Saved ${esc(dt)}</div>` : ''}
+        </div>
+        <button class="sm danger" data-tok="${esc(t.id)}">Revoke</button>
+      </div>`;
+    }).join('');
+    el.querySelectorAll('[data-tok]').forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await api('/api/station-tokens/' + encodeURIComponent(b.dataset.tok), { method: 'DELETE' });
+          toast('Token revoked');
+          loadStationTokens();
+        } catch (e) { toast(e.message, true); }
+      };
+    });
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 $('btn-create-token').onclick = async () => {
-  const label = $('tok-name').value.trim() || 'My Camera Station';
-  const shared = $('tok-shared') && !$('tok-shared-wrap').hidden && $('tok-shared').checked;
-  const res = await api('/api/station-tokens', { method: 'POST', body: JSON.stringify({ label, shared }) });
-  $('tok-name').value = '';
-  const box = $('tok-created');
-  box.hidden = false;
-  box.innerHTML = `<strong>Token (shown once):</strong> <span class="mono">${esc(res.token)}</span> <button class="sm" id="tok-copy-btn">Copy</button>`;
-  $('tok-copy-btn').onclick = () => { navigator.clipboard?.writeText(res.token); toast('Token copied'); };
-  loadStationTokens();
+  try {
+    const label = $('tok-name').value.trim() || 'My Camera Station';
+    const custom_token = ($('tok-custom')?.value || '').trim();
+    const shared = $('tok-shared') && !$('tok-shared-wrap').hidden && $('tok-shared').checked;
+    const payload = { label, shared };
+    if (custom_token) payload.custom_token = custom_token;
+    const res = await api('/api/station-tokens', { method: 'POST', body: JSON.stringify(payload) });
+    $('tok-name').value = '';
+    if ($('tok-custom')) $('tok-custom').value = '';
+    const box = $('tok-created');
+    box.hidden = false;
+    box.innerHTML = `
+      <div style="margin-bottom:0.4rem"><strong>Saved on server (shown once — paste into Camera Station Setup):</strong></div>
+      <div class="row" style="gap:0.4rem">
+        <input class="mono" id="tok-val-inp" readonly value="${esc(res.token)}" style="flex:1">
+        <button class="sm primary" id="tok-copy-btn">Copy Token</button>
+        <button class="sm ghost" id="tok-hide-btn">Done</button>
+      </div>
+      <div class="muted" style="font-size:0.76rem;margin-top:0.35rem">Server URL: <span class="mono">${esc(location.origin)}</span></div>`;
+    $('tok-val-inp').onclick = (ev) => ev.target.select();
+    $('tok-copy-btn').onclick = async () => {
+      const ok = await copyText(res.token);
+      toast(ok ? 'Token copied to clipboard' : 'Select the token box and press Ctrl+C', !ok);
+    };
+    $('tok-hide-btn').onclick = () => { box.hidden = true; };
+    toast(`Station token "${label}" saved`);
+    await loadStationTokens();
+  } catch (e) {
+    toast(e.message, true);
+  }
 };
 
 async function loadAdminUsers() {

@@ -713,6 +713,23 @@ impl ServerDb {
             created_at: now_unix(),
             revoked_at: None,
         };
+        // If an identical custom token was previously revoked, replace that revoked row;
+        // if it is currently active, return a clear conflict error.
+        let existing: Option<(String, Option<i64>)> = conn
+            .query_row(
+                "SELECT id, revoked_at FROM station_tokens WHERE token_hash = ?1",
+                params![token_hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((old_id, revoked_at)) = existing {
+            if revoked_at.is_none() {
+                return Err(DbError::Conflict(
+                    "A station token with that exact value already exists".into(),
+                ));
+            }
+            conn.execute("DELETE FROM station_tokens WHERE id = ?1", params![old_id])?;
+        }
         conn.execute(
             "INSERT INTO station_tokens (id, token_hash, owner_user_id, label, created_at, revoked_at)
              VALUES (?1, ?2, ?3, ?4, ?5, NULL)",

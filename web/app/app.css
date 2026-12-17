@@ -427,10 +427,15 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 
 /* ---- Scanner Video, Tray & Review Workspace ---- */
 .video-box {
-  background: #020617; border-radius: 10px; overflow: hidden; min-height: 320px;
-  display: grid; place-items: center; border: 1px solid var(--border); position: relative;
+  background: #020617; border-radius: 10px; overflow: hidden;
+  height: clamp(260px, 48vh, 440px);
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); position: relative;
 }
-.video-box img { width: 100%; height: auto; display: block; }
+.video-box img {
+  max-width: 100%; max-height: 100%; width: auto; height: auto;
+  object-fit: contain; display: block;
+}
 .scan-card-row {
   display: flex; gap: 0.65rem; align-items: center;
   padding: 0.55rem 0.25rem; border-bottom: 1px solid rgba(51, 65, 85, 0.75);

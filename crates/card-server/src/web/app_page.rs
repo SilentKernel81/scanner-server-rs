@@ -448,11 +448,12 @@ const APP_HTML: &str = r#"<!doctype html>
         </div>
         <div class="panel">
           <h2>Camera Station Tokens</h2>
-          <p class="muted" style="margin-top:0">Pair a personal camera station (scans always go straight to your account) or, as admin, a shared station anyone can claim.</p>
+          <p class="muted" style="margin-top:0">Pair a personal camera station (scans go straight to your account) or, as admin, a shared station anyone can claim. Leave the custom token blank to auto-generate a secure key.</p>
           <div class="row" style="margin-bottom:0.85rem">
-            <input id="tok-name" placeholder="Station name (e.g. Desk Cam)" style="flex:1">
-            <label class="chip-toggle" id="tok-shared-wrap" hidden><input type="checkbox" id="tok-shared"><span>Shared Station</span></label>
-            <button class="primary" id="btn-create-token">Generate Token</button>
+            <input id="tok-name" placeholder="Station label (e.g. Desk Cam)" style="flex:1;min-width:150px">
+            <input id="tok-custom" placeholder="Custom token (optional)" style="flex:1;min-width:150px" autocomplete="off">
+            <label class="chip-toggle" id="tok-shared-wrap" hidden><input type="checkbox" id="tok-shared"><span>Shared</span></label>
+            <button class="primary" id="btn-create-token">Save / Generate</button>
           </div>
           <div id="tok-created" class="panel" style="background:var(--bg-deep);border-color:var(--accent)" hidden></div>
           <div id="tokens-list"></div>

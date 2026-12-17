@@ -18,6 +18,8 @@ pub struct CreateStationTokenReq {
     pub label: Option<String>,
     /// True creates a shared station token (admin only); false/omitted creates a personal token for the caller.
     pub shared: Option<bool>,
+    /// Optional user-chosen token secret (6..=128 chars). When omitted/empty, a secure random token is generated.
+    pub custom_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,7 +98,17 @@ pub async fn create_station_token(
     } else {
         Some(auth.user.id.as_str())
     };
-    let raw_token = generate_token();
+    let raw_token = match req.custom_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => {
+            if custom.len() < 6 || custom.len() > 128 {
+                return Err(ApiError::bad_request(
+                    "Custom token must be between 6 and 128 characters",
+                ));
+            }
+            custom.to_string()
+        }
+        None => generate_token(),
+    };
     let info = st
         .db
         .create_station_token(&hash_token(&raw_token), owner, label)?;
