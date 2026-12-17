@@ -70,18 +70,6 @@ const APP_HTML: &str = r#"<!doctype html>
   <main class="shell">
     <!-- ==================== COLLECTION ==================== -->
     <section id="tab-collection">
-      <div class="arena-banner" id="arena-bar" hidden>
-        <div class="row" style="gap:0.7rem">
-          <span class="pill arena">MTG ARENA</span>
-          <span class="muted" id="arena-meta">No Arena export imported yet.</span>
-          <div class="wc-group" id="arena-wildcards"></div>
-        </div>
-        <div class="row">
-          <button class="sm primary" id="btn-arena-import" title="Choose mtga_collection.json and/or mtga_decks.json">Import from Arena</button>
-          <input type="file" id="arena-file-input" accept=".json,application/json" multiple hidden>
-        </div>
-      </div>
-
       <div class="panel filter-panel">
         <div class="filter-row">
           <div class="segmented" id="col-area-switch" title="Switch between your physical paper collection and MTG Arena digital collection">
@@ -109,10 +97,6 @@ const APP_HTML: &str = r#"<!doctype html>
             </div>
           </div>
           <label class="chip-toggle" title="Hide cards used in any deck"><input type="checkbox" id="f-not-in-deck"><span>Not in a deck</span></label>
-          <span class="price-range" id="f-price-wrap" title="Price of one copy ($)">
-            $<input type="number" id="f-pmin" min="0" step="0.5" placeholder="min">
-            –<input type="number" id="f-pmax" min="0" step="0.5" placeholder="max">
-          </span>
           <button class="sm ghost" id="f-clear">Clear</button>
         </div>
 
@@ -123,6 +107,10 @@ const APP_HTML: &str = r#"<!doctype html>
           <details class="multi-filter" id="mf-finish"><summary>Finish ▾</summary><div class="multi-panel"></div></details>
           <details class="multi-filter" id="mf-location"><summary>Location ▾</summary><div class="multi-panel"></div></details>
           <details class="multi-filter" id="mf-tags"><summary>Tags ▾</summary><div class="multi-panel"></div></details>
+          <span class="price-range" id="f-price-wrap" title="Price of one copy ($)">
+            $<input type="number" id="f-pmin" min="0" step="0.5" placeholder="min">
+            –<input type="number" id="f-pmax" min="0" step="0.5" placeholder="max">
+          </span>
           <span class="spacer"></span>
           <select id="col-sort" title="Sort cards">
             <option value="added">Last added</option>
@@ -146,8 +134,6 @@ const APP_HTML: &str = r#"<!doctype html>
             <button type="button" data-view="list">List</button>
           </div>
         </div>
-
-        <div class="active-chips" id="active-chips" hidden></div>
 
         <div class="summary-bar">
           <div id="col-summary" class="muted">Loading...</div>
@@ -174,6 +160,20 @@ const APP_HTML: &str = r#"<!doctype html>
             <button class="sm" id="btn-import-csv">Import CSV</button>
             <input type="file" id="csv-file-input" accept=".csv,text/csv" hidden>
             <button class="sm" id="btn-backups">Backups</button>
+          </div>
+        </div>
+
+        <div class="active-chips" id="active-chips"></div>
+
+        <div class="arena-banner-inline" id="arena-bar" hidden>
+          <div class="row" style="gap:0.65rem">
+            <span class="pill arena">MTG ARENA</span>
+            <span class="muted" id="arena-meta">No Arena export imported yet.</span>
+            <div class="wc-group" id="arena-wildcards"></div>
+          </div>
+          <div class="row">
+            <button class="sm primary" id="btn-arena-import" title="Choose mtga_collection.json and/or mtga_decks.json">Import from Arena</button>
+            <input type="file" id="arena-file-input" accept=".json,application/json" multiple hidden>
           </div>
         </div>
       </div>

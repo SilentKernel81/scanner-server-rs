@@ -507,8 +507,12 @@ function renderActiveChips() {
   for (const [label, set] of [['Type', f.types], ['Rarity', f.rarities], ['Set', f.sets], ['Finish', f.finishes], ['Loc', f.locations], ['Tag', f.tags]]) {
     for (const v of set) chips.push({ lbl: `${label}: ${v}`, clear: () => { set.delete(v); rebuildFilterDropdowns(); } });
   }
-  el.hidden = chips.length === 0;
+  el.hidden = false;
   el.innerHTML = '';
+  if (!chips.length) {
+    el.innerHTML = '<span class="chips-placeholder">No active filters</span>';
+    return;
+  }
   for (const ch of chips) {
     const span = document.createElement('span');
     span.className = 'filter-chip';

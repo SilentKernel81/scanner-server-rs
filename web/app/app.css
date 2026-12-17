@@ -184,16 +184,23 @@ details.multi-filter .multi-panel {
 .multi-opt span.cnt { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .multi-opt input { accent-color: var(--accent); margin: 0; }
 
-/* ---- Active Filter Chips ---- */
-.active-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+/* ---- Active Filter Chips (fixed single-line height so adding/removing filters never shifts layout) ---- */
+.active-chips {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 0.35rem;
+  min-height: 28px; height: 28px; overflow-x: auto; scrollbar-width: thin;
+}
+.active-chips::-webkit-scrollbar { height: 4px; }
+.active-chips::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 .filter-chip {
+  flex: 0 0 auto;
   display: inline-flex; align-items: center; gap: 0.35rem;
   background: var(--accent-soft); border: 1px solid rgba(16, 185, 129, 0.4);
-  color: var(--accent-ink); padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+  color: var(--accent-ink); padding: 0.14rem 0.55rem; border-radius: 999px; font-size: 0.77rem; font-weight: 600;
 }
 .filter-chip button {
   background: none; border: none; color: inherit; padding: 0 2px; font-size: 0.9rem; line-height: 1; cursor: pointer;
 }
+.chips-placeholder { font-size: 0.78rem; color: var(--muted); opacity: 0.7; white-space: nowrap; }
 
 /* ---- Bulk Action Bar ---- */
 .bulk-bar {
@@ -205,10 +212,11 @@ details.multi-filter .multi-panel {
 }
 .bulk-bar strong { color: #ecfdf5; margin-right: 0.35rem; }
 
-/* ---- Summary KPI Bar ---- */
+/* ---- Summary KPI Bar (fixed min-height so Paper/Arena switch never shifts height) ---- */
 .summary-bar {
   display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center;
-  padding-top: 0.45rem; border-top: 1px solid rgba(51, 65, 85, 0.6); font-size: 0.86rem;
+  min-height: 36px;
+  padding-top: 0.5rem; border-top: 1px solid rgba(51, 65, 85, 0.6); font-size: 0.86rem;
 }
 .summary-metric strong { color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .summary-metric .val { color: var(--accent-ink); font-weight: 700; }
@@ -472,11 +480,13 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 }
 .toast.err { border-color: var(--danger); color: #fecaca; }
 
-/* ---- Arena Account Banner ---- */
-.arena-banner {
-  background: linear-gradient(135deg, rgba(15, 23, 42, 0.95), rgba(30, 41, 59, 0.95));
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  border-radius: var(--radius); padding: 0.75rem 1.05rem; margin-bottom: 0.85rem;
+/* ---- Arena Account Banner (docked cleanly at the bottom of the filter bar) ---- */
+.arena-banner-inline {
+  border-top: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.55);
+  margin: 0.2rem -1.15rem -1rem;
+  padding: 0.65rem 1.15rem;
+  border-radius: 0 0 var(--radius) var(--radius);
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; justify-content: space-between;
 }
 .wc-group { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
