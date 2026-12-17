@@ -1,239 +1,480 @@
-<!DOCTYPE html>
-<!--
-  The camera station's setup page (served by station_setup.py at http://<station>:8080).
-  One file on purpose: the station serves nothing else, so the styles and the script are
-  inline and nothing is loaded from the internet - it works on a network without it.
-
-  How it works: the script asks /api/state for everything it shows, fills the form, and
-  sends the form to /api/save. The station then restarts and the page waits for it.
-
-  The page is behind a password (station_login.py). The station answers 401 to anything
-  asked without a login; the script then shows the login form instead of the settings.
--->
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Camera station setup</title>
-<!-- The tab's icon: the same card outline as the server's pages (its static/favicon.svg),
-     written into this page as a data: address - the setup page is this one file, and every
-     address but the page itself needs a login, which a browser's request for an icon has not -->
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23cd2355'/%3E%3Crect x='9.5' y='5.5' width='13' height='21' rx='2.5' fill='none' stroke='%23ffffff' stroke-width='2.5'/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Card Station — Setup</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f172a'/%3E%3Crect x='2' y='2' width='28' height='28' rx='6' fill='none' stroke='%23334155' stroke-width='1.5'/%3E%3Crect x='9.5' y='6' width='13' height='20' rx='2.2' fill='none' stroke='%23e2e8f0' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%2310b981'/%3E%3C/svg%3E">
 <style>
-  /* Colours in one place; the dark set is used when the device asks for dark pages.
-     The look follows the server's pages (static/css/style.css), without their font file */
-  :root { --bg: #f1f5f9; --card: #ffffff; --card-2: #f8fafc; --field: #ffffff; --text: #0f172a; --muted: #475569; --line: #e2e8f0; --line-strong: #cbd5e1;
-          --accent: #2563eb; --accent-hover: #1d4ed8; --accent-soft: rgba(37, 99, 235, .10); --fill: #2563eb; --fill-hover: #1d4ed8; --ring: #60a5fa;
-          --good: #15803d; --bad: #dc2626; --warn: #b45309;
-          --shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 1px 3px rgba(15, 23, 42, .04); }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #0b1120; --card: #111827; --card-2: #1e293b; --field: #0f172a; --text: #f1f5f9; --muted: #94a3b8; --line: rgba(148, 163, 184, .16); --line-strong: rgba(148, 163, 184, .28);
-            --accent: #60a5fa; --accent-hover: #93c5fd; --accent-soft: rgba(96, 165, 250, .14); --fill: #2563eb; --fill-hover: #3b82f6; --ring: #60a5fa;
-            --good: #4ade80; --bad: #f87171; --warn: #fbbf24;
-            --shadow: 0 1px 2px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .04); }
+  :root {
+    --bg: #0f172a;
+    --bg-deep: #0b1120;
+    --card: #1e293b;
+    --card-2: #243247;
+    --border: #334155;
+    --border-strong: #475569;
+    --text: #e2e8f0;
+    --text-strong: #f8fafc;
+    --muted: #94a3b8;
+    --accent: #10b981;
+    --accent-hover: #34d399;
+    --accent-soft: rgba(16, 185, 129, 0.14);
+    --accent-ink: #6ee7b7;
+    --danger: #ef4444;
+    --danger-soft: rgba(239, 68, 68, 0.14);
+    --danger-ink: #fca5a5;
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.14);
+    --warn-ink: #fcd34d;
+    --radius: 10px;
+    --shadow: 0 14px 34px rgba(2, 6, 23, 0.55);
   }
+
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; padding: 28px 16px 56px; background: var(--bg); color: var(--text);
-         font: 15px/1.5 Roboto, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
-  main { max-width: 760px; margin: 0 auto; }
-  h1 { font-size: 26px; font-weight: 700; letter-spacing: -.02em; margin: 4px 0 4px; }
-  h2 { font-size: 16px; font-weight: 700; letter-spacing: -.01em; margin: 0 0 12px; }
-  p.lead { margin: 0 0 22px; color: var(--muted); }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-            padding: 20px 22px; margin-bottom: 16px; box-shadow: var(--shadow); }
-  label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 14px 0 5px; }
-  label:first-of-type { margin-top: 0; }
-  .hint { color: var(--muted); font-size: 13px; margin: 5px 0 0; }
-  a { color: var(--accent); text-decoration: none; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.45; -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent-ink); text-decoration: none; }
   a:hover { text-decoration: underline; }
+
+  /* ---- Top Header (matches Card Scanner server) ---- */
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: rgba(15, 23, 42, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    padding: 0.65rem 1.25rem;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem;
+  }
+  .brand {
+    font-weight: 800; font-size: 1.08rem; color: var(--text-strong);
+    display: flex; align-items: center; gap: 0.55rem; letter-spacing: -0.01em;
+  }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 10px var(--accent);
+    transition: background 0.2s, box-shadow 0.2s;
+  }
+  .brand-dot.warn { background: var(--warn); box-shadow: 0 0 10px var(--warn); }
+  .brand-dot.bad { background: var(--danger); box-shadow: 0 0 10px var(--danger); }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 0.25rem;
+    font-size: 0.73rem; font-weight: 700; padding: 0.16rem 0.58rem; border-radius: 999px;
+    background: #064e3b; color: #a7f3d0; border: 1px solid rgba(16, 185, 129, 0.35);
+  }
+  .pill.muted { background: var(--card); color: var(--muted); border-color: var(--border); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn-ink); border-color: rgba(245, 158, 11, 0.35); }
+  .pill.bad { background: var(--danger-soft); color: var(--danger-ink); border-color: rgba(239, 68, 68, 0.35); }
+
+  .topbar-actions { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+
+  /* ---- Buttons & Form Controls ---- */
+  button, .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem;
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    padding: 0.46rem 0.82rem; border-radius: 8px; cursor: pointer;
+    font-size: 0.86rem; font-weight: 600; font-family: inherit;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  button:hover:not(:disabled), .btn:hover { background: var(--card-2); border-color: var(--border-strong); text-decoration: none; }
+  button:disabled { opacity: 0.48; cursor: not-allowed; }
+  button.primary {
+    background: var(--accent); color: #052e16; border-color: var(--accent); font-weight: 700;
+  }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  button.danger {
+    border-color: rgba(239, 68, 68, 0.45); color: var(--danger-ink); background: rgba(127, 29, 29, 0.25);
+  }
+  button.danger:hover:not(:disabled) { background: rgba(185, 28, 28, 0.4); border-color: var(--danger); }
+  button.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+  button.ghost:hover { background: rgba(148, 163, 184, 0.1); color: var(--text); }
+  button.sm, .btn.sm { padding: 0.34rem 0.65rem; font-size: 0.81rem; border-radius: 7px; }
+
   input[type=text], input[type=password], select {
-    width: 100%; padding: 8px 12px; font: inherit; color: var(--text); background: var(--field);
-    border: 1px solid var(--line-strong); border-radius: 8px; transition: border-color .15s, box-shadow .15s; }
-  input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  input:disabled, select:disabled { opacity: .6; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .row > input, .row > select { flex: 1 1 220px; }
-  /* Buttons: crisp rounded surfaces; primary filled */
-  button { padding: 7px 14px; font: inherit; font-weight: 500; cursor: pointer; border-radius: 8px;
-           border: 1px solid var(--line-strong); background: var(--card); color: var(--text);
-           box-shadow: 0 1px 2px rgba(15, 23, 42, .05);
-           transition: background .15s, border-color .15s, color .15s; }
-  button:hover:not(:disabled) { border-color: var(--accent); background: var(--card-2);
-                                color: var(--accent); }
-  button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-  button.primary { background: var(--fill); border-color: var(--fill); color: #fff; font-weight: 600;
-                   box-shadow: 0 1px 2px rgba(37, 99, 235, .28); }
-  button.primary:hover:not(:disabled) { background: var(--fill-hover); border-color: var(--fill-hover); color: #fff; }
-  button:disabled { opacity: .5; cursor: default; }
-  .message { margin: 8px 0 0; font-size: 14px; min-height: 1.2em; }
-  .good { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); }
-  /* The status list: a name on the left, its value on the right */
-  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
-  dt { color: var(--muted); } dd { margin: 0; }
-  /* The picture, with a canvas of the same size on top of it for drawing the crop */
-  #pictureBox { position: relative; margin-top: 12px; display: none; line-height: 0; }
-  #picture { width: 100%; border-radius: 8px; }
-  #cropCanvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
-  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    width: 100%; min-width: 0; padding: 0.48rem 0.72rem;
+    border-radius: 8px; border: 1px solid var(--border-strong);
+    background: var(--bg-deep); color: var(--text-strong);
+    font-size: 0.89rem; font-family: inherit;
+    transition: border-color 0.12s, outline-color 0.12s;
+  }
+  input:focus, select:focus {
+    outline: 2px solid rgba(16, 185, 129, 0.45); border-color: var(--accent);
+  }
+  input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  /* ---- Layout ---- */
+  main.shell { max-width: 1060px; margin: 1.15rem auto 4rem; padding: 0 1.15rem; }
+  .panel {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 1.05rem 1.2rem; margin-bottom: 1rem;
+  }
+  .panel h2 {
+    margin: 0 0 0.75rem; font-size: 1.02rem; color: var(--text-strong);
+    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  }
+  .grid2 { display: grid; grid-template-columns: 1.25fr 1fr; gap: 1rem; }
+  @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
+
+  .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+  .row > input, .row > select { flex: 1 1 200px; }
+  .row-between { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; justify-content: space-between; }
+
+  .field { margin-bottom: 0.85rem; }
+  .field:last-child { margin-bottom: 0; }
+  .field > label {
+    display: block; font-size: 0.78rem; font-weight: 700; color: var(--muted);
+    text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 0.32rem;
+  }
+  .hint { color: var(--muted); font-size: 0.81rem; margin: 0.35rem 0 0; }
+  .hint:empty { display: none; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  .chip-toggle {
+    display: inline-flex; align-items: center; gap: 0.42rem;
+    background: var(--bg-deep); border: 1px solid var(--border);
+    padding: 0.36rem 0.68rem; border-radius: 8px; cursor: pointer;
+    font-size: 0.82rem; font-weight: 600; color: var(--muted); user-select: none;
+    margin-top: 0.45rem;
+  }
+  .chip-toggle input { accent-color: var(--accent); margin: 0; }
+  .chip-toggle:has(input:checked) { border-color: var(--danger); background: var(--danger-soft); color: var(--danger-ink); }
+
+  .message { margin: 0.45rem 0 0; font-size: 0.85rem; font-weight: 500; min-height: 1.2em; color: var(--muted); }
+  .message:empty { min-height: 0; margin: 0; }
+  .good { color: var(--accent-ink); }
+  .bad { color: var(--danger-ink); }
+  .warn { color: var(--warn-ink); }
+
+  /* ---- Login Box (matches server /login) ---- */
+  .login-wrap {
+    min-height: calc(100vh - 80px);
+    display: grid; place-items: center;
+    padding: 1.5rem 0;
+  }
+  .login-box {
+    width: 100%; max-width: 400px;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.85rem; box-shadow: var(--shadow);
+  }
+  .login-box h1 { margin: 0 0 0.25rem; font-size: 1.35rem; color: var(--text-strong); display: flex; align-items: center; gap: 0.55rem; }
+  .login-box .sub { margin: 0 0 1.25rem; color: var(--muted); font-size: 0.88rem; }
+
+  /* ---- Live Status KPI Grid ---- */
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 0.75rem; margin-bottom: 1rem;
+  }
+  .kpi-card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 0.85rem 1rem;
+  }
+  .kpi-label {
+    font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.3rem;
+  }
+  .kpi-val { font-size: 1.02rem; font-weight: 800; color: var(--text-strong); }
+  .kpi-sub { font-size: 0.78rem; color: var(--muted); margin-top: 0.18rem; }
+
+  /* ---- Held Captures Warning Banner ---- */
+  .held-banner {
+    background: var(--warn-soft); border: 1px solid rgba(245, 158, 11, 0.45);
+    border-radius: var(--radius); padding: 0.85rem 1rem; margin-bottom: 1rem;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem;
+  }
+  .held-banner strong { color: var(--warn-ink); }
+
+  /* ---- Camera Preview & Crop Overlay ---- */
+  .picture-stage {
+    margin-top: 0.85rem;
+    background: var(--bg-deep);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 0.65rem;
+    display: flex; align-items: center; justify-content: center;
+    min-height: 220px;
+  }
+  #pictureBox {
+    position: relative;
+    display: inline-block;
+    line-height: 0;
+    max-width: 100%;
+  }
+  #picture {
+    display: block;
+    max-width: 100%;
+    max-height: clamp(260px, 52vh, 460px);
+    width: auto;
+    height: auto;
+    border-radius: 8px;
+  }
+  #cropCanvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    touch-action: none; border-radius: 8px;
+  }
+  .crop-bar {
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: center;
+  }
+  .crop-bar select { width: auto; flex: 0 1 280px; }
+
+  /* ---- Action Footer ---- */
+  .action-panel {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.09), rgba(30, 41, 59, 0.96));
+    border-color: rgba(16, 185, 129, 0.35);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem;
+  }
+
+  /* ---- Collapsible Password Section ---- */
+  details.sec-details {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 0.85rem 1.15rem; margin-bottom: 1rem;
+  }
+  details.sec-details summary {
+    cursor: pointer; font-weight: 700; font-size: 0.94rem; color: var(--text-strong);
+    list-style: none; display: flex; align-items: center; justify-content: space-between;
+  }
+  details.sec-details summary::-webkit-details-marker { display: none; }
+  details.sec-details summary::after { content: "▾"; color: var(--muted); transition: transform 0.15s; }
+  details.sec-details[open] summary::after { transform: rotate(180deg); }
+  details.sec-details[open] .details-body { margin-top: 0.85rem; padding-top: 0.85rem; border-top: 1px solid var(--border); }
 </style>
 </head>
 <body>
-<main>
-  <h1>Camera station setup</h1>
-  <p class="lead">Where this station sends its cards, what it is called, and which camera it uses.
-    Focus, rotation and auto scanning are set on the camera's page on the server.</p>
-
-  <!-- Shown instead of everything below while the browser is not logged in -->
-  <section id="loginSection" style="display:none">
-    <h2 id="loginTitle">Log in</h2>
-    <p class="hint" id="loginHint"></p>
-    <label for="loginPassword" id="loginLabel">Password</label>
-    <div class="row">
-      <input type="password" id="loginPassword" autocomplete="current-password">
-      <button type="button" class="primary" id="loginButton">Log in</button>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" id="hdrDot"></span>
+      Card Station
+      <span class="pill muted" id="hdrPill">Checking...</span>
     </div>
-    <p class="message" id="loginMessage"></p>
-  </section>
-
-  <div id="setup" style="display:none">
-  <section>
-    <h2>Status</h2>
-    <dl id="status"><dt>Station</dt><dd>loading…</dd></dl>
-  </section>
-
-  <section>
-    <h2>Server</h2>
-    <label for="server">Server address</label>
-    <div class="row">
-      <input type="text" id="server" placeholder="http://192.168.1.20:5000" autocomplete="off" spellcheck="false">
-      <button type="button" id="testButton">Test connection</button>
+    <div class="topbar-actions" id="hdrActions" hidden>
+      <a class="btn sm" id="openServerLink" href="#" target="_blank" rel="noopener" hidden>Open Server &#8599;</a>
+      <button type="button" class="sm" id="hdrRestartBtn">Restart</button>
+      <button type="button" class="sm ghost" id="logoutButton">Sign Out</button>
     </div>
-    <p class="hint" data-fixed-for="server"></p>
-    <p class="message" id="testMessage"></p>
+  </header>
 
-    <label for="token">Station token</label>
-    <input type="password" id="token" autocomplete="new-password" placeholder="only if the server asks for one">
-    <p class="hint" id="tokenHint"></p>
-    <label id="removeTokenRow" style="display:none; font-weight:400">
-      <input type="checkbox" id="removeToken"> Remove the saved token</label>
-    <p class="hint" data-fixed-for="token"></p>
-  </section>
-
-  <section>
-    <h2>This station</h2>
-    <label for="name">Name</label>
-    <input type="text" id="name" maxlength="60" autocomplete="off">
-    <p class="hint">Shown on the server, e.g. "Desk camera".</p>
-    <p class="hint" data-fixed-for="name"></p>
-
-    <label for="id">Id</label>
-    <input type="text" id="id" maxlength="40" autocomplete="off" spellcheck="false">
-    <p class="hint">How the server tells stations apart: letters, digits, - and _. Changing it makes
-      this a new station on the server, without the old one's settings and scanned cards.</p>
-    <p class="hint" data-fixed-for="id"></p>
-  </section>
-
-  <section>
-    <h2>Camera</h2>
-    <label for="camera">Camera to use</label>
-    <div class="row">
-      <select id="camera"></select>
-      <button type="button" id="pictureButton">Show picture</button>
-    </div>
-    <p class="hint" data-fixed-for="camera"></p>
-    <p class="message" id="pictureMessage"></p>
-    <div id="pictureBox">
-      <img id="picture" alt="The camera's picture">
-      <canvas id="cropCanvas"></canvas>
-    </div>
-    <div id="cropTools" style="display:none">
-      <p class="hint">Drag a rectangle around the box to use only that part of the picture, so every
-        camera shows the box the same way. The station cuts the crop from the camera's picture.
-        The picture is shown as the camera sends it; turning it is done on the server's page.
-        After changing the crop, draw the fixed area again if you use one.</p>
-      <div class="actions" style="margin-top:8px">
-        <label for="cropShape">Shape</label>
-        <select id="cropShape" title="Every camera set to the same shape gives the same live view">
-          <option value="0.8">4:5, upright - the same on every camera</option>
-          <option value="1.7778">16:9, wide</option>
-          <option value="0">Free</option>
-        </select>
-        <button type="button" id="cropClear">Use the whole picture</button>
-        <span class="hint" id="cropText"></span>
+  <main class="shell">
+    <!-- Login / Initial Password Setup -->
+    <div class="login-wrap" id="loginSection" hidden>
+      <div class="login-box">
+        <h1><span class="brand-dot"></span><span id="loginTitle">Sign In</span></h1>
+        <p class="sub" id="loginHint">Card Scanner Camera Station</p>
+        <div class="field">
+          <label for="loginPassword" id="loginLabel">Password</label>
+          <input type="password" id="loginPassword" autocomplete="current-password" placeholder="Enter station setup password">
+        </div>
+        <p class="message" id="loginMessage" style="margin-bottom:0.85rem"></p>
+        <button type="button" class="primary" id="loginButton" style="width:100%;padding:0.65rem">Sign In</button>
       </div>
-      <p class="hint">Drag inside the green rectangle to move it, right-click the picture to clear it.
-        The shape only decides what you can drag. It changes how the camera's live view
-        looks, not how cards are found or what a capture is: the card is cut from the full picture
-        by its own outline, at the same size with or without a crop.</p>
     </div>
-  </section>
 
-  <section>
-    <div class="actions">
-      <button type="button" class="primary" id="saveButton">Save and restart</button>
-      <button type="button" id="restartButton">Restart only</button>
-      <span class="message" id="saveMessage" style="margin:0"></span>
-    </div>
-  </section>
+    <!-- Main Station Dashboard -->
+    <div id="setup" hidden>
+      <div class="kpi-grid" id="statusGrid">
+        <div class="kpi-card">
+          <div class="kpi-label">Server Link</div>
+          <div class="kpi-val" id="kpiServer">Loading...</div>
+          <div class="kpi-sub" id="kpiServerSub"></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">USB Camera</div>
+          <div class="kpi-val" id="kpiCamera">—</div>
+          <div class="kpi-sub" id="kpiCameraSub"></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Capture Queue</div>
+          <div class="kpi-val" id="kpiQueue">0 waiting</div>
+          <div class="kpi-sub" id="kpiQueueSub">Uploads stream directly to server</div>
+        </div>
+        <div class="kpi-card" id="kpiTempCard" hidden>
+          <div class="kpi-label">Temperature</div>
+          <div class="kpi-val" id="kpiTemp">—</div>
+          <div class="kpi-sub" id="kpiTempSub">Host sensor</div>
+        </div>
+      </div>
 
-  <section>
-    <h2>This page's password</h2>
-    <div id="passwordForm">
-      <label for="oldPassword">Current password</label>
-      <input type="password" id="oldPassword" autocomplete="current-password">
-      <label for="newPassword">New password</label>
-      <input type="password" id="newPassword" autocomplete="new-password">
-      <p class="hint">At least 8 characters. Forgotten: delete data/station_login.json on the station
-        and restart it - the page then asks for a new one.</p>
+      <div class="held-banner" id="heldBanner" hidden>
+        <div id="heldText"></div>
+        <div class="row">
+          <button type="button" class="sm primary" id="heldSendBtn">Send to Current Server</button>
+          <button type="button" class="sm danger" id="heldDeleteBtn">Delete Held</button>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <!-- Server Connection & Token -->
+        <section class="panel">
+          <h2>Server Connection <span class="pill muted">PAIRING</span></h2>
+          <div class="field">
+            <label for="server">Server Address</label>
+            <div class="row">
+              <input type="text" id="server" class="mono" placeholder="http://192.168.1.20:5000" autocomplete="off" spellcheck="false">
+              <button type="button" id="testButton">Test Connection</button>
+            </div>
+            <p class="hint" data-fixed-for="server"></p>
+            <p class="message" id="testMessage"></p>
+          </div>
+
+          <div class="field">
+            <label for="token">Station Token</label>
+            <div class="row">
+              <input type="password" id="token" class="mono" autocomplete="new-password" placeholder="Paste token from Sharing &amp; Stations">
+              <button type="button" class="sm" id="toggleTokenBtn" title="Show or hide token">Show</button>
+            </div>
+            <p class="hint" id="tokenHint"></p>
+            <label class="chip-toggle" id="removeTokenRow" hidden>
+              <input type="checkbox" id="removeToken"><span>Remove saved token</span>
+            </label>
+            <p class="hint" data-fixed-for="token"></p>
+          </div>
+        </section>
+
+        <!-- Station Identity -->
+        <section class="panel">
+          <h2>Station Identity</h2>
+          <div class="field">
+            <label for="name">Display Name</label>
+            <input type="text" id="name" maxlength="60" placeholder="Desk Camera" autocomplete="off">
+            <p class="hint">Shown in the server's Scanner tab dropdown (e.g. &ldquo;Desk Camera&rdquo;).</p>
+            <p class="hint" data-fixed-for="name"></p>
+          </div>
+
+          <div class="field">
+            <label for="id">Station ID</label>
+            <input type="text" id="id" class="mono" maxlength="40" autocomplete="off" spellcheck="false">
+            <p class="hint">Letters, digits, <span class="mono">-</span> and <span class="mono">_</span>. Changing it registers this machine as a new station on the server.</p>
+            <p class="hint" data-fixed-for="id"></p>
+          </div>
+        </section>
+      </div>
+
+      <!-- Camera & Crop Calibration -->
+      <section class="panel">
+        <h2>
+          <span>USB Camera &amp; Frame Crop</span>
+          <span class="pill muted" id="cropBadge">Whole Picture</span>
+        </h2>
+        <div class="field">
+          <label for="camera">Camera Device</label>
+          <div class="row">
+            <select id="camera"></select>
+            <button type="button" class="primary" id="pictureButton">Show Picture</button>
+          </div>
+          <p class="hint" data-fixed-for="camera"></p>
+          <p class="message" id="pictureMessage"></p>
+        </div>
+
+        <div class="picture-stage" id="pictureStage" hidden>
+          <div id="pictureBox">
+            <img id="picture" alt="Camera frame preview">
+            <canvas id="cropCanvas"></canvas>
+          </div>
+        </div>
+
+        <div id="cropTools" hidden>
+          <div class="crop-bar">
+            <label for="cropShape" style="font-size:0.8rem;font-weight:700;color:var(--muted)">Aspect Shape</label>
+            <select id="cropShape" title="Every camera set to the same shape gives the same live view">
+              <option value="0.8">4:5 Upright (Recommended)</option>
+              <option value="1.7778">16:9 Wide</option>
+              <option value="0">Free Rectangle</option>
+            </select>
+            <button type="button" class="sm" id="cropClear">Use Whole Picture</button>
+            <span class="hint" id="cropText" style="margin:0"></span>
+          </div>
+          <p class="hint">Drag on the image to crop the live view around your scanning box. Drag inside the emerald rectangle to move it, or right-click to clear. Focus, rotation, dropper, and auto-capture are controlled live on the server's Scanner tab.</p>
+        </div>
+      </section>
+
+      <!-- Save & Restart Bar -->
+      <section class="panel action-panel">
+        <div class="row">
+          <button type="button" class="primary" id="saveButton">Save &amp; Restart Station</button>
+          <button type="button" id="restartButton">Restart Only</button>
+        </div>
+        <span class="message" id="saveMessage" style="margin:0"></span>
+      </section>
+
+      <!-- Collapsible Setup Page Password -->
+      <details class="sec-details">
+        <summary>Station Setup Password &amp; Security</summary>
+        <div class="details-body">
+          <div id="passwordForm">
+            <div class="grid2">
+              <div class="field">
+                <label for="oldPassword">Current Password</label>
+                <input type="password" id="oldPassword" autocomplete="current-password">
+              </div>
+              <div class="field">
+                <label for="newPassword">New Password (min 8 chars)</label>
+                <input type="password" id="newPassword" autocomplete="new-password">
+              </div>
+            </div>
+            <p class="hint">Forgot the setup password? Delete <span class="mono">data/station_login.json</span> on this machine and restart the station.</p>
+          </div>
+          <p class="hint" id="passwordFixed"></p>
+          <div class="row" style="margin-top:0.85rem">
+            <button type="button" id="passwordButton">Change Password</button>
+            <span class="message" id="passwordMessage" style="margin:0"></span>
+          </div>
+        </div>
+      </details>
     </div>
-    <p class="hint" id="passwordFixed"></p>
-    <div class="actions" style="margin-top:10px">
-      <button type="button" id="passwordButton">Change password</button>
-      <button type="button" id="logoutButton">Log out</button>
-      <span class="message" id="passwordMessage" style="margin:0"></span>
-    </div>
-  </section>
-  </div>
-</main>
+  </main>
 
 <script>
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
-const $ = id => document.getElementById(id);
+'use strict';
+const $ = (id) => document.getElementById(id);
 
-// Ask the station something and get its JSON answer. `body` given = a POST with that JSON.
 async function api(path, body) {
   const options = body === undefined ? {} :
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const response = await fetch(path, options);
   const answer = await response.json();
-  // 401 = not logged in (or the login ran out): show the login form. `answer.login` says
-  // whether a password exists ('needed') or has to be chosen first ('create').
   if (response.status === 401 && answer.login) showLogin(answer.login);
   return answer;
 }
 
-// ---------------------------------------------------------------------------
-// Login
-// ---------------------------------------------------------------------------
-let loginKind = null;  // 'needed', 'create', or null while logged in
+function escapeHtml(text) {
+  const el = document.createElement('span');
+  el.textContent = text ?? '';
+  return el.innerHTML;
+}
+
+function say(id, text, kind) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'message' + (kind ? ' ' + kind : '');
+}
+
+/* ---- Login ---- */
+let loginKind = null;
 
 function showLogin(kind) {
-  if (loginKind === kind) return;  // already showing: don't wipe what is being typed
+  if (loginKind === kind) return;
   loginKind = kind;
   const create = kind === 'create';
-  $('setup').style.display = 'none';
-  $('loginSection').style.display = 'block';
-  $('loginTitle').textContent = create ? 'Choose a password' : 'Log in';
-  $('loginLabel').textContent = create ? 'New password' : 'Password';
-  $('loginButton').textContent = create ? 'Set password' : 'Log in';
+  $('setup').hidden = true;
+  $('hdrActions').hidden = true;
+  $('loginSection').hidden = false;
+  $('hdrDot').className = 'brand-dot warn';
+  $('hdrPill').className = 'pill warn';
+  $('hdrPill').textContent = create ? 'First-Time Setup' : 'Locked';
+  $('loginTitle').textContent = create ? 'Set Station Password' : 'Sign In';
+  $('loginLabel').textContent = create ? 'New Password (min 8 chars)' : 'Password';
+  $('loginButton').textContent = create ? 'Create Password' : 'Sign In';
   $('loginPassword').autocomplete = create ? 'new-password' : 'current-password';
   $('loginHint').textContent = create
-    ? 'This station has no password for its setup page yet. Choose one (at least 8 characters): ' +
-      'it will be asked for from now on.'
-    : '';
+    ? 'Protect this camera station setup page with a local password (at least 8 characters).'
+    : 'Sign in to configure this Card Scanner camera station.';
   $('loginPassword').focus();
 }
 
@@ -244,28 +485,20 @@ async function logIn() {
   if (answer.error) return say('loginMessage', answer.error, 'bad');
   $('loginPassword').value = '';
   loginKind = null;
-  $('loginSection').style.display = 'none';
-  formFilled = false;  // fill the form with what the station now tells us
+  $('loginSection').hidden = true;
+  formFilled = false;
   refresh();
 }
 $('loginButton').onclick = logIn;
-$('loginPassword').onkeydown = event => { if (event.key === 'Enter') logIn(); };
+$('loginPassword').onkeydown = (ev) => { if (ev.key === 'Enter') logIn(); };
 
-// Put a sentence under a field, coloured by kind ('good', 'bad', 'warn' or nothing)
-function say(id, text, kind) {
-  const element = $(id);
-  element.textContent = text || '';
-  element.className = 'message' + (kind ? ' ' + kind : '');
-}
+/* ---- State & Live Polling ---- */
+let state = null;
+let crop = null;
+let formFilled = false;
+let cameraListKey = null;
+let heldAsking = false;
 
-// ---------------------------------------------------------------------------
-// State: what the station told us last, and what the form holds
-// ---------------------------------------------------------------------------
-let state = null;       // the last answer of /api/state
-let crop = null;        // [x1, y1, x2, y2] as fractions of the picture, or null = all of it
-let formFilled = false; // the form is filled once; after that only the status is refreshed
-
-// The camera list's values are "usb:<index>" and "auto"
 function cameraChoice() {
   const value = $('camera').value;
   if (value.startsWith('usb:')) return { camera: 'usb', camera_index: value.slice(4) };
@@ -275,73 +508,117 @@ function cameraChoice() {
 async function refresh() {
   try {
     state = await api('/api/state');
-  } catch (error) {
-    return;  // the station is restarting: keep what is shown, the next refresh will get it
+  } catch {
+    return;
   }
-  if (!state.status) return;  // not logged in: api() has put up the login form
-  $('setup').style.display = 'block';
+  if (!state.status) return;
+  $('setup').hidden = false;
+  $('hdrActions').hidden = false;
   showStatus();
-  if (!formFilled) { fillForm(); formFilled = true; }
-  else if (JSON.stringify(state.cameras.map(c => [c.kind, c.index])) !== cameraListKey) fillCameraList(true);
+  if (!formFilled) {
+    fillForm();
+    formFilled = true;
+  } else if (JSON.stringify(state.cameras.map((c) => [c.kind, c.index])) !== cameraListKey) {
+    fillCameraList(true);
+  }
 }
 
 function showStatus() {
-  if (heldAsking) return;  // "Really delete?" is showing: leave it until it is answered
-  const s = state.status, rows = [];
-  const row = (name, value, kind) => rows.push(`<dt>${name}</dt><dd class="${kind || ''}">${value}</dd>`);
-  if (!s.set_up) row('Station', 'Not set up yet - type the server address below and save', 'warn');
-  else if (s.connected) row('Server', 'Connected', 'good');
-  else row('Server', 'Not connected - trying again every few seconds', 'bad');
-  if (s.set_up) {
-    if (s.camera_error) row('Camera', 'No camera: ' + escapeHtml(s.camera_error), 'bad');
-    else if (s.scanning) row('Camera', `Working (USB camera, ${s.frames_per_second} pictures a second)`, 'good');
-    else row('Camera', 'Opens when the server has answered', '');
-    if (s.waiting_uploads) row('Waiting to be sent', s.waiting_uploads + ' captured cards', 'warn');
-    // Captures an earlier run took for another server (or under another id): the station
-    // keeps them and sends nothing until one of the two buttons is pressed
-    const held = s.held_uploads;
-    if (held) row('Kept, not sent',
-      `${held.count} captured card${held.count === 1 ? '' : 's'} taken for ${escapeHtml(held.server || '?')}` +
-      ` as "${escapeHtml(held.station || '?')}" (since ${escapeHtml(held.oldest || '?')}).<br>` +
-      (held.parked ? `<br>${held.parked} of them: the server kept answering with something other than "received" or "refused" - ` +
-        `they are tried again at the next start, or now with the button.` : '') + `<br>` +
-      `<button type="button" onclick="heldCaptures('send')">Send them to this server</button> ` +
-      `<button type="button" onclick="heldCaptures('delete', this)">Delete them</button>`, 'warn');
+  const s = state.status;
+  const srvUrl = state.settings?.server || '';
+  const openLink = $('openServerLink');
+  if (srvUrl) {
+    openLink.href = srvUrl;
+    openLink.hidden = false;
+  } else {
+    openLink.hidden = true;
   }
-  if (s.temperature !== null)
-    row('Temperature', s.temperature + ' °C', s.temperature >= 80 ? 'bad' : s.temperature >= 72 ? 'warn' : '');
-  $('status').innerHTML = rows.join('');
+
+  // Header status badge + KPI 1 (Server)
+  if (!s.set_up) {
+    $('hdrDot').className = 'brand-dot warn';
+    $('hdrPill').className = 'pill warn';
+    $('hdrPill').textContent = 'Setup Required';
+    $('kpiServer').innerHTML = '<span class="warn">Not configured</span>';
+    $('kpiServerSub').textContent = 'Enter your server URL & token below';
+  } else if (s.connected) {
+    $('hdrDot').className = 'brand-dot';
+    $('hdrPill').className = 'pill';
+    $('hdrPill').textContent = 'Connected';
+    $('kpiServer').innerHTML = '<span class="good">Connected</span>';
+    $('kpiServerSub').textContent = srvUrl;
+  } else {
+    $('hdrDot').className = 'brand-dot bad';
+    $('hdrPill').className = 'pill bad';
+    $('hdrPill').textContent = 'Reconnecting';
+    $('kpiServer').innerHTML = '<span class="bad">Disconnected</span>';
+    $('kpiServerSub').textContent = `Retrying ${srvUrl}...`;
+  }
+
+  // KPI 2 (Camera)
+  if (!s.set_up) {
+    $('kpiCamera').textContent = 'Standby';
+    $('kpiCameraSub').textContent = 'Configure server first';
+  } else if (s.camera_error) {
+    $('kpiCamera').innerHTML = '<span class="bad">Camera Error</span>';
+    $('kpiCameraSub').textContent = s.camera_error;
+  } else if (s.scanning) {
+    $('kpiCamera').innerHTML = `<span class="good">Active (${s.frames_per_second ?? '—'} fps)</span>`;
+    $('kpiCameraSub').textContent = 'USB camera streaming';
+  } else {
+    $('kpiCamera').textContent = 'Idle';
+    $('kpiCameraSub').textContent = 'Opens when server connects';
+  }
+
+  // KPI 3 (Uploads)
+  const w = s.waiting_uploads || 0;
+  $('kpiQueue').innerHTML = w > 0 ? `<span class="warn">${w} waiting</span>` : '0 waiting';
+  $('kpiQueueSub').textContent = w > 0 ? 'Uploading queued captures...' : 'All captures delivered';
+
+  // KPI 4 (Temperature)
+  if (s.temperature !== null && s.temperature !== undefined) {
+    $('kpiTempCard').hidden = false;
+    const cls = s.temperature >= 80 ? 'bad' : (s.temperature >= 72 ? 'warn' : 'good');
+    $('kpiTemp').innerHTML = `<span class="${cls}">${s.temperature} &deg;C</span>`;
+  } else {
+    $('kpiTempCard').hidden = true;
+  }
+
+  // Held captures banner
+  if (!heldAsking) {
+    const held = s.held_uploads;
+    const banner = $('heldBanner');
+    if (held) {
+      banner.hidden = false;
+      $('heldText').innerHTML =
+        `<strong>${held.count} held capture${held.count === 1 ? '' : 's'}</strong> ` +
+        `taken for <span class="mono">${escapeHtml(held.server || '?')}</span> ` +
+        `as &ldquo;${escapeHtml(held.station || '?')}&rdquo; (since ${escapeHtml(held.oldest || '?')}).` +
+        (held.parked ? ` <span class="warn">${held.parked} parked after repeated server errors.</span>` : '');
+      const delBtn = $('heldDeleteBtn');
+      delete delBtn.dataset.sure;
+      delBtn.textContent = 'Delete Held';
+    } else {
+      banner.hidden = true;
+    }
+  }
 }
 
-// The two buttons of "Kept, not sent". Deleting cannot be undone, so it asks once more: the
-// first press only changes the button's text, the second one deletes.
 async function heldCaptures(action, button) {
   if (action === 'delete' && button && !button.dataset.sure) {
     button.dataset.sure = '1';
-    button.textContent = 'Really delete? Press again';
-    heldAsking = true;  // keep the status from being redrawn (and the button reset) meanwhile
+    button.textContent = 'Really Delete? Click Again';
+    heldAsking = true;
     return;
   }
   heldAsking = false;
   await api('/api/held', { action });
   refresh();
 }
-let heldAsking = false;
+$('heldSendBtn').onclick = () => heldCaptures('send');
+$('heldDeleteBtn').onclick = (ev) => heldCaptures('delete', ev.currentTarget);
 
-// Text from the station goes into HTML: make sure it stays text
-function escapeHtml(text) {
-  const element = document.createElement('span');
-  element.textContent = text;
-  return element.innerHTML;
-}
-
-// The camera list: "automatic", then every camera found. A saved camera that is not
-// plugged in right now is listed too, so that saving does not silently change it.
-// It is made again whenever the cameras the station finds change (a camera plugged in after
-// the page was opened shows up by itself); keepChoice then leaves what the person has
-// chosen in the list, saved or not, as it is.
-let cameraListKey = null;
-
+/* ---- Camera List & Form Population ---- */
 function fillCameraList(keepChoice) {
   const settings = state.settings;
   const select = $('camera');
@@ -349,17 +626,15 @@ function fillCameraList(keepChoice) {
   select.innerHTML = '';
   const add = (value, label) => select.add(new Option(label, value));
   add('auto', 'Automatic (first external USB camera)');
-  for (const camera of state.cameras)
-    add('usb:' + camera.index, camera.label);
+  for (const camera of state.cameras) add('usb:' + camera.index, camera.label);
   let current = settings.camera === 'usb' ? 'usb:' + settings.camera_index : 'auto';
-  if (settings.camera === 'usb' && ![...select.options].some(o => o.value === current)) {
-    // The saved USB camera may be listed under its stable name instead of its number
-    const same = state.cameras.find(c => c.kind === 'usb' && c.label.endsWith(`(/dev/video${settings.camera_index})`));
+  if (settings.camera === 'usb' && ![...select.options].some((o) => o.value === current)) {
+    const same = state.cameras.find((c) => c.kind === 'usb' && c.label.endsWith(`(/dev/video${settings.camera_index})`));
     if (same) current = 'usb:' + same.index;
-    else add(current, `Camera ${settings.camera_index} (not found right now)`);
+    else add(current, `Camera ${settings.camera_index} (not connected right now)`);
   }
-  select.value = chosen !== null && [...select.options].some(o => o.value === chosen) ? chosen : current;
-  cameraListKey = JSON.stringify(state.cameras.map(c => [c.kind, c.index]));
+  select.value = chosen !== null && [...select.options].some((o) => o.value === chosen) ? chosen : current;
+  cameraListKey = JSON.stringify(state.cameras.map((c) => [c.kind, c.index]));
 }
 
 function fillForm() {
@@ -367,69 +642,79 @@ function fillForm() {
   $('server').value = settings.server || '';
   $('name').value = settings.name || '';
   $('id').value = settings.id || '';
-  $('tokenHint').textContent = state.has_token ? 'A token is saved. Leave this empty to keep it.' : '';
-  $('removeTokenRow').style.display = state.has_token && !state.fixed.token ? 'block' : 'none';
+  $('tokenHint').textContent = state.has_token
+    ? 'A station token is saved on this machine. Leave blank to keep it, or paste a new one to replace it.'
+    : 'Generate a token in Card Scanner → Sharing & Stations → Camera Station Tokens.';
+  $('removeTokenRow').hidden = !(state.has_token && !state.fixed.token);
   $('removeToken').checked = false;
 
   fillCameraList(false);
-
   crop = settings.crop || null;
   showCropText();
 
-  // The page's password: fixed when it comes from the station's environment
-  $('passwordForm').style.display = state.password_fixed ? 'none' : 'block';
-  $('passwordButton').style.display = state.password_fixed ? 'none' : '';
+  $('passwordForm').hidden = !!state.password_fixed;
+  $('passwordButton').hidden = !!state.password_fixed;
   $('passwordFixed').textContent = state.password_fixed
-    ? 'Set by SCANNER_SETUP_PASSWORD in the environment - change it there.' : '';
+    ? 'Managed by SCANNER_SETUP_PASSWORD environment variable.' : '';
 
-  // Fields decided by the environment or the command line: shown, but not editable
   for (const hint of document.querySelectorAll('[data-fixed-for]')) {
-    const field = hint.dataset.fixedFor, source = state.fixed[field];
+    const field = hint.dataset.fixedFor;
+    const source = state.fixed[field];
     const fixed = source || (field === 'camera' && state.fixed.camera_index);
-    hint.textContent = fixed ? `Set by ${fixed} - change it there.` : '';
+    hint.textContent = fixed ? `Locked by ${fixed} — change it there.` : '';
     $(field).disabled = Boolean(fixed);
   }
   cameraChanged();
 }
 
-// ---------------------------------------------------------------------------
-// Server: test connection
-// ---------------------------------------------------------------------------
-$('testButton').onclick = async () => {
-  say('testMessage', 'Asking…');
-  const answer = await api('/api/test', { server: $('server').value, token: $('token').value });
-  if (answer.address) $('server').value = answer.address;  // tidied: http:// added, no slash at the end
-  say('testMessage', answer.message, answer.ok ? 'good' : 'bad');
+$('toggleTokenBtn').onclick = () => {
+  const inp = $('token');
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  $('toggleTokenBtn').textContent = show ? 'Hide' : 'Show';
 };
 
-// ---------------------------------------------------------------------------
-// Camera: picture and crop
-// ---------------------------------------------------------------------------
+/* ---- Test Server Connection ---- */
+$('testButton').onclick = async () => {
+  say('testMessage', 'Testing connection...');
+  $('testButton').disabled = true;
+  try {
+    const answer = await api('/api/test', { server: $('server').value, token: $('token').value });
+    if (answer.address) $('server').value = answer.address;
+    say('testMessage', answer.message, answer.ok ? 'good' : 'bad');
+  } catch (e) {
+    say('testMessage', 'Test failed: ' + e.message, 'bad');
+  }
+  $('testButton').disabled = false;
+};
+
+/* ---- Camera Picture & Crop ---- */
 function cameraChanged() {
-  // Another camera chosen: the old picture is not this camera's
-  $('pictureBox').style.display = 'none';
-  $('cropTools').style.display = 'none';
+  $('pictureStage').hidden = true;
+  $('cropTools').hidden = true;
   say('pictureMessage', '');
 }
 $('camera').onchange = cameraChanged;
 
 $('pictureButton').onclick = async () => {
   let { camera, camera_index } = cameraChoice();
-  if (camera === 'auto') {  // show what "automatic" would pick: the first camera found
-    const first = state.cameras.find(c => c.kind === 'usb') || state.cameras[0];
-    if (!first) return say('pictureMessage', 'No camera found on this machine.', 'bad');
-    camera = first.kind; camera_index = first.index;
+  if (camera === 'auto') {
+    const first = state.cameras.find((c) => c.kind === 'usb') || state.cameras[0];
+    if (!first) return say('pictureMessage', 'No USB camera detected on this machine.', 'bad');
+    camera = first.kind;
+    camera_index = first.index;
   }
-  say('pictureMessage', 'Taking a picture…');
+  say('pictureMessage', 'Capturing preview frame...');
   $('pictureButton').disabled = true;
   try {
-    const response = await fetch(`/api/picture?kind=${camera}&index=${encodeURIComponent(camera_index)}&t=${Date.now()}`);
-    if (!response.ok) throw new Error((await response.json()).error);
+    const response = await fetch(`/api/picture?kind=${encodeURIComponent(camera)}&index=${encodeURIComponent(camera_index)}&t=${Date.now()}`);
+    if (!response.ok) throw new Error((await response.json()).error || `HTTP ${response.status}`);
     $('picture').src = URL.createObjectURL(await response.blob());
-    await $('picture').decode();  // wait until the browser has it, so its size is known
-    $('pictureBox').style.display = 'block';
-    $('cropTools').style.display = 'block';   // any camera: a USB camera is cropped by the station
+    await $('picture').decode();
+    $('pictureStage').hidden = false;
+    $('cropTools').hidden = false;
     say('pictureMessage', '');
+    showCropText();
     drawCrop();
   } catch (error) {
     say('pictureMessage', 'No picture: ' + error.message, 'bad');
@@ -439,174 +724,181 @@ $('pictureButton').onclick = async () => {
 
 function showCropText() {
   const picture = $('picture');
-  let shape = '';
-  if (crop && picture.naturalWidth && picture.naturalHeight) {
-    const ratio = ((crop[2] - crop[0]) * picture.naturalWidth) / ((crop[3] - crop[1]) * picture.naturalHeight);
-    shape = ` - shape ${ratio.toFixed(2)} (wide / tall)`;
+  const badge = $('cropBadge');
+  if (!crop) {
+    $('cropText').textContent = 'Using the whole camera frame';
+    if (badge) { badge.textContent = 'Whole Picture'; badge.className = 'pill muted'; }
+    return;
   }
-  $('cropText').textContent = crop
-    ? `Using ${Math.round((crop[2] - crop[0]) * 100)}% of the width and ${Math.round((crop[3] - crop[1]) * 100)}% of the height${shape}`
-    : 'Using the whole picture';
+  const wPct = Math.round((crop[2] - crop[0]) * 100);
+  const hPct = Math.round((crop[3] - crop[1]) * 100);
+  let shape = '';
+  if (picture.naturalWidth && picture.naturalHeight) {
+    const ratio = ((crop[2] - crop[0]) * picture.naturalWidth) / ((crop[3] - crop[1]) * picture.naturalHeight);
+    shape = ` · ratio ${ratio.toFixed(2)}`;
+  }
+  $('cropText').textContent = `Crop: ${wPct}% × ${hPct}%${shape}`;
+  if (badge) { badge.textContent = `Cropped ${wPct}% × ${hPct}%`; badge.className = 'pill'; }
 }
 
-// The crop is drawn on a canvas lying over the picture: everything outside it is dimmed.
-// `draft` is the rectangle being dragged right now, if any.
 function drawCrop(draft) {
   const canvas = $('cropCanvas'), picture = $('picture');
-  if ($('cropTools').style.display === 'none') {  // no picture taken yet: nothing to draw on
+  if ($('cropTools').hidden) {
     canvas.width = canvas.height = 0;
     return;
   }
-  canvas.width = picture.clientWidth; canvas.height = picture.clientHeight;
-  const context = canvas.getContext('2d'), area = draft || crop;
-  context.clearRect(0, 0, canvas.width, canvas.height);
+  canvas.width = picture.clientWidth;
+  canvas.height = picture.clientHeight;
+  const ctx = canvas.getContext('2d');
+  const area = draft || crop;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (!area) return;
   const x = area[0] * canvas.width, y = area[1] * canvas.height;
   const width = (area[2] - area[0]) * canvas.width, height = (area[3] - area[1]) * canvas.height;
-  context.fillStyle = 'rgba(0, 0, 0, .55)';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.clearRect(x, y, width, height);          // the part that is used stays clear
-  context.strokeStyle = '#4ade80'; context.lineWidth = 2;
-  context.strokeRect(x, y, width, height);
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.58)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.clearRect(x, y, width, height);
+  ctx.strokeStyle = '#10b981';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(x, y, width, height);
 }
 
-// Dragging: pointer events cover mouse, pen and finger alike
 let dragStart = null;
-const position = event => {
+const position = (ev) => {
   const box = $('cropCanvas').getBoundingClientRect();
-  return [Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)),
-          Math.min(1, Math.max(0, (event.clientY - box.top) / box.height))];
+  return [
+    Math.min(1, Math.max(0, (ev.clientX - box.left) / box.width)),
+    Math.min(1, Math.max(0, (ev.clientY - box.top) / box.height)),
+  ];
 };
-// fitShape begin
-// A rectangle dragged from `anchor` towards `point` (both [x, y] as fractions of the picture) that
-// has the width / height `ratio` in PIXELS - the picture's own shape counted in - and stays inside
-// the picture. ratio 0: free (the plain rectangle). The anchor is one corner and stays put.
+
 function fitShape(anchor, point, ratio, pictureWidth, pictureHeight) {
-  if (!ratio) return [Math.min(anchor[0], point[0]), Math.min(anchor[1], point[1]),
-                      Math.max(anchor[0], point[0]), Math.max(anchor[1], point[1])];
+  if (!ratio) {
+    return [
+      Math.min(anchor[0], point[0]), Math.min(anchor[1], point[1]),
+      Math.max(anchor[0], point[0]), Math.max(anchor[1], point[1]),
+    ];
+  }
   const sx = point[0] >= anchor[0] ? 1 : -1, sy = point[1] >= anchor[1] ? 1 : -1;
-  let width = Math.abs(point[0] - anchor[0]) * pictureWidth, height = Math.abs(point[1] - anchor[1]) * pictureHeight;
-  // as large as the drag asks for in either direction
+  let width = Math.abs(point[0] - anchor[0]) * pictureWidth;
+  let height = Math.abs(point[1] - anchor[1]) * pictureHeight;
   if (width / ratio > height) height = width / ratio; else width = height * ratio;
-  // ... but inside the picture, on the side it is dragged to
   const room = [(sx > 0 ? 1 - anchor[0] : anchor[0]) * pictureWidth, (sy > 0 ? 1 - anchor[1] : anchor[1]) * pictureHeight];
   const scale = Math.min(1, room[0] / width, room[1] / height);
   width *= scale; height *= scale;
-  const x2 = anchor[0] + sx * width / pictureWidth, y2 = anchor[1] + sy * height / pictureHeight;
+  const x2 = anchor[0] + sx * width / pictureWidth;
+  const y2 = anchor[1] + sy * height / pictureHeight;
   return [Math.min(anchor[0], x2), Math.min(anchor[1], y2), Math.max(anchor[0], x2), Math.max(anchor[1], y2)];
 }
 
-// The rectangle `area` moved by (dx, dy) (fractions of the picture), kept inside the picture:
-// its size never changes, it stops at the edge.
 function moveBox(area, dx, dy) {
   const width = area[2] - area[0], height = area[3] - area[1];
-  const left = Math.min(1 - width, Math.max(0, area[0] + dx)), top = Math.min(1 - height, Math.max(0, area[1] + dy));
+  const left = Math.min(1 - width, Math.max(0, area[0] + dx));
+  const top = Math.min(1 - height, Math.max(0, area[1] + dy));
   return [left, top, left + width, top + height];
 }
-// fitShape end
 
-// The rectangle to draw for a drag: in the chosen shape
 const dragged = (a, b) => {
   const picture = $('picture');
   return fitShape(a, b, parseFloat($('cropShape').value) || 0, picture.naturalWidth || 1, picture.naturalHeight || 1);
 };
-// A drag that starts inside the crop that is already there moves it (same size); one that starts
-// outside draws a new one. `moving` holds where the move began: {from: [x, y], area: the crop then}.
+
 let moving = null;
-const insideCrop = point => crop && point[0] >= crop[0] && point[0] <= crop[2] && point[1] >= crop[1] && point[1] <= crop[3];
-$('cropCanvas').onpointerdown = event => {
-  if (event.button !== 0) return;                       // the right button clears (below)
-  const point = position(event);
-  if (insideCrop(point)) moving = {from: point, area: crop};
-  else dragStart = point;
-  $('cropCanvas').setPointerCapture(event.pointerId);  // keep getting moves outside the canvas
+const insideCrop = (pt) => crop && pt[0] >= crop[0] && pt[0] <= crop[2] && pt[1] >= crop[1] && pt[1] <= crop[3];
+
+$('cropCanvas').onpointerdown = (ev) => {
+  if (ev.button !== 0) return;
+  const pt = position(ev);
+  if (insideCrop(pt)) moving = { from: pt, area: crop };
+  else dragStart = pt;
+  $('cropCanvas').setPointerCapture(ev.pointerId);
 };
-$('cropCanvas').onpointermove = event => {
-  const point = position(event);
-  if (moving) {
-    drawCrop(moveBox(moving.area, point[0] - moving.from[0], point[1] - moving.from[1]));
-  } else if (dragStart) {
-    drawCrop(dragged(dragStart, point));
-  } else {
-    $('cropCanvas').style.cursor = insideCrop(point) ? 'move' : 'crosshair';
-  }
+$('cropCanvas').onpointermove = (ev) => {
+  const pt = position(ev);
+  if (moving) drawCrop(moveBox(moving.area, pt[0] - moving.from[0], pt[1] - moving.from[1]));
+  else if (dragStart) drawCrop(dragged(dragStart, pt));
+  else $('cropCanvas').style.cursor = insideCrop(pt) ? 'move' : 'crosshair';
 };
-$('cropCanvas').onpointerup = event => {
+$('cropCanvas').onpointerup = (ev) => {
   if (moving) {
-    const point = position(event);
-    crop = moveBox(moving.area, point[0] - moving.from[0], point[1] - moving.from[1]).map(v => Math.round(v * 10000) / 10000);
+    const pt = position(ev);
+    crop = moveBox(moving.area, pt[0] - moving.from[0], pt[1] - moving.from[1]).map((v) => Math.round(v * 10000) / 10000);
     moving = null;
     showCropText(); drawCrop();
     return;
   }
   if (!dragStart) return;
-  const area = dragged(dragStart, position(event));
+  const area = dragged(dragStart, position(ev));
   dragStart = null;
-  // A click without dragging is not a crop
-  if (area[2] - area[0] >= 0.05 && area[3] - area[1] >= 0.05) crop = area.map(v => Math.round(v * 10000) / 10000);
+  if (area[2] - area[0] >= 0.05 && area[3] - area[1] >= 0.05) {
+    crop = area.map((v) => Math.round(v * 10000) / 10000);
+  }
   showCropText(); drawCrop();
 };
 $('cropClear').onclick = () => { crop = null; showCropText(); drawCrop(); };
-// A right click on the picture clears the crop (and no menu opens)
-$('cropCanvas').oncontextmenu = event => { event.preventDefault(); crop = null; showCropText(); drawCrop(); };
+$('cropCanvas').oncontextmenu = (ev) => { ev.preventDefault(); crop = null; showCropText(); drawCrop(); };
 window.addEventListener('resize', () => drawCrop());
 
-// ---------------------------------------------------------------------------
-// Save and restart
-// ---------------------------------------------------------------------------
+/* ---- Save & Restart ---- */
 $('saveButton').onclick = async () => {
-  const form = { server: $('server').value, name: $('name').value, id: $('id').value,
-                 token: $('token').value, remove_token: $('removeToken').checked,
-                 crop: crop, ...cameraChoice() };
-  say('saveMessage', 'Saving…');
+  const form = {
+    server: $('server').value,
+    name: $('name').value,
+    id: $('id').value,
+    token: $('token').value,
+    remove_token: $('removeToken').checked,
+    crop,
+    ...cameraChoice(),
+  };
+  say('saveMessage', 'Saving settings...');
   const answer = await api('/api/save', form);
   if (answer.error) return say('saveMessage', answer.error, 'bad');
   waitForRestart('Saved.');
 };
 
-$('restartButton').onclick = async () => {
+const doRestart = async () => {
   await api('/api/restart', {});
   waitForRestart('');
 };
+$('restartButton').onclick = doRestart;
+$('hdrRestartBtn').onclick = doRestart;
 
-// The station stops and starts again, which takes a few seconds: keep asking until it answers,
-// then fill the form afresh with what it now runs with.
 async function waitForRestart(prefix) {
-  say('saveMessage', (prefix + ' Restarting…').trim());
-  await new Promise(resolve => setTimeout(resolve, 2500));
+  say('saveMessage', (prefix + ' Restarting station...').trim(), 'warn');
+  await new Promise((r) => setTimeout(r, 2500));
   for (let attempt = 0; attempt < 40; attempt++) {
     try {
       const answer = await api('/api/state');
-      if (!answer.status) return say('saveMessage', '');  // asked to log in again
+      if (!answer.status) return say('saveMessage', '');
       formFilled = false;
       $('token').value = '';
       await refresh();
-      return say('saveMessage', (prefix + ' The station is running again.').trim(), 'good');
-    } catch (error) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      return say('saveMessage', (prefix + ' Station is back online.').trim(), 'good');
+    } catch {
+      await new Promise((r) => setTimeout(r, 1000));
     }
   }
-  say('saveMessage', 'The station did not come back - look at its log.', 'bad');
+  say('saveMessage', 'Station did not respond — check its log.', 'bad');
 }
 
-// ---------------------------------------------------------------------------
-// The page's password
-// ---------------------------------------------------------------------------
+/* ---- Password & Logout ---- */
 $('passwordButton').onclick = async () => {
-  const answer = await api('/api/password', { password: $('oldPassword').value, new_password: $('newPassword').value });
+  const answer = await api('/api/password', {
+    password: $('oldPassword').value,
+    new_password: $('newPassword').value,
+  });
   if (answer.error) return say('passwordMessage', answer.error, 'bad');
   $('oldPassword').value = $('newPassword').value = '';
-  say('passwordMessage', 'Password changed. Other browsers have to log in again.', 'good');
+  say('passwordMessage', 'Password updated. Other browsers must sign in again.', 'good');
 };
 
 $('logoutButton').onclick = async () => {
   await api('/api/logout', {});
-  refresh();  // the answer is 401, which puts up the login form
+  refresh();
 };
 
-// ---------------------------------------------------------------------------
 refresh();
-setInterval(refresh, 2000);  // the status keeps itself up to date
+setInterval(refresh, 2000);
 </script>
 </body>
 </html>

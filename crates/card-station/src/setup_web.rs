@@ -207,31 +207,65 @@ async fn api_test(
         String::new()
     };
 
-    let ans = match st
+    // 1. Probe /api/health first (Rust card-server-rs), falling back to legacy /api/stations
+    let mut is_rust_server = false;
+    let mut needs_token = true;
+    match st
         .http
-        .get(format!("{server}/api/stations"))
+        .get(format!("{server}/api/health"))
         .timeout(Duration::from_secs(5))
         .send()
         .await
     {
-        Ok(r) => r,
+        Ok(r) if r.status().is_success() => {
+            if let Ok(h) = r.json::<Value>().await {
+                if h.get("server").and_then(Value::as_str) == Some("card-server-rs")
+                    || h.get("status").and_then(Value::as_str) == Some("ok")
+                {
+                    is_rust_server = true;
+                    needs_token = true;
+                }
+            }
+        }
+        Ok(_) => {}
         Err(e) => {
             return Json(json!({"ok": false, "message": format!("No answer from {server} ({e})")})).into_response();
         }
-    };
-    let info: Value = match ans.json::<Value>().await {
-        Ok(v) if v.get("stations").is_some() => v,
-        _ => {
-            return Json(json!({"ok": false, "message": format!("{server} answered, but it is not a Card Scanner server")})).into_response();
-        }
-    };
-    let needs_token = info
-        .get("token_required")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    }
+
+    if !is_rust_server {
+        let ans = match st
+            .http
+            .get(format!("{server}/api/stations"))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return Json(json!({"ok": false, "message": format!("No answer from {server} ({e})")})).into_response();
+            }
+        };
+        let info: Value = match ans.json::<Value>().await {
+            Ok(v) if v.get("stations").is_some() => v,
+            _ => {
+                return Json(json!({"ok": false, "message": format!("{server} answered, but it is not a Card Scanner server")})).into_response();
+            }
+        };
+        needs_token = info
+            .get("token_required")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    }
+
     if needs_token {
         if token.is_empty() {
-            return Json(json!({"ok": false, "address": server, "message": "Server reached, but it asks for a station token"})).into_response();
+            return Json(json!({
+                "ok": false,
+                "address": server,
+                "message": "Server reached, but a station token is required (create one in Sharing & Stations)"
+            }))
+            .into_response();
         }
         let check = st
             .http
@@ -250,7 +284,7 @@ async fn api_test(
             }
         }
     }
-    Json(json!({"ok": true, "address": server, "message": "Connected to the Card Scanner server"})).into_response()
+    Json(json!({"ok": true, "address": server, "message": "Connected to Card Scanner server (token verified)"})).into_response()
 }
 
 async fn api_save(
