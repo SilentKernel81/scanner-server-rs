@@ -386,6 +386,10 @@ pub async fn upload_capture(
         .ok_or_else(|| ApiError::unauthorized("Invalid station token"))?;
 
     let mut image_bytes: Option<Vec<u8>> = None;
+    let mut foil_bytes: Option<Vec<u8>> = None;
+    let mut frame_bytes: Option<Vec<u8>> = None;
+    let mut frame_meta: Option<String> = None;
+    let mut wait_for_result = true;
     let mut mode = "review".to_string();
     let mut capture_id = uuid::Uuid::new_v4().simple().to_string();
     let mut station_name = station_id.clone();
@@ -403,6 +407,35 @@ pub async fn upload_capture(
                     .await
                     .map_err(|e| ApiError::bad_request(format!("failed reading image: {e}")))?;
                 image_bytes = Some(data.to_vec());
+            }
+            "foil_image" => {
+                if let Ok(data) = field.bytes().await {
+                    if !data.is_empty() {
+                        foil_bytes = Some(data.to_vec());
+                    }
+                }
+            }
+            "frame" => {
+                if let Ok(data) = field.bytes().await {
+                    if !data.is_empty() {
+                        frame_bytes = Some(data.to_vec());
+                    }
+                }
+            }
+            "frame_meta" => {
+                if let Ok(t) = field.text().await {
+                    if !t.trim().is_empty() {
+                        frame_meta = Some(t);
+                    }
+                }
+            }
+            "wait" => {
+                if let Ok(t) = field.text().await {
+                    let v = t.trim().to_ascii_lowercase();
+                    if matches!(v.as_str(), "0" | "false" | "no") {
+                        wait_for_result = false;
+                    }
+                }
             }
             "mode" => {
                 if let Ok(t) = field.text().await {
@@ -453,6 +486,52 @@ pub async fn upload_capture(
     };
 
     let user_store = st.user_store(&target_user_id).map_err(ApiError::internal)?;
+    user_store
+        .ensure_dirs()
+        .map_err(|e| ApiError::internal(format!("failed preparing user dirs: {e}")))?;
+
+    // Persist optional full-camera diagnostic frame if station sent one
+    if let Some(ref fb) = frame_bytes {
+        let frames_dir = user_store.captures_dir().join("frames");
+        let _ = std::fs::create_dir_all(&frames_dir);
+        let _ = std::fs::write(frames_dir.join(format!("{capture_id}_frame.jpg")), fb);
+        if let Some(ref fm) = frame_meta {
+            let _ = std::fs::write(frames_dir.join(format!("{capture_id}_frame.json")), fm);
+        }
+    }
+
+    if !wait_for_result {
+        let filename = format!("{capture_id}.jpg");
+        std::fs::write(user_store.captures_dir().join(&filename), &bytes)
+            .map_err(|e| ApiError::internal(format!("failed saving capture: {e}")))?;
+        let foil_file = if let Some(ref fb) = foil_bytes {
+            let fnm = format!("{capture_id}_foil.jpg");
+            let _ = std::fs::write(user_store.captures_dir().join(&fnm), fb);
+            fnm
+        } else {
+            String::new()
+        };
+        let pending_id = st.db.enqueue_pending_capture(
+            &target_user_id,
+            &station_id,
+            &capture_id,
+            &filename,
+            &foil_file,
+            &mode,
+        )?;
+        st.pending_notify.notify_one();
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "success": true,
+                "capture": pending_id,
+                "status": "queued",
+                "capture_id": capture_id,
+                "file": filename,
+            })),
+        ));
+    }
+
     let out = process_capture_for_user(
         &st,
         &target_user_id,
@@ -461,6 +540,7 @@ pub async fn upload_capture(
         capture_id,
         &mode,
         bytes,
+        foil_bytes,
     )
     .await?;
 

@@ -1,6 +1,7 @@
 use crate::cards_db::CardsDb;
 use crate::db::{DbError, ServerDb};
 use crate::identify::InProcessOcr;
+use crate::reading::ReadingEngine;
 use crate::scryfall::CatalogUpdater;
 use crate::station_hub::{EventHub, StationHub};
 use crate::user_store::UserStore;
@@ -8,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -18,6 +20,8 @@ pub struct AppState {
     pub station_hub: Arc<StationHub>,
     pub event_hub: Arc<EventHub>,
     pub ocr: Arc<InProcessOcr>,
+    pub reading: Arc<ReadingEngine>,
+    pub pending_notify: Arc<Notify>,
     pub catalog_updater: CatalogUpdater,
 }
 
@@ -27,6 +31,7 @@ impl AppState {
         let db = ServerDb::open(&data_dir.join("server.db"))?;
         let cards_db = CardsDb::new(data_dir.join("cards_database.db"));
         let ocr_pref = std::env::var("OCR_PROVIDER").unwrap_or_else(|_| "auto".to_string());
+        let reading = Arc::new(ReadingEngine::load(data_dir, &cards_db));
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
             db: Arc::new(db),
@@ -35,6 +40,8 @@ impl AppState {
             station_hub: Arc::new(StationHub::default()),
             event_hub: Arc::new(EventHub::default()),
             ocr: Arc::new(InProcessOcr::new(ocr_pref)),
+            reading,
+            pending_notify: Arc::new(Notify::new()),
             catalog_updater: CatalogUpdater::default(),
         })
     }

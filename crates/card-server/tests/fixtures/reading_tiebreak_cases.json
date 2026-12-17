@@ -1,0 +1,203 @@
+{
+ "_note": "Hand-written cases for core/reading/decide.decide_premodern_tie (pre-modern 1993/1997/2003 same-card tie-breaking). NOT produced by running the code. Default thresholds: min_similarity 0.50, tie_window 0.06, image_lead 0.05, shield_min_score 0.50, shield_min_lead 0.12, shield_same_symbol_max 0.72. Another program that decides the same way - the Android app, when ported - must pass this file too.",
+ "cases": [
+  {
+   "name": "single candidate abstains",
+   "why": "tie-breaking needs at least two candidates",
+   "picture": {"rotated": false, "candidates": [{"id": "a", "similarity": 0.75, "set": "mrd", "number": "201", "oracle_id": "o1", "frame": "2003", "border_color": "black"}]},
+   "tiebreak": {},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "too_few_candidates"}
+  },
+  {
+   "name": "below picture-alone similarity floor abstains",
+   "why": "whole-card best similarity must meet the 0.50 floor",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.49, "set": "mrd", "number": "201", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.48, "set": "10e", "number": "332", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.85, "b": 0.35}, "shield_pair_max": 0.30, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "below_similarity_floor"}
+  },
+  {
+   "name": "chosen runner-up below 0.50 floor abstains even when best is above 0.50",
+   "why": "tie-breaking must never pick a printing below the 0.50 picture-alone floor",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.52, "set": "mrd", "number": "201", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.48, "set": "10e", "number": "332", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.40, "b": 0.85}, "shield_pair_max": 0.30, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "below_similarity_floor"}
+  },
+  {
+   "name": "clear lead is not a tie",
+   "why": "rule A2 already handles leads >= 0.05",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.76, "set": "mrd", "number": "201", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.70, "set": "10e", "number": "332", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.85, "b": 0.35}, "shield_pair_max": 0.30, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "not_tied"}
+  },
+  {
+   "name": "modern 2015 candidate in tied pool abstains",
+   "why": "only pre-modern 1993/1997/2003 ties are eligible",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "mrd", "number": "201", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "cm2", "number": "199", "oracle_id": "o1", "frame": "2015", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.85, "b": 0.35}, "shield_pair_max": 0.30, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "not_premodern"}
+  },
+  {
+   "name": "different cards in tied pool abstain",
+   "why": "tie-breaking only picks among printings of the same oracle_id",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "mrd", "number": "201", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "332", "oracle_id": "o2", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.85, "b": 0.35}, "shield_pair_max": 0.30, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "mixed_cards"}
+  },
+  {
+   "name": "border color alone never auto-adds",
+   "why": "glare on a black border is unmeasured, so border narrows only and abstains without a second signal",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "4ed", "number": "10", "oracle_id": "o1", "frame": "1993", "border_color": "white"},
+    {"id": "b", "similarity": 0.73, "set": "leg", "number": "20", "oracle_id": "o1", "frame": "1993", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "white"},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "border_only"}
+  },
+  {
+   "name": "border narrows pool so shield decides between remaining two",
+   "why": "dropping a gold-border WC reprint lets distinct shields settle the black-border reprints",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "wc", "similarity": 0.75, "set": "wc03", "number": "1", "oracle_id": "o1", "frame": "2003", "border_color": "gold"},
+    {"id": "a", "similarity": 0.74, "set": "5dn", "number": "41", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "129", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.80, "b": 0.42}, "shield_pair_max": 0.35, "no_symbol_in_pool": false},
+   "expected": {"path": "tiebreak", "printing_id": "a", "source": "shield", "reason": null}
+  },
+  {
+   "name": "border plus agreeing bottom collector number decides",
+   "why": "border narrows to one and the bottom N/NNN confirms that exact printing",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "8ed", "number": "182", "oracle_id": "o1", "frame": "2003", "border_color": "white"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "332", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "white", "bottom_number": "182"},
+   "expected": {"path": "tiebreak", "printing_id": "a", "source": "collector_number", "reason": null}
+  },
+  {
+   "name": "border contradicting bottom collector number abstains",
+   "why": "border says white (a) while collector number says 332 (b)",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "8ed", "number": "182", "oracle_id": "o1", "frame": "2003", "border_color": "white"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "332", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "white", "bottom_number": "332"},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "border_number_conflict"}
+  },
+  {
+   "name": "bottom collector number decides uniquely when shields agree or are absent",
+   "why": "142/350 matches only b among tied same-border reprints",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "mrd", "number": "201", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "332", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "bottom_number": "332"},
+   "expected": {"path": "tiebreak", "printing_id": "b", "source": "collector_number", "reason": null}
+  },
+  {
+   "name": "bottom collector number contradicted by distinct shield abstains",
+   "why": "OCR read 332 (b) but distinct reference shields strongly favor a",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "mrd", "number": "201", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "332", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "bottom_number": "332", "shields": {"a": 0.82, "b": 0.45}, "shield_pair_max": 0.35, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "number_shield_conflict"}
+  },
+  {
+   "name": "distinct shield above score and lead floors decides",
+   "why": "clear shield winner with low reference-to-reference similarity",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "5dn", "number": "41", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "129", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.40, "b": 0.82}, "shield_pair_max": 0.38, "no_symbol_in_pool": false},
+   "expected": {"path": "tiebreak", "printing_id": "b", "source": "shield", "reason": null}
+  },
+  {
+   "name": "same-symbol guard abstains at or above 0.72",
+   "why": "The List, promos, or M11/M12/M13 look-alikes share reference shields",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "dka", "number": "127", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "plst", "number": "DKA-127", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.85, "b": 0.65}, "shield_pair_max": 0.72, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "same_symbol"}
+  },
+  {
+   "name": "no-symbol early set in pool abstains",
+   "why": "LEA/LEB/2ED/3ED/4ED/5ED/ITP/RQS print no shield",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "4ed", "number": "10", "oracle_id": "o1", "frame": "1993", "border_color": "white"},
+    {"id": "b", "similarity": 0.73, "set": "itp", "number": "10", "oracle_id": "o1", "frame": "1993", "border_color": "white"}
+   ]},
+   "tiebreak": {"border": "white", "shields": {"a": 0.80, "b": 0.40}, "shield_pair_max": 0.30, "no_symbol_in_pool": true},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "no_symbol_set"}
+  },
+  {
+   "name": "missing shield patch for any pool candidate abstains",
+   "why": "fail closed when a candidate has no reference patch in ShieldIndex",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "5dn", "number": "41", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "129", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.85}, "shield_pair_max": 0.30, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "missing_shields"}
+  },
+  {
+   "name": "low shield score abstains",
+   "why": "winner shield score below 0.50 floor",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "5dn", "number": "41", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "129", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.49, "b": 0.20}, "shield_pair_max": 0.30, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "low_shield_score"}
+  },
+  {
+   "name": "low shield lead abstains",
+   "why": "margin over runner-up below 0.12 floor",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "5dn", "number": "41", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "10e", "number": "129", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "shields": {"a": 0.70, "b": 0.59}, "shield_pair_max": 0.30, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "low_shield_lead"}
+  },
+  {
+   "name": "The List prefix number matches printed bottom number and abstains",
+   "why": "plst prints the original card's bottom number (27/165) while Scryfall stores SOK-27",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "sok", "number": "27", "oracle_id": "o1", "frame": "2003", "border_color": "black"},
+    {"id": "b", "similarity": 0.73, "set": "plst", "number": "SOK-27", "oracle_id": "o1", "frame": "2003", "border_color": "black"}
+   ]},
+   "tiebreak": {"border": "black", "bottom_number": "27", "shields": {"a": 0.85, "b": 0.84}, "shield_pair_max": 0.99, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "same_symbol"}
+  },
+  {
+   "name": "star-suffixed foil number matches printed bottom number and abstains",
+   "why": "9ED/10E star foil printings store 38★ in Scryfall while printing 38/350 on the card",
+   "picture": {"rotated": false, "candidates": [
+    {"id": "a", "similarity": 0.74, "set": "9ed", "number": "38", "oracle_id": "o1", "frame": "2003", "border_color": "white"},
+    {"id": "b", "similarity": 0.73, "set": "9ed", "number": "38★", "oracle_id": "o1", "frame": "2003", "border_color": "white"}
+   ]},
+   "tiebreak": {"border": "white", "bottom_number": "38", "shields": {"a": 0.85, "b": 0.84}, "shield_pair_max": 0.99, "no_symbol_in_pool": false},
+   "expected": {"path": "review", "printing_id": null, "source": "none", "reason": "same_symbol"}
+  }
+ ]
+}

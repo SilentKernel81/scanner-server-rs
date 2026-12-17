@@ -2167,22 +2167,19 @@ function renderReviewWorkspace() {
     loadScanState();
   };
 
-  const runRevSearch = async () => {
-    const q = $('rev-q').value.trim();
-    const set = $('rev-set').value.trim();
-    if (!q && !set) { $('rev-cands').innerHTML = '<div class="muted">Type a card name or set code to search.</div>'; return; }
-    $('rev-cands').innerHTML = '<div class="muted">Searching...</div>';
-    const res = await api(`/api/cards/search?q=${encodeURIComponent(q)}&set=${encodeURIComponent(set)}&limit=24`);
+  const renderCandList = (cards, labelPrefix = '') => {
     const box = $('rev-cands');
-    if (!res.cards.length) { box.innerHTML = '<div class="muted">No matching cards found — try clearing the Set box.</div>'; return; }
+    if (!cards.length) { box.innerHTML = '<div class="muted">No matching cards found — try searching by card name.</div>'; return; }
     box.innerHTML = '';
-    res.cards.forEach((c, idx) => {
+    cards.forEach((c, idx) => {
       const d = document.createElement('div');
       d.className = 'review-cand' + (idx === 0 ? ' active' : '');
       if (idx === 0) { SCAN.selectedCandidate = c; $('rev-approve').disabled = false; }
+      const simTag = typeof c.similarity === 'number' ? ` · ${Math.round(c.similarity * 100)}%` : '';
+      const priceTag = c.price_usd != null ? ` · ${fmtMoney(c.price_usd)}` : '';
       d.innerHTML = `${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : ''}
         <div class="rc-name" title="${esc(c.name)}">${esc(c.name)}</div>
-        <div class="rc-sub">${esc(c.set_code.toUpperCase())} #${esc(c.collector_number)} · ${fmtMoney(c.price_usd)}</div>`;
+        <div class="rc-sub">${esc(labelPrefix)}${esc((c.set_code || '').toUpperCase())} #${esc(c.collector_number)}${simTag}${priceTag}</div>`;
       d.onclick = () => {
         SCAN.selectedCandidate = c;
         $('rev-approve').disabled = false;
@@ -2191,6 +2188,15 @@ function renderReviewWorkspace() {
       };
       box.appendChild(d);
     });
+  };
+
+  const runRevSearch = async () => {
+    const q = $('rev-q').value.trim();
+    const set = $('rev-set').value.trim();
+    if (!q && !set) { $('rev-cands').innerHTML = '<div class="muted">Type a card name or set code to search.</div>'; return; }
+    $('rev-cands').innerHTML = '<div class="muted">Searching...</div>';
+    const res = await api(`/api/cards/search?q=${encodeURIComponent(q)}&set=${encodeURIComponent(set)}&limit=24`);
+    renderCandList(res.cards || []);
   };
   $('rev-search-go').onclick = runRevSearch;
   $('rev-q').onkeydown = (e) => { if (e.key === 'Enter') runRevSearch(); };
@@ -2215,7 +2221,18 @@ function renderReviewWorkspace() {
     loadScanState();
   };
 
-  if (initialQuery || cur.ocr_set) runRevSearch();
+  // Prefer visual image-index candidates immediately; fall back to OCR search if none
+  (async () => {
+    try {
+      const vis = await api(`/api/review/${cur.id}/candidates`);
+      if (vis.candidates && vis.candidates.length) {
+        renderCandList(vis.candidates, 'Match ');
+        return;
+      }
+    } catch { /* ignore */ }
+    if (initialQuery || cur.ocr_set) runRevSearch();
+    else $('rev-cands').innerHTML = '<div class="muted">Type a card name or set code to search.</div>';
+  })();
 }
 
 function connectEvents() {
@@ -2234,6 +2251,14 @@ function connectEvents() {
       if (ev.tray_item) SCAN.tray.unshift(ev.tray_item);
       if (ev.review_item) SCAN.review.push(ev.review_item);
       renderScanRightPanel();
+    } catch { /* ignore */ }
+  });
+  S.sse.addEventListener('card_back_stop', (m) => {
+    try {
+      const ev = JSON.parse(m.data);
+      playTone('review');
+      toast(ev.message || 'Card back detected — auto-capture paused', true);
+      loadStations();
     } catch { /* ignore */ }
   });
 }

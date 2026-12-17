@@ -66,6 +66,7 @@ COPY config.yaml ./
 COPY web ./web
 COPY --from=server-builder /build/target/release/card-server /app/bin/card-server
 COPY --from=server-builder /build/target/release/card-ocr /app/bin/card-ocr
+COPY models/foil_net.onnx /app/bin/foil_net.onnx
 COPY --from=ocr-assets /ocr-out/libonnxruntime*.so* /app/bin/
 COPY --from=ocr-assets /ocr-out/ocr_models /app/ocr_models
 RUN mkdir -p data scanned_cards && chown 1000:1000 data scanned_cards

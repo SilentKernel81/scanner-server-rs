@@ -31,6 +31,7 @@ async fn main() {
 
     let cli = Cli::parse();
     let state = AppState::open(&cli.data_dir).expect("open server database");
+    let worker = card_server::pending::spawn_pending_worker(state.clone());
     let app = build_router(state);
 
     let addr: SocketAddr = format!("{}:{}", cli.host, cli.port)
@@ -47,6 +48,7 @@ async fn main() {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("serve failed");
+    worker.abort();
     tracing::info!("card-server stopped cleanly");
 }
 

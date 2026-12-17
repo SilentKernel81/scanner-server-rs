@@ -5,6 +5,8 @@ pub mod cards_db;
 pub mod collection_db;
 pub mod db;
 pub mod identify;
+pub mod pending;
+pub mod reading;
 pub mod routes;
 pub mod scryfall;
 pub mod state;
@@ -13,19 +15,27 @@ pub mod user_store;
 pub mod vision_ai;
 pub mod web;
 
+use axum::extract::State;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use serde_json::json;
 use state::AppState;
 
-async fn health() -> Json<serde_json::Value> {
+async fn health(State(st): State<AppState>) -> Json<serde_json::Value> {
     let ort_found = card_cv::ort_loader::find_ort_dylib().is_some();
     let ocr_bundle = card_ocr::find_bundle(None).is_some();
+    let rh = st.reading.health();
     Json(json!({
         "status": "ok",
         "server": "card-server-rs",
         "ort_available": ort_found,
         "ocr_bundle_available": ocr_bundle,
+        "image_index_count": rh.image_index_count,
+        "image_index_backs": rh.image_index_backs,
+        "index_covers_catalog": rh.index_covers_catalog,
+        "shield_index_count": rh.shield_index_count,
+        "foil_net_available": rh.foil_net_available,
+        "pending_captures": st.db.pending_capture_count(),
     }))
 }
 
@@ -210,6 +220,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/review/{id}/approve",
             post(routes::scan::approve_review),
+        )
+        .route(
+            "/api/review/{id}/candidates",
+            get(routes::scan::review_candidates),
         )
         .route("/api/review/{id}", delete(routes::scan::discard_review))
         .route(

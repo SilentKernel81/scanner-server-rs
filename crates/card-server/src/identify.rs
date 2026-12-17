@@ -36,6 +36,34 @@ impl InProcessOcr {
         }
     }
 
+    pub fn read_lines_rgb(
+        &self,
+        rgb: &card_cv::img::ImgRgb,
+    ) -> Result<(Vec<OcrLine>, String), String> {
+        let mut guard = self.engine.lock().unwrap();
+        if guard.is_none() {
+            let loaded = match find_bundle(None) {
+                Some(bundle) => PpOcrEngine::load(&bundle, 4, &self.provider_pref)
+                    .map_err(|e| e.to_string()),
+                None => Err("PP-OCRv6 model bundle not found".to_string()),
+            };
+            if let Ok(ref eng) = loaded {
+                tracing::info!("In-process card-ocr ready ({})", eng.provider);
+            } else if let Err(ref e) = loaded {
+                tracing::warn!("In-process card-ocr unavailable: {e}");
+            }
+            *guard = Some(loaded);
+        }
+        match guard.as_mut().unwrap() {
+            Ok(eng) => {
+                let prov = eng.provider.clone();
+                let lines = eng.read_lines(rgb).map_err(|e| e.to_string())?;
+                Ok((lines, prov))
+            }
+            Err(e) => Err(e.clone()),
+        }
+    }
+
     pub fn identify_jpeg(&self, jpeg_bytes: &[u8], cards_db: &CardsDb) -> Result<IdentifyResult, String> {
         let t0 = Instant::now();
         let dyn_img = image::load_from_memory(jpeg_bytes)
@@ -44,31 +72,7 @@ impl InProcessOcr {
         let w = rgb_img.width() as usize;
         let h = rgb_img.height() as usize;
         let rgb = card_cv::img::ImgRgb::from_raw(w, h, rgb_img.into_raw());
-
-        let (lines, provider) = {
-            let mut guard = self.engine.lock().unwrap();
-            if guard.is_none() {
-                let loaded = match find_bundle(None) {
-                    Some(bundle) => PpOcrEngine::load(&bundle, 4, &self.provider_pref)
-                        .map_err(|e| e.to_string()),
-                    None => Err("PP-OCRv6 model bundle not found".to_string()),
-                };
-                if let Ok(ref eng) = loaded {
-                    tracing::info!("In-process card-ocr ready ({})", eng.provider);
-                } else if let Err(ref e) = loaded {
-                    tracing::warn!("In-process card-ocr unavailable: {e}");
-                }
-                *guard = Some(loaded);
-            }
-            match guard.as_mut().unwrap() {
-                Ok(eng) => {
-                    let prov = eng.provider.clone();
-                    let lines = eng.read_lines(&rgb).map_err(|e| e.to_string())?;
-                    (lines, prov)
-                }
-                Err(e) => return Err(e.clone()),
-            }
-        };
+        let (lines, provider) = self.read_lines_rgb(&rgb)?;
 
         let parsed = parse_magic(&lines, w as f32, h as f32);
         let (matched, match_kind) = if let Some(ref p) = parsed {
@@ -251,6 +255,79 @@ fn parse_set_and_foil(text: &str) -> Option<(String, String)> {
         }
     }
     None
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct StripRead {
+    /// Collector number with leading zeros stripped (`"0172"` -> `"172"`), or `""`.
+    pub collector_number: String,
+    /// Lowercase set code (prefixed with `'t'` when collector line starts with token `'T'`), or `""`.
+    pub set_code: String,
+    /// Foil symbol read on the set line: `"foil"`, `"non-foil"`, or `"unknown"`.
+    pub symbol: String,
+    /// Bounding quad of the set line in strip pixels (for `foil_marker::set_line_crop`).
+    pub set_line_box: Option<[[f32; 2]; 4]>,
+}
+
+/// Faithful port of `card_ocr.parse_strip` + `foil_marker.set_line` + `foil_marker.symbol_read`
+/// from the OCR lines of `foil_marker::strip_of(card_rgb)` (no vertical position filter needed).
+pub fn parse_strip_lines(lines: &[OcrLine]) -> StripRead {
+    if lines.is_empty() {
+        return StripRead {
+            symbol: "unknown".into(),
+            ..Default::default()
+        };
+    }
+    let mut sorted: Vec<&OcrLine> = lines.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.bbox[0][1]
+            .partial_cmp(&b.bbox[0][1])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut number = String::new();
+    let mut set_code = String::new();
+    let mut symbol = "unknown".to_string();
+    let mut set_line_box = None;
+    let mut is_token = false;
+
+    for l in sorted {
+        if number.is_empty() {
+            if let Some((num, tok)) = parse_collector_number(&l.text) {
+                number = num;
+                is_token = tok;
+                continue;
+            }
+        }
+        if set_code.is_empty() {
+            if let Some((sc, foil)) = parse_set_and_foil(&l.text) {
+                set_code = sc.to_ascii_lowercase();
+                symbol = foil;
+                set_line_box = Some(l.bbox);
+            }
+        }
+    }
+
+    if is_token && !set_code.is_empty() {
+        set_code = format!("t{set_code}");
+    }
+    let plain_num = if number.is_empty() {
+        String::new()
+    } else {
+        let stripped = number.trim_start_matches('0');
+        if stripped.is_empty() {
+            "0".to_string()
+        } else {
+            stripped.to_string()
+        }
+    };
+
+    StripRead {
+        collector_number: plain_num,
+        set_code,
+        symbol,
+        set_line_box,
+    }
 }
 
 /// Extract Magic card name, collector number, set code, and foil marker from PP-OCRv6 lines.

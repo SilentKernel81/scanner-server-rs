@@ -125,6 +125,18 @@ pub struct StationTokenInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PendingCapture {
+    pub id: i64,
+    pub user_id: String,
+    pub station_id: String,
+    pub capture_id: String,
+    pub file: String,
+    pub foil_file: String,
+    pub mode: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct StationRecord {
     pub id: String,
     pub name: String,
@@ -224,7 +236,19 @@ impl ServerDb {
             CREATE TABLE IF NOT EXISTS server_settings (
                 key            TEXT PRIMARY KEY,
                 value_json     TEXT NOT NULL
-            );",
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_captures (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                station_id     TEXT NOT NULL,
+                capture_id     TEXT NOT NULL,
+                file           TEXT NOT NULL,
+                foil_file      TEXT NOT NULL DEFAULT '',
+                mode           TEXT NOT NULL DEFAULT 'review',
+                created_at     INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_captures_id ON pending_captures(id);",
         )?;
         Ok(())
     }
@@ -1051,5 +1075,58 @@ impl ServerDb {
             params![key, encoded],
         )?;
         Ok(())
+    }
+
+    pub fn enqueue_pending_capture(
+        &self,
+        user_id: &str,
+        station_id: &str,
+        capture_id: &str,
+        file: &str,
+        foil_file: &str,
+        mode: &str,
+    ) -> Result<i64, DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO pending_captures (user_id, station_id, capture_id, file, foil_file, mode, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![user_id, station_id, capture_id, file, foil_file, mode, now_unix()],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn next_pending_capture(&self) -> Result<Option<PendingCapture>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, user_id, station_id, capture_id, file, foil_file, mode, created_at
+             FROM pending_captures ORDER BY id ASC LIMIT 1",
+            [],
+            |r| {
+                Ok(PendingCapture {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    station_id: r.get(2)?,
+                    capture_id: r.get(3)?,
+                    file: r.get(4)?,
+                    foil_file: r.get(5)?,
+                    mode: r.get(6)?,
+                    created_at: r.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    pub fn delete_pending_capture(&self, id: i64) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM pending_captures WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn pending_capture_count(&self) -> i64 {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM pending_captures", [], |r| r.get(0))
+            .unwrap_or(0)
     }
 }

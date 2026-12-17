@@ -343,6 +343,7 @@ dependencies = [
  "futures-util",
  "hex",
  "image",
+ "ort",
  "rand 0.8.8",
  "reqwest",
  "rusqlite",

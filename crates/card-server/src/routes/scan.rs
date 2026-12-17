@@ -4,6 +4,7 @@ use crate::collection_db::{
     AddInventoryInput, ApproveReviewInput, CollectionDb, InventoryItem, ReviewQueueItem,
     ScanTrayItem, UserScanPrefs,
 };
+use crate::reading::ReadOutcome;
 use crate::state::AppState;
 use crate::user_store::UserStore;
 use crate::vision_ai::{self, VisionAiConfig};
@@ -27,7 +28,7 @@ pub struct CaptureOutcome {
 }
 
 /// Core capture pipeline shared by camera stations (`POST /api/stations/{id}/captures`)
-/// and manual photo uploads (`POST /api/scan/upload`).
+/// and manual photo uploads (`POST /api/scan/upload`). Saves the capture first then processes it.
 #[allow(clippy::too_many_arguments)]
 pub async fn process_capture_for_user(
     st: &AppState,
@@ -37,6 +38,7 @@ pub async fn process_capture_for_user(
     capture_id: String,
     mode: &str,
     bytes: Vec<u8>,
+    foil_bytes: Option<Vec<u8>>,
 ) -> Result<CaptureOutcome, ApiError> {
     user_store
         .ensure_dirs()
@@ -47,13 +49,51 @@ pub async fn process_capture_for_user(
     std::fs::write(&dest, &bytes)
         .map_err(|e| ApiError::internal(format!("failed saving capture: {e}")))?;
 
-    // Stage 2: In-process Rust PP-OCRv6 identification (off async executor)
+    process_saved_capture_for_user(
+        st,
+        target_user_id,
+        user_store,
+        station_id,
+        capture_id,
+        filename,
+        mode,
+        bytes,
+        foil_bytes,
+    )
+    .await
+}
+
+/// Process a capture whose JPEG has already been saved to `user_store.captures_dir()/filename`.
+/// Used both synchronously and by the durable async `pending_captures` worker.
+#[allow(clippy::too_many_arguments)]
+pub async fn process_saved_capture_for_user(
+    st: &AppState,
+    target_user_id: &str,
+    user_store: &UserStore,
+    station_id: &str,
+    capture_id: String,
+    filename: String,
+    mode: &str,
+    bytes: Vec<u8>,
+    foil_bytes: Option<Vec<u8>>,
+) -> Result<CaptureOutcome, ApiError> {
+    // Stage 1 + 2: Full ReadingEngine (phash_rgb_v1 + card-back stop + Rule A2 + premodern tiebreak +
+    // foil_net.onnx + in-process PP-OCRv6 confirmation/fallback) off the async executor.
+    let reading = st.reading.clone();
     let ocr = st.ocr.clone();
     let cards_db = st.cards_db.clone();
-    let bytes_for_ocr = bytes.clone();
-    let id_res = tokio::task::spawn_blocking(move || ocr.identify_jpeg(&bytes_for_ocr, &cards_db))
-        .await
-        .map_err(|e| ApiError::internal(format!("OCR worker panicked: {e}")))?;
+    let bytes_for_read = bytes.clone();
+    let foil_for_read = foil_bytes;
+    let read_res = tokio::task::spawn_blocking(move || {
+        reading.read_jpeg(
+            &bytes_for_read,
+            foil_for_read.as_deref(),
+            &cards_db,
+            &ocr,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Reading worker panicked: {e}")))?;
 
     let mut matched_card: Option<CardInfo> = None;
     let mut foil_str = "regular".to_string();
@@ -65,29 +105,147 @@ pub async fn process_capture_for_user(
     let mut identify_json = Value::Null;
     let mut fail_reason = "No card matched".to_string();
 
-    match id_res {
-        Ok(res) => {
-            provider_used = res.provider.clone();
-            if let Some(ref o) = res.ocr {
-                ocr_name = o.name.clone();
-                ocr_set = o.set_code.clone();
-                ocr_number = o.collector_number.clone();
-                if o.foil == "foil" {
-                    foil_str = "foil".to_string();
+    match read_res {
+        Ok(ReadOutcome::CardBack {
+            similarity,
+            elapsed_ms,
+        }) => {
+            // Card-back stop sign: halt station auto-capture cleanly and delete the capture image
+            if !station_id.is_empty() {
+                let _ = st.station_hub.set_auto_capture(station_id, false);
+            }
+            let _ = std::fs::remove_file(user_store.captures_dir().join(&filename));
+            let cdb = CollectionDb::open(&user_store.collection_db())?;
+            let (tray_count, review_count) = cdb.tray_and_review_counts();
+            let id_json = json!({
+                "kind": "card_back",
+                "similarity": similarity,
+                "elapsed_ms": elapsed_ms,
+            });
+            st.event_hub.emit_to_user(
+                target_user_id,
+                "card_back_stop",
+                json!({
+                    "station": station_id,
+                    "capture_id": capture_id,
+                    "similarity": similarity,
+                    "elapsed_ms": elapsed_ms,
+                    "message": "Card back detected — auto-capture paused",
+                }),
+            );
+            return Ok(CaptureOutcome {
+                status: "card_back",
+                capture_id,
+                file: String::new(),
+                identify_json: id_json,
+                added: None,
+                tray_item: None,
+                review_item: None,
+                tray_count,
+                review_count,
+            });
+        }
+        Ok(ReadOutcome::Matched {
+            card,
+            finish,
+            finish_source,
+            reader,
+            similarity,
+            lead,
+            rotated,
+            ocr_name: oname,
+            ocr_set: oset,
+            ocr_number: onum,
+            provider,
+            elapsed_ms,
+        }) => {
+            provider_used = provider.clone();
+            ocr_name = oname.clone();
+            ocr_set = oset.clone();
+            ocr_number = onum.clone();
+            match_source = reader.clone();
+            // If finish was genuinely unknown on a dual-finish printing, route to review rather than
+            // silently guessing 'regular' — matching legacy `decide_finish` safety guarantee.
+            if finish == "unknown" {
+                fail_reason = format!("finish_unknown ({finish_source})");
+                foil_str = "regular".to_string();
+                identify_json = json!({
+                    "matched": card,
+                    "reader": reader,
+                    "finish": finish,
+                    "finish_source": finish_source,
+                    "similarity": similarity,
+                    "lead": lead,
+                    "rotated": rotated,
+                    "provider": provider,
+                    "elapsed_ms": elapsed_ms,
+                });
+                // Pre-fill ocr fields so reviewer sees the exact printing
+                if ocr_name.is_empty() {
+                    ocr_name = card.name.clone();
                 }
+                if ocr_set.is_empty() {
+                    ocr_set = card.set_code.clone();
+                }
+                if ocr_number.is_empty() {
+                    ocr_number = card.collector_number.clone();
+                }
+            } else {
+                foil_str = finish.clone();
+                matched_card = Some(card.clone());
+                identify_json = json!({
+                    "matched": card,
+                    "match_kind": reader,
+                    "reader": reader,
+                    "finish": finish,
+                    "finish_source": finish_source,
+                    "similarity": similarity,
+                    "lead": lead,
+                    "rotated": rotated,
+                    "ocr": {
+                        "name": ocr_name,
+                        "set_code": ocr_set,
+                        "collector_number": ocr_number,
+                        "foil": finish,
+                    },
+                    "provider": provider,
+                    "elapsed_ms": elapsed_ms,
+                });
             }
-            if let Some(ref c) = res.matched {
-                matched_card = Some(c.clone());
-            }
-            identify_json = serde_json::to_value(&res).unwrap_or(Value::Null);
+        }
+        Ok(ReadOutcome::Review {
+            reason,
+            ocr_name: oname,
+            ocr_set: oset,
+            ocr_number: onum,
+            foil,
+            rotated,
+            candidates,
+            provider,
+            elapsed_ms,
+        }) => {
+            provider_used = provider.clone();
+            ocr_name = oname;
+            ocr_set = oset;
+            ocr_number = onum;
+            foil_str = foil;
+            fail_reason = reason.clone();
+            identify_json = json!({
+                "kind": "review",
+                "reason": reason,
+                "rotated": rotated,
+                "candidates": candidates,
+                "provider": provider,
+                "elapsed_ms": elapsed_ms,
+            });
         }
         Err(e) => {
-            tracing::warn!("OCR failed for capture {capture_id}: {e}");
-            fail_reason = format!("OCR unavailable: {e}");
+            tracing::warn!("ReadingEngine failed for capture {capture_id}: {e}");
+            fail_reason = format!("Reading failed: {e}");
         }
     }
 
-    // Stage 3: Optional Vision AI fallback if OCR couldn't identify the card
+    // Stage 3: Optional Vision AI fallback if ReadingEngine couldn't identify the card
     if matched_card.is_none() {
         let ai_cfg = VisionAiConfig::load(&st.db);
         if ai_cfg.enabled && ai_cfg.provider != "none" {
@@ -107,15 +265,38 @@ pub async fn process_capture_for_user(
                         foil_str = "foil".to_string();
                     }
                     if let Some(card) = ai_res.matched {
-                        matched_card = Some(card.clone());
-                        match_source = ai_res.provider.clone();
-                        identify_json = json!({
-                            "matched": card,
-                            "match_kind": "vision_ai",
-                            "ocr": ai_res.guess,
-                            "provider": ai_res.provider,
-                            "elapsed_ms": 0,
-                        });
+                        // Cross-check Vision AI answer against ImageIndex (DISAGREE_FROM = 0.06)
+                        let reading_check = st.reading.clone();
+                        let bytes_chk = bytes.clone();
+                        let card_chk = card.clone();
+                        let guess_name = ai_res.guess.name.clone();
+                        let disagree_gap = tokio::task::spawn_blocking(move || {
+                            reading_check.picture_disagrees_with_card(
+                                &bytes_chk,
+                                &card_chk,
+                                &guess_name,
+                            )
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+
+                        if let Some(gap) = disagree_gap {
+                            fail_reason = format!(
+                                "vision_ai_disagrees_with_picture (gap={gap:.3})"
+                            );
+                        } else {
+                            matched_card = Some(card.clone());
+                            match_source = format!("vision:{}", ai_res.provider);
+                            identify_json = json!({
+                                "matched": card,
+                                "match_kind": "vision_ai",
+                                "reader": match_source,
+                                "ocr": ai_res.guess,
+                                "provider": ai_res.provider,
+                                "elapsed_ms": 0,
+                            });
+                        }
                     }
                 }
                 Err(e) => {
@@ -303,6 +484,7 @@ pub async fn upload_manual_scan(
         capture_id,
         "manual",
         bytes,
+        None,
     )
     .await?;
     Ok((
@@ -431,6 +613,40 @@ pub async fn discard_review(
         "tray_count": tray_count,
         "review_count": review_count,
     })))
+}
+
+/// Top-5 visual image-index candidates for a capture in the Review Queue (`GET /api/review/{id}/candidates`).
+pub async fn review_candidates(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let items = cdb.list_review_queue()?;
+    let item = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| ApiError::not_found("Review item not found"))?;
+    let img_path = auth.store.captures_dir().join(&item.capture_file);
+    let bytes = std::fs::read(&img_path)
+        .map_err(|_| ApiError::not_found("Capture image not found"))?;
+    let reading = st.reading.clone();
+    let cards_db = st.cards_db.clone();
+    let candidates = tokio::task::spawn_blocking(move || {
+        let dyn_img = image::load_from_memory(&bytes).ok()?;
+        let rgb = dyn_img.to_rgb8();
+        let img = card_cv::img::ImgRgb::from_raw(
+            rgb.width() as usize,
+            rgb.height() as usize,
+            rgb.into_raw(),
+        );
+        Some(reading.visual_candidates_for_rgb(&img, &cards_db))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    Ok(Json(json!({ "success": true, "candidates": candidates })))
 }
 
 /* ---- Admin Vision AI Configuration ---- */

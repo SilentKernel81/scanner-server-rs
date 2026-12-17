@@ -1,0 +1,1073 @@
+//! Complete MTG card reading & identification engine.
+//! Faithful Rust port of `src/card_scanner/core/printing_check.py` + `reading/decide.py`
+//! + `reading/record.py` + `card_back.py` + `foil_marker.py` + `set_symbol.py`.
+
+use crate::cards_db::{is_back_face_read, name_only_partly_read, names_match, search_key, CardInfo, CardsDb};
+use crate::identify::{parse_magic, parse_strip_lines, InProcessOcr, ParsedCardText, StripRead};
+use crate::reading::card_back;
+use crate::reading::decide::{
+    accept_printing, confirm_by_ocr, decide_finish, decide_premodern_tie, decide_printing,
+    plain_number, premodern_printed_number, premodern_tie_pool, AcceptFacts, FinishDecision,
+    OcrConfirmFacts, PictureCandidate, PremodernTiebreakFacts, StripEvidence, AGREE_BELOW,
+    FINISH_SURE, IMAGE_LEAD, IMAGE_MIN_SIMILARITY, LEAD_WAIVES_NAME, STRONG_MIN_SIMILARITY,
+    TIE_MIN_SIMILARITY, TIE_WINDOW,
+};
+use crate::reading::foil_marker::{
+    find_foil_model, fixed_crop, set_line_crop, strip_of, FoilMarker,
+};
+use crate::reading::image_index::{rotate_180, ImageIndex, ImageMatch, OrientationSearch};
+use crate::reading::set_symbol::{
+    bottom_strip_of, classify_border, parse_premodern_bottom_number, ShieldIndex,
+};
+use card_cv::img::ImgRgb;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+pub const DISAGREE_FROM: f64 = 0.06;
+pub const ORIENTATION_MIN_SIMILARITY: f64 = 0.30;
+pub const ORIENTATION_MIN_MARGIN: f64 = 0.20;
+pub const MARKER_FROM: &str = "2023-06-23";
+pub const MARKER_FRAME: &str = "2015";
+pub const TIE_MAX_CANDIDATES: usize = 25;
+const LOG_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReadingHealth {
+    pub image_index_count: usize,
+    pub image_index_backs: usize,
+    pub index_covers_catalog: bool,
+    pub shield_index_count: usize,
+    pub foil_net_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VisualCandidate {
+    pub id: String,
+    pub name: String,
+    pub set_code: String,
+    pub set_name: String,
+    pub collector_number: String,
+    pub image_uri: String,
+    pub back_image_uri: String,
+    pub finishes: Vec<String>,
+    pub similarity: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReadOutcome {
+    /// Standard Magic card back detected — halt auto-capture feeder cleanly.
+    CardBack {
+        similarity: f64,
+        elapsed_ms: u64,
+    },
+    /// Confidently identified printing + calibrated finish decision.
+    Matched {
+        card: CardInfo,
+        /// `"regular"` | `"foil"` | `"unknown"`
+        finish: String,
+        finish_source: String,
+        /// `"picture+strip"` | `"picture"` | `"tiebreak"` | `"ocr"`
+        reader: String,
+        similarity: Option<f64>,
+        lead: Option<f64>,
+        rotated: bool,
+        ocr_name: String,
+        ocr_set: String,
+        ocr_number: String,
+        provider: String,
+        elapsed_ms: u64,
+    },
+    /// Needs human visual review (or optional Vision AI fallback).
+    Review {
+        reason: String,
+        ocr_name: String,
+        ocr_set: String,
+        ocr_number: String,
+        foil: String,
+        rotated: bool,
+        candidates: Vec<VisualCandidate>,
+        provider: String,
+        elapsed_ms: u64,
+    },
+}
+
+pub struct ReadingEngine {
+    image_index: Option<ImageIndex>,
+    shield_index: Option<ShieldIndex>,
+    foil_net: Option<FoilMarker>,
+    index_covers: bool,
+    log_path: PathBuf,
+    log_lock: Mutex<()>,
+}
+
+impl ReadingEngine {
+    /// Load binary indices (`data/image_index/`) and ONNX foil classifier (`foil_net.onnx`)
+    /// once at startup. Missing indices degrade gracefully rather than blocking server start.
+    pub fn load(data_dir: &Path, cards_db: &CardsDb) -> Self {
+        let index_dir = data_dir.join("image_index");
+        let image_index = ImageIndex::load(&index_dir);
+        let index_covers = match &image_index {
+            Some(idx) => {
+                let missing = cards_db.missing_from_index(idx);
+                if missing > 0 && missing != usize::MAX {
+                    tracing::info!(
+                        "Image index has {} printings not covered in cards_database.db (picture-alone disabled until index catches up)",
+                        missing
+                    );
+                }
+                missing == 0
+            }
+            None => false,
+        };
+        let shield_index = ShieldIndex::load(&index_dir);
+        let foil_net = find_foil_model().and_then(|p| match FoilMarker::load(&p) {
+            Ok(net) => Some(net),
+            Err(e) => {
+                tracing::warn!("Foil marker network disabled: {e}");
+                None
+            }
+        });
+        let log_path = data_dir.join("logs").join("reading.jsonl");
+        Self {
+            image_index,
+            shield_index,
+            foil_net,
+            index_covers,
+            log_path,
+            log_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn health(&self) -> ReadingHealth {
+        ReadingHealth {
+            image_index_count: self.image_index.as_ref().map(|i| i.len()).unwrap_or(0),
+            image_index_backs: self.image_index.as_ref().map(|i| i.back_count()).unwrap_or(0),
+            index_covers_catalog: self.index_covers,
+            shield_index_count: self.shield_index.as_ref().map(|s| s.len()).unwrap_or(0),
+            foil_net_available: self.foil_net.is_some(),
+        }
+    }
+
+    pub fn image_index(&self) -> Option<&ImageIndex> {
+        self.image_index.as_ref()
+    }
+
+    pub fn shield_index(&self) -> Option<&ShieldIndex> {
+        self.shield_index.as_ref()
+    }
+
+    pub fn foil_net(&self) -> Option<&FoilMarker> {
+        self.foil_net.as_ref()
+    }
+
+    /// Return up to 5 visual candidates for a capture image (for the Review Queue picker).
+    pub fn visual_candidates_for_rgb(
+        &self,
+        rgb: &ImgRgb,
+        cards_db: &CardsDb,
+    ) -> Vec<VisualCandidate> {
+        let Some(idx) = &self.image_index else {
+            return Vec::new();
+        };
+        let search = idx.search_both_orientations(rgb, 5);
+        self.build_visual_candidates(&search.candidates, cards_db)
+    }
+
+    /// Cross-check a Vision AI match against `ImageIndex` (`verdict_of` / `DISAGREE_FROM = 0.06`).
+    /// Returns `Some(gap)` when the picture clearly disagrees (`gap >= DISAGREE_FROM`), else `None`.
+    pub fn picture_disagrees_with_card(
+        &self,
+        jpeg_bytes: &[u8],
+        card: &CardInfo,
+        read_name: &str,
+    ) -> Option<f64> {
+        let idx = self.image_index.as_ref()?;
+        let rgb = decode_rgb(jpeg_bytes).ok()?;
+        let search = idx.search_both_orientations(&rgb, 5);
+        if is_back_face_read(read_name, card) && !idx.has_back(&card.id) {
+            return None;
+        }
+        let best = search.candidates.first()?.similarity;
+        let resolved_sim = idx.similarity_for(&card.id, &search.hash_upright, &search.hash_turned)?;
+        let gap = best - resolved_sim;
+        (gap >= DISAGREE_FROM).then_some(gap)
+    }
+
+    /// Main reading entry point: Picture + Strip (Rule A2) -> Pre-modern tiebreaker ->
+    /// Full-card OCR confirmation / fallback -> Calibrated finish decision -> JSONL audit record.
+    pub fn read_jpeg(
+        &self,
+        jpeg_bytes: &[u8],
+        foil_bytes: Option<&[u8]>,
+        cards_db: &CardsDb,
+        ocr: &InProcessOcr,
+    ) -> Result<ReadOutcome, String> {
+        let t0 = Instant::now();
+        let rgb = decode_rgb(jpeg_bytes)?;
+        let outcome = self.read_rgb(&rgb, foil_bytes, cards_db, ocr, t0);
+        self.append_log(&outcome);
+        Ok(outcome)
+    }
+
+    pub fn read_rgb(
+        &self,
+        rgb: &ImgRgb,
+        foil_bytes: Option<&[u8]>,
+        cards_db: &CardsDb,
+        ocr: &InProcessOcr,
+        t0: Instant,
+    ) -> ReadOutcome {
+        // 1. Visual fingerprint search (both 0° & 180°) + card-back stop sign
+        let search_opt = self
+            .image_index
+            .as_ref()
+            .map(|idx| idx.search_both_orientations(rgb, TIE_MAX_CANDIDATES));
+
+        if let Some(ref search) = search_opt {
+            let back_sim =
+                card_back::card_back_similarity_from_hashes(&search.hash_upright, &search.hash_turned);
+            if back_sim >= card_back::CARD_BACK_MIN_SIMILARITY {
+                return ReadOutcome::CardBack {
+                    similarity: round4(back_sim),
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                };
+            }
+        } else {
+            // Even without an image index, check the pinned card-back fingerprint directly
+            let back_sim = card_back::card_back_similarity(rgb);
+            if back_sim >= card_back::CARD_BACK_MIN_SIMILARITY {
+                return ReadOutcome::CardBack {
+                    similarity: round4(back_sim),
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                };
+            }
+        }
+
+        // Pre-compute station-provided foil image probability if present (already cropped by card-station)
+        let station_foil_prob = foil_bytes.and_then(|b| self.score_station_foil_bytes(b));
+
+        // 2. Determine orientation and run fast bottom-left strip OCR
+        let orientation_sure = search_opt
+            .as_ref()
+            .map(orientation_established)
+            .unwrap_or(false);
+        let mut read_turned = if orientation_sure {
+            search_opt.as_ref().map(|s| s.turned).unwrap_or(false)
+        } else {
+            false
+        };
+
+        let mut work_rgb = if read_turned {
+            rotate_180(rgb)
+        } else {
+            rgb.clone()
+        };
+
+        let mut provider_used = String::new();
+        let mut ocr_available = true;
+        let (mut strip_read, mut strip_net) =
+            match self.read_strip_evidence(&work_rgb, ocr, &mut provider_used) {
+                Ok(pair) => pair,
+                Err(_) => {
+                    ocr_available = false;
+                    (
+                        StripRead {
+                            symbol: "unknown".into(),
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                }
+            };
+
+        // If OCR is available and didn't see a set line on this orientation, try upside-down
+        if ocr_available && !saw_a_set_line(&strip_read, strip_net) {
+            let flipped = rotate_180(&work_rgb);
+            if let Ok((other_strip, other_net)) =
+                self.read_strip_evidence(&flipped, ocr, &mut provider_used)
+            {
+                if saw_a_set_line(&other_strip, other_net) {
+                    work_rgb = flipped;
+                    read_turned = !read_turned;
+                    strip_read = other_strip;
+                    strip_net = other_net;
+                }
+            }
+        }
+
+        // If station sent a dedicated foil crop, use it when strip_net wasn't computed
+        if strip_net.is_none() {
+            strip_net = station_foil_prob;
+        }
+
+        // 3. Evidence Engine (Rule A2 + Pre-modern Tiebreaker + Guards)
+        let mut full_ocr_cache: Option<Option<ParsedCardText>> = None;
+        let mut review_reason = "No card matched".to_string();
+        let mut top_visual_candidates: Vec<VisualCandidate> = Vec::new();
+
+        if let (Some(idx), Some(ref search)) = (&self.image_index, &search_opt) {
+            let oriented_matches = if read_turned {
+                &search.candidates_turned
+            } else {
+                &search.candidates_upright
+            };
+            top_visual_candidates =
+                self.build_visual_candidates(&oriented_matches[..oriented_matches.len().min(5)], cards_db);
+
+            let top5_slice = &oriented_matches[..oriented_matches.len().min(5)];
+            let (top5_cands, top5_cards) = enrich_candidates(top5_slice, cards_db);
+
+            let strip_ev = StripEvidence {
+                number: strip_read.collector_number.clone(),
+                set: strip_read.set_code.clone(),
+            };
+            let mut decision = decide_printing(&top5_cands, Some(&strip_ev), AGREE_BELOW, IMAGE_LEAD);
+            let mut chosen_card = decision
+                .printing_id
+                .as_deref()
+                .and_then(|id| top5_cards.get(id).cloned());
+            let mut reader_label = if decision.path == "strong" {
+                "picture+strip"
+            } else {
+                "picture"
+            };
+
+            let alone = decision.path == "image";
+            let strip_names_val = if alone && self.index_covers && chosen_card.is_some() {
+                strip_names_status(
+                    idx,
+                    cards_db,
+                    &strip_read,
+                    decision.printing_id.as_deref().unwrap_or(""),
+                )
+            } else {
+                None
+            };
+            let mut verdict = accept_printing(
+                &decision,
+                &AcceptFacts {
+                    accept_image_alone: self.index_covers,
+                    index_covers: Some(self.index_covers),
+                    in_data: chosen_card.is_some(),
+                    strip_names: strip_names_val,
+                    ocr_on: ocr_available,
+                },
+                IMAGE_MIN_SIMILARITY,
+                STRONG_MIN_SIMILARITY,
+            );
+
+            // Pre-modern tiebreaker when Rule A2 returned 'review' and orientation is established
+            if !(verdict.accepted || verdict.needs_ocr)
+                && decision.path == "review"
+                && orientation_sure
+            {
+                if let Some((tie_dec, tie_card)) = self.try_premodern_tiebreak(
+                    &work_rgb,
+                    oriented_matches,
+                    cards_db,
+                    if ocr_available { Some(ocr) } else { None },
+                ) {
+                    let tie_strip_names = if self.index_covers {
+                        strip_names_status(
+                            idx,
+                            cards_db,
+                            &strip_read,
+                            tie_dec.printing_id.as_deref().unwrap_or(""),
+                        )
+                    } else {
+                        None
+                    };
+                    let tie_printing_dec = crate::reading::decide::PrintingDecision {
+                        path: tie_dec.path.clone(),
+                        printing_id: tie_dec.printing_id.clone(),
+                        similarity: tie_dec.similarity,
+                        lead: tie_dec.lead,
+                    };
+                    let tie_verdict = accept_printing(
+                        &tie_printing_dec,
+                        &AcceptFacts {
+                            accept_image_alone: self.index_covers,
+                            index_covers: Some(self.index_covers),
+                            in_data: true,
+                            strip_names: tie_strip_names,
+                            ocr_on: ocr_available,
+                        },
+                        IMAGE_MIN_SIMILARITY,
+                        STRONG_MIN_SIMILARITY,
+                    );
+                    if tie_verdict.accepted || tie_verdict.needs_ocr {
+                        decision = tie_printing_dec;
+                        chosen_card = Some(tie_card);
+                        verdict = tie_verdict;
+                        reader_label = "tiebreak";
+                    } else if let Some(ref r) = tie_verdict.refused {
+                        review_reason = r.clone();
+                    }
+                }
+            }
+
+            if let Some(ref r) = verdict.refused {
+                review_reason = r.clone();
+            }
+
+            // If picture-alone / tiebreak requires OCR confirmation, run full-card OCR once and verify
+            if verdict.needs_ocr {
+                if let Some(ref card) = chosen_card {
+                    let parsed = get_or_run_full_ocr(
+                        &mut full_ocr_cache,
+                        &work_rgb,
+                        ocr,
+                        &mut provider_used,
+                    );
+                    let facts = build_ocr_confirm_facts(
+                        parsed.as_ref(),
+                        card,
+                        cards_db,
+                        &strip_read,
+                    );
+                    let conf = confirm_by_ocr(&facts, decision.lead, LEAD_WAIVES_NAME);
+                    if conf.accepted {
+                        verdict.accepted = true;
+                        verdict.needs_ocr = false;
+                    } else if let Some(r) = conf.refused {
+                        review_reason = r;
+                    }
+                }
+            }
+
+            if verdict.accepted {
+                if let Some(card) = chosen_card {
+                    let finish_dec = self.compute_finish(
+                        &card,
+                        &work_rgb,
+                        &strip_read,
+                        strip_net,
+                        ocr_available,
+                        orientation_sure,
+                    );
+                    let parsed_opt = full_ocr_cache.as_ref().and_then(|o| o.as_ref());
+                    return ReadOutcome::Matched {
+                        card,
+                        finish: finish_dec.finish,
+                        finish_source: finish_dec.source,
+                        reader: reader_label.to_string(),
+                        similarity: decision.similarity.map(round4),
+                        lead: decision.lead.map(round4),
+                        rotated: read_turned,
+                        ocr_name: parsed_opt.map(|p| p.name.clone()).unwrap_or_default(),
+                        ocr_set: strip_read.set_code.clone(),
+                        ocr_number: strip_read.collector_number.clone(),
+                        provider: provider_used,
+                        elapsed_ms: t0.elapsed().as_millis() as u64,
+                    };
+                }
+            }
+        }
+
+        // 4. Full-card OCR fallback (cross-checked against ImageIndex when present)
+        if ocr_available {
+            let parsed_opt =
+                get_or_run_full_ocr(&mut full_ocr_cache, &work_rgb, ocr, &mut provider_used)
+                    .clone();
+            if let Some(ref parsed) = parsed_opt {
+                let candidate = resolve_ocr_card(parsed, cards_db);
+                if let Some(card) = candidate {
+                    let mut rejected_by_picture = false;
+                    if let (Some(idx), Some(ref search)) = (&self.image_index, &search_opt) {
+                        // Skip picture disagreement on DFC back-face scans when back is not indexed
+                        let skip_back =
+                            is_back_face_read(&parsed.name, &card) && !idx.has_back(&card.id);
+                        if !skip_back {
+                            if let Some(check) =
+                                check_against_picture(idx, search, &card, cards_db)
+                            {
+                                if check.verdict == "disagree" {
+                                    // Secret Lair protection: same_card contradiction always rejects;
+                                    // partial-name read rejects on any disagreement.
+                                    if check.same_card
+                                        || name_only_partly_read(&parsed.name, &card)
+                                    {
+                                        rejected_by_picture = true;
+                                        review_reason = if check.same_card {
+                                            "picture_contradicts_printing".into()
+                                        } else {
+                                            "picture_disagrees_partial_name".into()
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !rejected_by_picture {
+                        let finish_dec = self.compute_finish(
+                            &card,
+                            &work_rgb,
+                            &strip_read,
+                            strip_net,
+                            ocr_available,
+                            orientation_sure,
+                        );
+                        // If strip didn't yield a finish but full-card OCR saw a marker on modern frame
+                        let (finish, finish_source) = if finish_dec.finish == "unknown"
+                            && marker_on_line(&card)
+                            && (parsed.foil == "foil" || parsed.foil == "non-foil")
+                        {
+                            let f = if parsed.foil == "foil" {
+                                "foil"
+                            } else {
+                                "regular"
+                            };
+                            (f.to_string(), "symbol".to_string())
+                        } else {
+                            (finish_dec.finish, finish_dec.source)
+                        };
+                        let sim = self.image_index.as_ref().zip(search_opt.as_ref()).and_then(
+                            |(idx, s)| idx.similarity_for(&card.id, &s.hash_upright, &s.hash_turned),
+                        );
+                        return ReadOutcome::Matched {
+                            card,
+                            finish,
+                            finish_source,
+                            reader: "ocr".into(),
+                            similarity: sim.map(round4),
+                            lead: None,
+                            rotated: read_turned,
+                            ocr_name: parsed.name.clone(),
+                            ocr_set: if !parsed.set_code.is_empty() {
+                                parsed.set_code.clone()
+                            } else {
+                                strip_read.set_code.clone()
+                            },
+                            ocr_number: if !parsed.collector_number.is_empty() {
+                                parsed.collector_number.clone()
+                            } else {
+                                strip_read.collector_number.clone()
+                            },
+                            provider: provider_used,
+                            elapsed_ms: t0.elapsed().as_millis() as u64,
+                        };
+                    }
+                }
+            }
+        }
+
+        let parsed_opt = full_ocr_cache.as_ref().and_then(|o| o.as_ref());
+        let ocr_name = parsed_opt.map(|p| p.name.clone()).unwrap_or_default();
+        let ocr_set = parsed_opt
+            .map(|p| p.set_code.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| strip_read.set_code.clone());
+        let ocr_number = parsed_opt
+            .map(|p| p.collector_number.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| strip_read.collector_number.clone());
+        let foil_guess = if strip_read.symbol == "foil"
+            || parsed_opt.is_some_and(|p| p.foil == "foil")
+            || strip_net.is_some_and(|p| p >= FINISH_SURE)
+        {
+            "foil"
+        } else {
+            "regular"
+        };
+
+        ReadOutcome::Review {
+            reason: review_reason,
+            ocr_name,
+            ocr_set,
+            ocr_number,
+            foil: foil_guess.to_string(),
+            rotated: read_turned,
+            candidates: top_visual_candidates,
+            provider: provider_used,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+        }
+    }
+
+    fn read_strip_evidence(
+        &self,
+        card_rgb: &ImgRgb,
+        ocr: &InProcessOcr,
+        provider_out: &mut String,
+    ) -> Result<(StripRead, Option<f64>), String> {
+        let strip_img = strip_of(card_rgb);
+        let (lines, prov) = ocr.read_lines_rgb(&strip_img)?;
+        if provider_out.is_empty() {
+            *provider_out = prov;
+        }
+        let parsed = parse_strip_lines(&lines);
+        let net_prob = if let (Some(net), Some(box_q)) = (&self.foil_net, parsed.set_line_box) {
+            set_line_crop(&strip_img, &box_q).and_then(|crop| net.probability(&crop).ok())
+        } else {
+            None
+        };
+        Ok((parsed, net_prob))
+    }
+
+    fn score_station_foil_bytes(&self, bytes: &[u8]) -> Option<f64> {
+        let net = self.foil_net.as_ref()?;
+        let rgb = decode_rgb(bytes).ok()?;
+        let crop = fixed_crop(&rgb)?;
+        net.probability(&crop).ok()
+    }
+
+    fn compute_finish(
+        &self,
+        card: &CardInfo,
+        work_rgb: &ImgRgb,
+        strip_read: &StripRead,
+        strip_net: Option<f64>,
+        ocr_available: bool,
+        orientation_sure: bool,
+    ) -> FinishDecision {
+        let use_marker = if ocr_available {
+            marker_on_line(card)
+        } else {
+            prints_a_marker(card) && orientation_sure
+        };
+        if !use_marker {
+            return decide_finish(&card.finishes, "unknown", None, FINISH_SURE);
+        }
+        let net_prob = if strip_net.is_some() {
+            strip_net
+        } else if !ocr_available && orientation_sure && prints_a_marker(card) {
+            self.foil_net
+                .as_ref()
+                .and_then(|net| fixed_crop(work_rgb).and_then(|c| net.probability(&c).ok()))
+        } else {
+            None
+        };
+        decide_finish(&card.finishes, &strip_read.symbol, net_prob, FINISH_SURE)
+    }
+
+    fn try_premodern_tiebreak(
+        &self,
+        upright_rgb: &ImgRgb,
+        oriented_matches: &[ImageMatch],
+        cards_db: &CardsDb,
+        ocr: Option<&InProcessOcr>,
+    ) -> Option<(crate::reading::decide::TiebreakDecision, CardInfo)> {
+        let best_sim = oriented_matches.first()?.similarity;
+        if best_sim < TIE_MIN_SIMILARITY {
+            return None;
+        }
+        let tied: Vec<ImageMatch> = oriented_matches
+            .iter()
+            .filter(|m| m.similarity >= best_sim - TIE_WINDOW)
+            .cloned()
+            .collect();
+        if tied.len() < 2 || tied.len() > TIE_MAX_CANDIDATES {
+            return None;
+        }
+        let (cands, cards_map) = enrich_candidates(&tied, cards_db);
+        let pool = premodern_tie_pool(&cands).ok()?;
+
+        let border = classify_border(upright_rgb);
+        let mut work_pool = pool;
+        if matches!(border, "white" | "black" | "gold")
+            && work_pool.iter().all(|c| !c.border_color.is_empty())
+        {
+            let matched: Vec<PictureCandidate> = work_pool
+                .iter()
+                .filter(|c| c.border_color.eq_ignore_ascii_case(border))
+                .cloned()
+                .collect();
+            if !matched.is_empty() && matched.len() < work_pool.len() {
+                work_pool = matched;
+            }
+        }
+
+        let bottom_number = if let Some(ocr_eng) = ocr {
+            bottom_strip_of(upright_rgb)
+                .and_then(|s| ocr_eng.read_lines_rgb(&s).ok())
+                .map(|(lines, _)| parse_premodern_bottom_number(&lines))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let mut shield_pool = work_pool;
+        if !bottom_number.is_empty() && shield_pool.len() >= 2 {
+            let norm = plain_number(&bottom_number).to_ascii_lowercase();
+            let num_matched: Vec<PictureCandidate> = shield_pool
+                .iter()
+                .filter(|c| !c.number.is_empty() && premodern_printed_number(&c.number) == norm)
+                .cloned()
+                .collect();
+            if num_matched.len() > 1 && num_matched.len() < shield_pool.len() {
+                shield_pool = num_matched;
+            }
+        }
+
+        let (shields, shield_pair_max, no_symbol_in_pool) = if shield_pool.len() >= 2 {
+            if let Some(store) = &self.shield_index {
+                let res = store.score_candidates(upright_rgb, &shield_pool);
+                (res.shields, res.shield_pair_max, res.no_symbol_in_pool)
+            } else {
+                (HashMap::new(), None, false)
+            }
+        } else {
+            (HashMap::new(), None, false)
+        };
+
+        let facts = PremodernTiebreakFacts {
+            border: border.to_string(),
+            bottom_number,
+            shields,
+            shield_pair_max,
+            no_symbol_in_pool,
+        };
+        let dec = decide_premodern_tie(&cands, &facts);
+        if dec.path == "tiebreak" {
+            let pid = dec.printing_id.as_deref()?;
+            let card = cards_map.get(pid)?.clone();
+            return Some((dec, card));
+        }
+        None
+    }
+
+    fn build_visual_candidates(
+        &self,
+        matches: &[ImageMatch],
+        cards_db: &CardsDb,
+    ) -> Vec<VisualCandidate> {
+        let ids: Vec<String> = matches.iter().map(|m| m.id.clone()).collect();
+        let fetched = cards_db.lookup_many(&ids);
+        matches
+            .iter()
+            .filter_map(|m| {
+                let c = fetched.get(&m.id)?;
+                Some(VisualCandidate {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    set_code: c.set_code.clone(),
+                    set_name: c.set_name.clone(),
+                    collector_number: c.collector_number.clone(),
+                    image_uri: c.image_uri.clone(),
+                    back_image_uri: c.back_image_uri.clone(),
+                    finishes: c.finishes.clone(),
+                    similarity: round4(m.similarity),
+                })
+            })
+            .collect()
+    }
+
+    fn append_log(&self, outcome: &ReadOutcome) {
+        let _guard = self.log_lock.lock().unwrap();
+        if let Some(parent) = self.log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(meta) = std::fs::metadata(&self.log_path) {
+            if meta.len() >= LOG_LIMIT_BYTES {
+                let rotated = self.log_path.with_extension("jsonl.1");
+                let _ = std::fs::rename(&self.log_path, rotated);
+            }
+        }
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let line: Value = match outcome {
+            ReadOutcome::CardBack {
+                similarity,
+                elapsed_ms,
+            } => json!({
+                "ts": ts,
+                "kind": "card_back",
+                "similarity": similarity,
+                "elapsed_ms": elapsed_ms,
+            }),
+            ReadOutcome::Matched {
+                card,
+                finish,
+                finish_source,
+                reader,
+                similarity,
+                lead,
+                rotated,
+                elapsed_ms,
+                ..
+            } => json!({
+                "ts": ts,
+                "kind": "matched",
+                "reader": reader,
+                "printing_id": card.id,
+                "name": card.name,
+                "set": card.set_code,
+                "number": card.collector_number,
+                "finish": finish,
+                "finish_source": finish_source,
+                "similarity": similarity,
+                "lead": lead,
+                "rotated": rotated,
+                "elapsed_ms": elapsed_ms,
+            }),
+            ReadOutcome::Review {
+                reason,
+                ocr_name,
+                ocr_set,
+                ocr_number,
+                rotated,
+                elapsed_ms,
+                ..
+            } => json!({
+                "ts": ts,
+                "kind": "review",
+                "reason": reason,
+                "ocr_name": ocr_name,
+                "ocr_set": ocr_set,
+                "ocr_number": ocr_number,
+                "rotated": rotated,
+                "elapsed_ms": elapsed_ms,
+            }),
+        };
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log_path)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+fn decode_rgb(bytes: &[u8]) -> Result<ImgRgb, String> {
+    let dyn_img = image::load_from_memory(bytes).map_err(|e| format!("invalid image: {e}"))?;
+    let rgb = dyn_img.to_rgb8();
+    Ok(ImgRgb::from_raw(
+        rgb.width() as usize,
+        rgb.height() as usize,
+        rgb.into_raw(),
+    ))
+}
+
+fn orientation_established(search: &OrientationSearch) -> bool {
+    let best = search.best_upright.max(search.best_turned);
+    best >= ORIENTATION_MIN_SIMILARITY && search.orientation_margin >= ORIENTATION_MIN_MARGIN
+}
+
+fn saw_a_set_line(strip: &StripRead, net: Option<f64>) -> bool {
+    !strip.set_code.is_empty() || strip.symbol != "unknown" || net.is_some()
+}
+
+fn marker_on_line(card: &CardInfo) -> bool {
+    card.frame == MARKER_FRAME || card.frame.is_empty()
+}
+
+fn prints_a_marker(card: &CardInfo) -> bool {
+    card.frame == MARKER_FRAME && card.released_at.as_str() >= MARKER_FROM
+}
+
+fn enrich_candidates(
+    matches: &[ImageMatch],
+    cards_db: &CardsDb,
+) -> (Vec<PictureCandidate>, HashMap<String, CardInfo>) {
+    let ids: Vec<String> = matches.iter().map(|m| m.id.clone()).collect();
+    let fetched = cards_db.lookup_many(&ids);
+    let mut cands = Vec::with_capacity(matches.len());
+    for m in matches {
+        let card = fetched.get(&m.id);
+        cands.push(PictureCandidate {
+            id: m.id.clone(),
+            similarity: m.similarity,
+            set: card.map(|c| c.set_code.clone()).unwrap_or_default(),
+            number: card.map(|c| c.collector_number.clone()).unwrap_or_default(),
+            frame: card.map(|c| c.frame.clone()).unwrap_or_default(),
+            oracle_id: card.map(|c| c.oracle_id.clone()).unwrap_or_default(),
+            border_color: card.map(|c| c.border_color.clone()).unwrap_or_default(),
+        });
+    }
+    (cands, fetched)
+}
+
+fn strip_names_status(
+    index: &ImageIndex,
+    cards_db: &CardsDb,
+    strip: &StripRead,
+    chosen_id: &str,
+) -> Option<String> {
+    if strip.collector_number.is_empty() || strip.set_code.is_empty() {
+        return None;
+    }
+    match cards_db.printing_named_by_line(&strip.set_code, &strip.collector_number) {
+        None => Some("unknown".into()),
+        Some(named) => {
+            if !index.contains(&named.id) {
+                Some("unindexed".into())
+            } else if named.id == chosen_id {
+                Some("chosen".into())
+            } else {
+                Some("indexed_other".into())
+            }
+        }
+    }
+}
+
+fn get_or_run_full_ocr<'a>(
+    cache: &'a mut Option<Option<ParsedCardText>>,
+    work_rgb: &ImgRgb,
+    ocr: &InProcessOcr,
+    provider_out: &mut String,
+) -> &'a Option<ParsedCardText> {
+    if cache.is_none() {
+        let res = match ocr.read_lines_rgb(work_rgb) {
+            Ok((lines, prov)) => {
+                if provider_out.is_empty() {
+                    *provider_out = prov;
+                }
+                parse_magic(&lines, work_rgb.w as f32, work_rgb.h as f32)
+            }
+            Err(_) => None,
+        };
+        *cache = Some(res);
+    }
+    cache.as_ref().unwrap()
+}
+
+fn line_names_vs_card(
+    set_code: &str,
+    number: &str,
+    card: &CardInfo,
+    cards_db: &CardsDb,
+) -> (Option<String>, Option<CardInfo>) {
+    let num = number.trim();
+    let sc = set_code.trim().to_ascii_lowercase();
+    if num.is_empty() || sc.is_empty() {
+        return (None, None);
+    }
+    if sc == card.set_code.to_ascii_lowercase()
+        && plain_number(num).eq_ignore_ascii_case(&plain_number(&card.collector_number))
+    {
+        return (Some("chosen".into()), None);
+    }
+    let Some(named) = cards_db.printing_named_by_line(&sc, num) else {
+        return (Some("unknown".into()), None);
+    };
+    let same_card = if !named.oracle_id.is_empty() && !card.oracle_id.is_empty() {
+        named.oracle_id == card.oracle_id
+    } else {
+        search_key(&named.name) == search_key(&card.name)
+    };
+    let label = if same_card { "same_card" } else { "other_card" };
+    (Some(label.into()), Some(named))
+}
+
+fn build_ocr_confirm_facts(
+    read: Option<&ParsedCardText>,
+    card: &CardInfo,
+    cards_db: &CardsDb,
+    strip: &StripRead,
+) -> OcrConfirmFacts {
+    let (strip_names, strip_named) =
+        line_names_vs_card(&strip.set_code, &strip.collector_number, card, cards_db);
+    let Some(r) = read else {
+        return OcrConfirmFacts {
+            name_matches: false,
+            line_names: None,
+            name_of_other_line: false,
+            strip_names,
+        };
+    };
+    let name_matches = !r.name.is_empty() && names_match(&r.name, card);
+    let eff_set = if r.is_token && !r.set_code.is_empty() {
+        format!("t{}", r.set_code.to_ascii_lowercase())
+    } else {
+        r.set_code.clone()
+    };
+    let (line_names, line_named) = line_names_vs_card(&eff_set, &r.collector_number, card, cards_db);
+    let mut name_of_other_line = false;
+    if !r.name.is_empty() && !name_matches {
+        for (kind, other) in [(&line_names, &line_named), (&strip_names, &strip_named)] {
+            if kind.as_deref() == Some("other_card") {
+                if let Some(o) = other {
+                    if names_match(&r.name, o) {
+                        name_of_other_line = true;
+                    }
+                }
+            }
+        }
+    }
+    OcrConfirmFacts {
+        name_matches,
+        line_names,
+        name_of_other_line,
+        strip_names,
+    }
+}
+
+fn resolve_ocr_card(p: &ParsedCardText, cards_db: &CardsDb) -> Option<CardInfo> {
+    let lookup_set = if p.is_token && !p.set_code.is_empty() {
+        format!("T{}", p.set_code)
+    } else {
+        p.set_code.clone()
+    };
+    if !lookup_set.is_empty() && !p.collector_number.is_empty() {
+        if let Some(card) = cards_db.printing_named_by_line(&lookup_set, &p.collector_number) {
+            // Confirm OCR name matches when a name was read
+            if p.name.is_empty() || names_match(&p.name, &card) {
+                return Some(card);
+            }
+        }
+        if !p.name.is_empty() {
+            let hits = cards_db.search(&p.name, Some(&lookup_set), 5);
+            if let Some(c) = hits.into_iter().find(|c| names_match(&p.name, c)) {
+                return Some(c);
+            }
+        }
+    }
+    if !p.name.is_empty() {
+        let hits = cards_db.search(&p.name, None, 5);
+        if let Some(c) = hits.into_iter().find(|c| names_match(&p.name, c)) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+struct PictureCheckVerdict {
+    verdict: &'static str,
+    same_card: bool,
+}
+
+fn check_against_picture(
+    idx: &ImageIndex,
+    search: &OrientationSearch,
+    resolved: &CardInfo,
+    cards_db: &CardsDb,
+) -> Option<PictureCheckVerdict> {
+    let best = search.candidates.first()?;
+    let resolved_sim = idx.similarity_for(&resolved.id, &search.hash_upright, &search.hash_turned)?;
+    let gap = best.similarity - resolved_sim;
+    let verdict = if gap < AGREE_BELOW {
+        "agree"
+    } else if gap >= DISAGREE_FROM {
+        "disagree"
+    } else {
+        "weak"
+    };
+    let same_card = if verdict == "disagree" {
+        if let Some(best_card) = cards_db.get_by_id(&best.id) {
+            if !best_card.oracle_id.is_empty() && !resolved.oracle_id.is_empty() {
+                best_card.oracle_id == resolved.oracle_id
+            } else {
+                search_key(&best_card.name) == search_key(&resolved.name)
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    Some(PictureCheckVerdict { verdict, same_card })
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10000.0).round() / 10000.0
+}

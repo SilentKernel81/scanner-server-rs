@@ -23,6 +23,11 @@ pub struct CardInfo {
     pub back_image_uri: String,
     pub oracle_text: String,
     pub released_at: String,
+    pub oracle_id: String,
+    pub flavor_name: String,
+    pub frame: String,
+    pub border_color: String,
+    pub finishes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,29 +65,57 @@ impl CardsDb {
         Some(conn)
     }
 
-    fn select_cols(conn: &Connection) -> &'static str {
-        let has_back = conn
+    fn select_cols(conn: &Connection) -> String {
+        let cols: HashSet<String> = conn
             .prepare("PRAGMA table_info(cards)")
             .ok()
             .and_then(|mut st| {
                 st.query_map([], |r| r.get::<_, String>(1))
                     .ok()
-                    .map(|rows| rows.flatten().any(|c| c == "back_image_uri"))
+                    .map(|rows| rows.flatten().collect())
             })
-            .unwrap_or(false);
-        if has_back {
+            .unwrap_or_default();
+        let opt = |name: &str| {
+            if cols.contains(name) {
+                format!("COALESCE({name},'')")
+            } else {
+                "''".to_string()
+            }
+        };
+        format!(
             "id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
              COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
              COALESCE(colors,''), COALESCE(color_identity,''), cmc,
              COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
-             COALESCE(image_uri,''), COALESCE(back_image_uri,''), COALESCE(oracle_text,''), COALESCE(released_at,'')"
-        } else {
-            "id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
-             COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
-             COALESCE(colors,''), COALESCE(color_identity,''), cmc,
-             COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
-             COALESCE(image_uri,''), '', COALESCE(oracle_text,''), COALESCE(released_at,'')"
+             COALESCE(image_uri,''), {}, COALESCE(oracle_text,''), COALESCE(released_at,''),
+             {}, {}, {}, {}, {}",
+            opt("back_image_uri"),
+            opt("oracle_id"),
+            opt("flavor_name"),
+            opt("frame"),
+            opt("border_color"),
+            opt("finishes"),
+        )
+    }
+
+    /// Count how many indexed-eligible cards in `cards_database.db` are missing from `index`.
+    pub fn missing_from_index(&self, index: &crate::reading::image_index::ImageIndex) -> usize {
+        let Some(conn) = self.open_ro() else {
+            return usize::MAX;
+        };
+        let Ok(mut st) = conn.prepare("SELECT id FROM cards WHERE COALESCE(image_uri,'') != ''") else {
+            return usize::MAX;
+        };
+        let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) else {
+            return usize::MAX;
+        };
+        let mut missing = 0usize;
+        for id in rows.flatten() {
+            if !index.contains(&id) {
+                missing += 1;
+            }
         }
+        missing
     }
 
     pub fn stats(&self) -> CatalogStats {
@@ -125,10 +158,11 @@ impl CardsDb {
         let sc = set_code.trim().to_ascii_lowercase();
         let cn = collector_number.trim();
         let cn_stripped = cn.trim_start_matches('0');
+        let cn_stripped = if cn_stripped.is_empty() { "0" } else { cn_stripped };
         conn.query_row(
             &format!(
                 "SELECT {cols} FROM cards
-                 WHERE LOWER(set_code) = ?1 AND (collector_number = ?2 OR collector_number = ?3)
+                 WHERE LOWER(set_code) = ?1 AND (LOWER(collector_number) = LOWER(?2) OR LOWER(collector_number) = LOWER(?3))
                  LIMIT 1"
             ),
             params![sc, cn, cn_stripped],
@@ -137,6 +171,47 @@ impl CardsDb {
         .optional()
         .ok()
         .flatten()
+    }
+
+    /// Faithful port of `printing_check.printing_named_by_line`:
+    /// suffixed numbers (e.g. "0233a", "245p") are matched strictly as written (leading-zero stripped, then raw)
+    /// and never fall back to digits alone.
+    pub fn printing_named_by_line(&self, set_code: &str, number: &str) -> Option<CardInfo> {
+        let num = number.trim();
+        if num.is_empty() || set_code.trim().is_empty() {
+            return None;
+        }
+        let has_digit = num.chars().any(|c| c.is_ascii_digit());
+        let has_nondigit = num.chars().any(|c| !c.is_ascii_digit());
+        if has_digit && has_nondigit {
+            let conn = self.open_ro()?;
+            let cols = Self::select_cols(&conn);
+            let sc = set_code.trim().to_ascii_lowercase();
+            let plain = num.trim_start_matches('0');
+            let candidates: Vec<&str> = if !plain.is_empty() && plain != num {
+                vec![plain, num]
+            } else {
+                vec![num]
+            };
+            for written in candidates {
+                if let Ok(Some(card)) = conn
+                    .query_row(
+                        &format!(
+                            "SELECT {cols} FROM cards
+                             WHERE LOWER(set_code) = ?1 AND LOWER(collector_number) = LOWER(?2)
+                             LIMIT 1"
+                        ),
+                        params![sc, written],
+                        row_to_card,
+                    )
+                    .optional()
+                {
+                    return Some(card);
+                }
+            }
+            return None;
+        }
+        self.get_by_set_number(set_code, num)
     }
 
     pub fn get_printings_by_name(&self, name: &str, limit: usize) -> Vec<CardInfo> {
@@ -323,7 +398,132 @@ impl CardsDb {
     }
 }
 
+fn parse_finishes(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[') {
+        if let Ok(v) = serde_json::from_str::<Vec<String>>(trimmed) {
+            return v;
+        }
+    }
+    trimmed
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub fn search_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Fuzzy name match matching `database.names_match` (whole name, DFC face, flavor name, or comma-prefix).
+pub fn names_match(read_name: &str, card: &CardInfo) -> bool {
+    let rk = search_key(read_name);
+    if rk.len() < 2 {
+        return false;
+    }
+    for full in [&card.name, &card.flavor_name] {
+        if full.is_empty() {
+            continue;
+        }
+        if search_key(full) == rk {
+            return true;
+        }
+        for face in full.split("//") {
+            let fk = search_key(face);
+            if fk.is_empty() {
+                continue;
+            }
+            if fk == rk {
+                return true;
+            }
+            if let Some((before_comma, _)) = face.split_once(',') {
+                if search_key(before_comma) == rk {
+                    return true;
+                }
+            }
+            // Forgive small OCR glitches on longer names (1-2 character edit distance)
+            if rk.len() >= 5 && fk.len() >= 5 && levenshtein(&rk, &fk) <= (fk.len() / 6).clamp(1, 2) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// True when `read_name` is only a prefix/suffix fragment of `card`'s name (e.g. "Lightning" for
+/// "Lightning Strike") and NOT a full face, flavor name, or legendary comma-prefix.
+/// Faithful port of `printing_check.name_only_partly_read`.
+pub fn name_only_partly_read(read_name: &str, card: &CardInfo) -> bool {
+    let read = search_key(read_name);
+    if read.is_empty() {
+        return false;
+    }
+    let mut explained = false;
+    let mut fragment = false;
+    for full in [&card.name, &card.flavor_name] {
+        for face in full.split("//") {
+            let whole = search_key(face);
+            if whole.is_empty() {
+                continue;
+            }
+            let comma_prefix = face.split(',').next().map(search_key).unwrap_or_default();
+            if read == whole || (!comma_prefix.is_empty() && read == comma_prefix) {
+                explained = true;
+            } else if whole.starts_with(&read) || whole.ends_with(&read) {
+                fragment = true;
+            }
+        }
+    }
+    fragment && !explained
+}
+
+/// True when `read_name` matches a back face of a double-faced card (`Front // Back`) and NOT the front face.
+pub fn is_back_face_read(read_name: &str, card: &CardInfo) -> bool {
+    if read_name.trim().is_empty() || !card.name.contains(" // ") {
+        return false;
+    }
+    let faces: Vec<&str> = card.name.split(" // ").map(str::trim).filter(|s| !s.is_empty()).collect();
+    if faces.len() < 2 {
+        return false;
+    }
+    let rk = search_key(read_name);
+    if rk.is_empty() {
+        return false;
+    }
+    if search_key(faces[0]) == rk {
+        return false;
+    }
+    faces[1..].iter().any(|f| {
+        let fk = search_key(f);
+        fk == rk || (rk.len() >= 5 && fk.len() >= 5 && levenshtein(&rk, &fk) <= 2)
+    })
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
 fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
+    let raw_finishes: String = r.get(22)?;
     Ok(CardInfo {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -343,5 +543,10 @@ fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
         back_image_uri: r.get(15)?,
         oracle_text: r.get(16)?,
         released_at: r.get(17)?,
+        oracle_id: r.get(18)?,
+        flavor_name: r.get(19)?,
+        frame: r.get(20)?,
+        border_color: r.get(21)?,
+        finishes: parse_finishes(&raw_finishes),
     })
 }
