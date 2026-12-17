@@ -141,8 +141,35 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
         .unwrap();
     let raw_shared_tok = shared_tok["token"].as_str().unwrap().to_string();
 
-    // 1. Bad station token rejected on /station WebSocket
+    // 1. Verify card-station setup probe, token check, and bad WS token rejection
     {
+        let probe: Value = http
+            .get(format!("{base}/api/stations"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(probe["token_required"], true);
+        assert_eq!(probe["stations"].as_array().unwrap().len(), 0);
+
+        let bad_tok_chk = http
+            .get(format!("{base}/api/stations/alice-cam/captures/0"))
+            .header("X-Station-Token", "wrong-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_tok_chk.status(), 401);
+
+        let ok_tok_chk = http
+            .get(format!("{base}/api/stations/alice-cam/captures/0"))
+            .header("X-Station-Token", &raw_alice_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_tok_chk.status(), 404);
+
         let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
         let open = ws.next().await.unwrap().unwrap();
         assert!(open.into_text().unwrap().starts_with('0'));
@@ -316,6 +343,7 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     assert_eq!(up.status(), 200);
     let up_json: Value = up.json().await.unwrap();
     assert_eq!(up_json["success"], true);
+    assert!(up_json["capture"].as_i64().is_some(), "uploader.rs expects integer capture field");
 
     // Alice received the isolated event; Bob received NOTHING
     let ev = alice_ev_rx.try_recv().expect("Alice should receive card_captured event");

@@ -1,4 +1,6 @@
-use crate::auth::{generate_token, hash_token, AdminUser, ApiError, AuthUser};
+use crate::auth::{
+    extract_session_cookie, generate_token, hash_token, AdminUser, ApiError, AuthUser,
+};
 use crate::db::{Role, StationRecord};
 use crate::routes::scan::process_capture_for_user;
 use crate::state::AppState;
@@ -121,11 +123,22 @@ pub async fn revoke_station_token(
 
 pub async fn list_stations(
     State(st): State<AppState>,
-    auth: AuthUser,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
+    let authed = extract_session_cookie(&headers)
+        .and_then(|raw| st.db.validate_session(&hash_token(&raw)).ok().flatten());
+    let Some(user) = authed else {
+        // Unauthenticated probe (used by `card-station` setup page to verify server & token requirement).
+        // Never leaks any user or station information.
+        return Ok(Json(json!({
+            "success": true,
+            "token_required": true,
+            "stations": [],
+        })));
+    };
     let stations = st
         .db
-        .list_visible_stations(&auth.user.id, auth.user.role == Role::Admin)?;
+        .list_visible_stations(&user.id, user.role == Role::Admin)?;
     let enriched: Vec<Value> = stations
         .into_iter()
         .map(|rec| {
@@ -140,7 +153,29 @@ pub async fn list_stations(
             v
         })
         .collect();
-    Ok(Json(json!({ "success": true, "stations": enriched })))
+    Ok(Json(json!({
+        "success": true,
+        "token_required": true,
+        "stations": enriched,
+    })))
+}
+
+/// Token probe endpoint called by `card-station` setup page (`GET /api/stations/{id}/captures/{number}`).
+/// Returns `401` if `X-Station-Token` is missing/invalid, or `404` when the token is valid.
+pub async fn probe_capture(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((_station_id, _number)): Path<(String, String)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let raw_token = headers
+        .get("X-Station-Token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    if st.db.resolve_station_token(&hash_token(raw_token))?.is_none() {
+        return Err(ApiError::unauthorized("Invalid station token"));
+    }
+    Err::<StatusCode, ApiError>(ApiError::not_found("Capture not found"))
 }
 
 pub async fn claim_station(
@@ -429,10 +464,18 @@ pub async fn upload_capture(
     )
     .await?;
 
+    let capture_num = out
+        .tray_item
+        .as_ref()
+        .map(|t| t.id)
+        .or_else(|| out.review_item.as_ref().map(|r| r.id))
+        .unwrap_or(1);
+
     Ok((
         StatusCode::OK,
         Json(json!({
             "success": true,
+            "capture": capture_num,
             "status": out.status,
             "capture_id": out.capture_id,
             "file": out.file,

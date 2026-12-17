@@ -1754,7 +1754,7 @@ function stopStream() { $('video-box').innerHTML = '<span class="muted">Stream p
 function startStream(id) {
   if (!id) { $('video-box').innerHTML = '<span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span>'; return; }
   const st = S.stations.find((s) => s.id === id);
-  if (!st || !st.live?.connected) {
+  if (!st || !st.connected) {
     $('video-box').innerHTML = '<span class="muted">Station is offline — waiting for connection (or click <b>Upload Photo</b>)</span>';
     return;
   }
@@ -1767,7 +1767,7 @@ async function loadStations() {
     S.stations = res.stations || [];
     const sel = $('station-select');
     sel.innerHTML = S.stations.map((s) => {
-      const online = !!s.live?.connected;
+      const online = !!s.connected;
       const tag = s.owner_user_id ? 'Personal' : (s.active_user_id ? `Shared · ${s.active_display_name || 'Claimed'}` : 'Shared · Available');
       return `<option value="${esc(s.id)}">${esc(s.name)} (${tag}) ${online ? '●' : '○'}</option>`;
     }).join('') || '<option value="">No stations paired</option>';
@@ -1791,7 +1791,7 @@ function updateStationControls() {
     $('btn-claim').hidden = true; $('btn-release').hidden = true;
     return;
   }
-  const online = !!st.live?.connected;
+  const online = !!st.connected;
   pill.textContent = online ? 'Online' : 'Offline';
   pill.className = online ? 'pill' : 'pill muted';
   const shared = !st.owner_user_id;
@@ -1799,7 +1799,7 @@ function updateStationControls() {
   $('btn-release').hidden = !(shared && st.active_user_id === S.user?.id);
 
   // Sync hardware state from live snapshot if present
-  const liveState = st.live?.state || {};
+  const liveState = st.live_state || {};
   if (typeof liveState.rotation === 'number') SCAN.rotation = liveState.rotation;
   if (typeof liveState.auto_capture_enabled === 'boolean') {
     S.autoCapture = liveState.auto_capture_enabled;

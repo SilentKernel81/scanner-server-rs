@@ -225,6 +225,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::stations::upload_capture),
         )
         .route(
+            "/api/stations/{id}/captures/{number}",
+            get(routes::stations::probe_capture),
+        )
+        .route(
             "/api/admin/stations/{id}/owner",
             patch(routes::stations::set_station_owner),
         )
