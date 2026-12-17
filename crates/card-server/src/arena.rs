@@ -206,6 +206,10 @@ pub fn list_arena_inventory(
                 image_uri: None,
                 back_image_uri: None,
                 decks: Vec::new(),
+                trades: Vec::new(),
+                held_quantity: 0,
+                buylist_usd: None,
+                batches: Vec::new(),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -562,4 +566,26 @@ pub fn import_arena_files(
         rebalanced_skipped,
         unknown_count: unknown.len(),
     })
+}
+
+pub fn arena_owned_by_name(arena_db_path: &Path) -> HashMap<String, i64> {
+    let mut map = HashMap::new();
+    if !arena_db_path.is_file() {
+        return map;
+    }
+    let Ok(conn) = open_arena_db(arena_db_path) else {
+        return map;
+    };
+    if let Ok(mut st) = conn.prepare(
+        "SELECT LOWER(card_name), SUM(quantity) FROM inventory GROUP BY LOWER(card_name)",
+    ) {
+        if let Ok(rows) =
+            st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        {
+            for (name, qty) in rows.flatten() {
+                map.insert(name, qty);
+            }
+        }
+    }
+    map
 }

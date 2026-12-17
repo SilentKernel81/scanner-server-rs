@@ -4,17 +4,90 @@
 //! so the station never stalls waiting on OCR/AI. This background worker drains pending rows
 //! sequentially across restarts.
 
+use crate::backups;
 use crate::collection_db::CollectionDb;
+use crate::prices::AutoScheduleConfig;
 use crate::routes::scan::{process_saved_capture_for_user, prune_old_captures};
 use crate::state::AppState;
+use serde_json::json;
 use std::time::{Duration, Instant};
 
+fn due_for_schedule(state: &AppState, key: &str, every_hours: u64, now_ts: i64) -> bool {
+    if every_hours == 0 {
+        return false;
+    }
+    let last_ts: i64 = state
+        .db
+        .get_server_setting(key)
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    now_ts.saturating_sub(last_ts) >= (every_hours as i64) * 3600
+}
+
+fn run_due_schedules(state: &AppState) {
+    let cfg = AutoScheduleConfig::load(&state.db);
+    if cfg.catalog_every_hours == 0 && cfg.prices_every_hours == 0 && cfg.backup_every_hours == 0 {
+        return;
+    }
+    let now_ts = chrono::Utc::now().timestamp();
+    if due_for_schedule(state, "schedule_last_catalog_ts", cfg.catalog_every_hours, now_ts) {
+        if let Ok(true) = state.catalog_updater.trigger_with_index(
+            state.cards_db.path().to_path_buf(),
+            Some((
+                state.data_dir.clone(),
+                state.cards_db.clone(),
+                state.reading.clone(),
+                state.index_updater.clone(),
+            )),
+        ) {
+            let _ = state.db.set_server_setting("schedule_last_catalog_ts", &json!(now_ts));
+            tracing::info!("Auto-schedule triggered Scryfall catalog + index sync");
+        }
+    }
+    if due_for_schedule(state, "schedule_last_prices_ts", cfg.prices_every_hours, now_ts) {
+        if let Ok(true) = state
+            .price_updater
+            .trigger(state.shop_prices.clone(), state.cards_db.clone())
+        {
+            let _ = state.db.set_server_setting("schedule_last_prices_ts", &json!(now_ts));
+            tracing::info!("Auto-schedule triggered MTGJSON shop/buylist price sync");
+        }
+    }
+    if due_for_schedule(state, "schedule_last_backup_ts", cfg.backup_every_hours, now_ts) {
+        let _ = state.db.set_server_setting("schedule_last_backup_ts", &json!(now_ts));
+        let st_bak = state.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(users) = st_bak.db.list_users() {
+                let mut count = 0usize;
+                for u in users {
+                    if let Ok(store) = st_bak.user_store(&u.id) {
+                        if backups::create_backup(&store, "Scheduled auto-backup").is_ok() {
+                            count += 1;
+                        }
+                    }
+                }
+                if count > 0 {
+                    tracing::info!("Auto-schedule created backups for {count} user(s)");
+                }
+            }
+        });
+    }
+}
+
 /// Spawn the background worker that drains `pending_captures` until cancelled,
-/// and periodically enforces per-user capture retention cleanup (every 6 hours).
+/// periodically enforces per-user capture retention cleanup (every 6 hours),
+/// and checks configured Auto-Schedules every 5 minutes.
 pub fn spawn_pending_worker(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_prune = Instant::now() - Duration::from_secs(6 * 3600);
+        let mut last_sched_check = Instant::now() - Duration::from_secs(240);
         loop {
+            if last_sched_check.elapsed() >= Duration::from_secs(300) {
+                last_sched_check = Instant::now();
+                run_due_schedules(&state);
+            }
             if last_prune.elapsed() >= Duration::from_secs(6 * 3600) {
                 last_prune = Instant::now();
                 let st_prune = state.clone();

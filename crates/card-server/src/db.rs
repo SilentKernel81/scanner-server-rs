@@ -125,6 +125,16 @@ pub struct StationTokenInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ApiTokenInfo {
+    pub id: String,
+    pub user_id: String,
+    pub label: String,
+    pub allow_writes: bool,
+    pub created_at: i64,
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct PendingCapture {
     pub id: i64,
     pub user_id: String,
@@ -248,7 +258,18 @@ impl ServerDb {
                 mode           TEXT NOT NULL DEFAULT 'review',
                 created_at     INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_pending_captures_id ON pending_captures(id);",
+            CREATE INDEX IF NOT EXISTS idx_pending_captures_id ON pending_captures(id);
+
+            CREATE TABLE IF NOT EXISTS api_tokens (
+                id             TEXT PRIMARY KEY,
+                token_hash     TEXT NOT NULL UNIQUE,
+                user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                label          TEXT NOT NULL DEFAULT '',
+                allow_writes   INTEGER NOT NULL DEFAULT 0,
+                created_at     INTEGER NOT NULL,
+                revoked_at     INTEGER NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);",
         )?;
         Ok(())
     }
@@ -1145,5 +1166,96 @@ impl ServerDb {
         let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT COUNT(*) FROM pending_captures", [], |r| r.get(0))
             .unwrap_or(0)
+    }
+
+    // ---- Per-User API Tokens (for MCP / AI assistants / scripts) ----
+
+    pub fn create_api_token(
+        &self,
+        token_hash: &str,
+        user_id: &str,
+        label: &str,
+        allow_writes: bool,
+    ) -> Result<ApiTokenInfo, DbError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = now_unix();
+        let clean_label: String = label.trim().chars().take(80).collect();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO api_tokens (id, token_hash, user_id, label, allow_writes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, token_hash, user_id, clean_label, allow_writes as i64, now],
+        )?;
+        Ok(ApiTokenInfo {
+            id,
+            user_id: user_id.to_string(),
+            label: clean_label,
+            allow_writes,
+            created_at: now,
+            revoked_at: None,
+        })
+    }
+
+    pub fn list_api_tokens(&self, user_id: &str) -> Result<Vec<ApiTokenInfo>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT id, user_id, label, allow_writes, created_at, revoked_at
+             FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = st.query_map(params![user_id], |r| {
+            Ok(ApiTokenInfo {
+                id: r.get(0)?,
+                user_id: r.get(1)?,
+                label: r.get(2)?,
+                allow_writes: r.get::<_, i64>(3)? != 0,
+                created_at: r.get(4)?,
+                revoked_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn revoke_api_token(&self, token_id: &str, user_id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE api_tokens SET revoked_at = ?1 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
+            params![now_unix(), token_id, user_id],
+        )?;
+        if n == 0 {
+            return Err(DbError::NotFound);
+        }
+        Ok(())
+    }
+
+    pub fn resolve_api_token(&self, token_hash: &str) -> Result<Option<(User, bool)>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT u.id, u.username, u.display_name, u.role, u.disabled, u.created_at, t.allow_writes
+             FROM api_tokens t
+             JOIN users u ON u.id = t.user_id
+             WHERE t.token_hash = ?1 AND t.revoked_at IS NULL AND u.disabled = 0",
+            params![token_hash],
+            |r| {
+                let role_str: String = r.get(3)?;
+                let role = if role_str == "admin" {
+                    Role::Admin
+                } else {
+                    Role::Member
+                };
+                Ok((
+                    User {
+                        id: r.get(0)?,
+                        username: r.get(1)?,
+                        display_name: r.get(2)?,
+                        role,
+                        disabled: r.get::<_, i64>(4)? != 0,
+                        created_at: r.get(5)?,
+                    },
+                    r.get::<_, i64>(6)? != 0,
+                ))
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
     }
 }

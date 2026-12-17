@@ -3,6 +3,7 @@ use crate::auth::{ApiError, AuthUser};
 use crate::collection_db::{
     AddInventoryInput, BulkInventoryInput, CollectionDb, InventoryFilter, UpdateInventoryInput,
 };
+use crate::prices;
 use crate::state::AppState;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -19,6 +20,7 @@ pub struct CollectionQuery {
     pub finish: Option<String>,
     pub location: Option<String>,
     pub game: Option<String>,
+    pub batch: Option<String>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
 }
@@ -31,6 +33,7 @@ impl From<CollectionQuery> for InventoryFilter {
             finish: q.finish,
             location: q.location,
             game: q.game,
+            batch: q.batch,
             limit: q.limit.unwrap_or(100),
             offset: q.offset.unwrap_or(0),
         }
@@ -57,9 +60,22 @@ pub async fn list_collection(
             "arena": summary,
         })));
     }
-    let (items, total) = cdb.list_inventory(&filter, &st.cards_db, true, true)?;
+    let (mut items, total) = cdb.list_inventory(&filter, &st.cards_db, true, true)?;
+    let card_ids: Vec<String> = items.iter().filter_map(|i| i.card_id.clone()).collect();
+    if !card_ids.is_empty() {
+        let shop_map = st.shop_prices.lookup_many(&card_ids);
+        for item in &mut items {
+            if let Some(ref cid) = item.card_id {
+                if let Some(sr) = shop_map.get(cid) {
+                    item.buylist_usd = sr.buylist_for(&item.finish);
+                }
+            }
+        }
+    }
     let stats = cdb.inventory_stats(true, true)?;
     let arena_summary = arena::read_arena_summary(&auth.store.arena_inventory_db());
+    let price_source = prices::active_price_source(&st.db);
+    let shop_stats = st.shop_prices.stats();
     Ok(Json(json!({
         "success": true,
         "area": "paper",
@@ -67,6 +83,8 @@ pub async fn list_collection(
         "items": items,
         "stats": stats,
         "arena": arena_summary,
+        "price_source": price_source,
+        "buylist_date": shop_stats.get("buylist_date").cloned().unwrap_or(serde_json::Value::Null),
     })))
 }
 
@@ -227,4 +245,24 @@ pub async fn get_capture_image(
         "image/jpeg"
     };
     Ok(([(header::CONTENT_TYPE, mime)], bytes))
+}
+
+pub async fn list_batches(auth: AuthUser) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let batches = cdb.list_batches();
+    Ok(Json(json!({ "success": true, "batches": batches })))
+}
+
+pub async fn remove_batch(
+    auth: AuthUser,
+    Path(batch): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let (removed_entries, removed_copies) = cdb.remove_batch(&batch)?;
+    Ok(Json(json!({
+        "success": true,
+        "batch": batch,
+        "removed_entries": removed_entries,
+        "removed_copies": removed_copies,
+    })))
 }

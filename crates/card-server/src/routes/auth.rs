@@ -1,10 +1,10 @@
 use crate::auth::{
-    clear_session_cookie_header, extract_session_cookie, generate_token, hash_password, hash_token,
-    session_cookie_header, validate_username, verify_password, ApiError, AuthUser,
-    SESSION_TTL_SECS,
+    clear_session_cookie_header, extract_bearer_token, extract_session_cookie, generate_token,
+    hash_password, hash_token, session_cookie_header, validate_username, verify_password, ApiError,
+    AuthUser, SESSION_TTL_SECS,
 };
 use crate::state::AppState;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
@@ -35,15 +35,22 @@ pub async fn status(
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let count = st.db.user_count()?;
-    let user = if let Some(raw) = extract_session_cookie(&headers) {
-        st.db.validate_session(&hash_token(&raw))?
+    let (user, via_api_token, api_allow_writes) = if let Some(raw) = extract_session_cookie(&headers) {
+        (st.db.validate_session(&hash_token(&raw))?, false, true)
+    } else if let Some(raw) = extract_bearer_token(&headers) {
+        match st.db.resolve_api_token(&hash_token(&raw))? {
+            Some((u, w)) => (Some(u), true, w),
+            None => (None, false, false),
+        }
     } else {
-        None
+        (None, false, false)
     };
     Ok(Json(json!({
         "needs_bootstrap": count == 0,
         "authenticated": user.is_some(),
         "user": user,
+        "via_api_token": via_api_token,
+        "api_allow_writes": api_allow_writes,
     })))
 }
 
@@ -165,6 +172,9 @@ pub async fn change_password(
     auth: AuthUser,
     Json(req): Json<ChangePasswordReq>,
 ) -> Result<impl IntoResponse, ApiError> {
+    if auth.via_api_token {
+        return Err(ApiError::forbidden("Password changes require a browser session"));
+    }
     let cur = st
         .db
         .find_user_by_username(&auth.user.username)?
@@ -188,4 +198,64 @@ pub async fn change_password(
     );
     let _ = auth.token_hash;
     Ok((StatusCode::OK, headers, Json(json!({ "success": true }))))
+}
+
+// ---- Per-User API Tokens (MCP / scripts) ----
+
+#[derive(Debug, Deserialize)]
+pub struct CreateApiTokenReq {
+    pub label: Option<String>,
+    #[serde(default)]
+    pub allow_writes: bool,
+}
+
+pub async fn list_api_tokens(
+    State(st): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl IntoResponse, ApiError> {
+    if auth.via_api_token {
+        return Err(ApiError::forbidden("Token management requires a browser session"));
+    }
+    let tokens = st.db.list_api_tokens(&auth.user.id)?;
+    Ok(Json(json!({ "success": true, "tokens": tokens })))
+}
+
+pub async fn create_api_token(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<CreateApiTokenReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    if auth.via_api_token {
+        return Err(ApiError::forbidden("Token management requires a browser session"));
+    }
+    let label = req
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("MCP Assistant");
+    let raw_token = format!("csapi_{}", generate_token());
+    let info = st
+        .db
+        .create_api_token(&hash_token(&raw_token), &auth.user.id, label, req.allow_writes)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "success": true,
+            "token": raw_token,
+            "info": info,
+        })),
+    ))
+}
+
+pub async fn revoke_api_token(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    if auth.via_api_token {
+        return Err(ApiError::forbidden("Token management requires a browser session"));
+    }
+    st.db.revoke_api_token(&id, &auth.user.id)?;
+    Ok(Json(json!({ "success": true })))
 }

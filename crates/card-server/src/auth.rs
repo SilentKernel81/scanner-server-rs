@@ -89,6 +89,18 @@ pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+    let val = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let trimmed = val.trim();
+    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+        let tok = trimmed[7..].trim();
+        if !tok.is_empty() {
+            return Some(tok.to_string());
+        }
+    }
+    None
+}
+
 pub fn session_cookie_header(token: &str, max_age: i64) -> String {
     format!(
         "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
@@ -99,11 +111,13 @@ pub fn clear_session_cookie_header() -> String {
     format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
 }
 
-/// Axum extractor for any authenticated user (validates session cookie + active account).
+/// Axum extractor for any authenticated user (validates session cookie OR `Authorization: Bearer` API token).
 pub struct AuthUser {
     pub user: User,
     pub store: UserStore,
     pub token_hash: String,
+    pub via_api_token: bool,
+    pub api_allow_writes: bool,
 }
 
 /// Axum extractor requiring an authenticated admin user.
@@ -219,22 +233,52 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let app_state = AppState::from_ref(state);
-        let raw_token = extract_session_cookie(&parts.headers)
-            .ok_or_else(|| ApiError::unauthorized("Sign in required"))?;
-        let token_hash = hash_token(&raw_token);
-        let user = app_state
-            .db
-            .validate_session(&token_hash)
-            .map_err(|e| ApiError::internal(e.to_string()))?
-            .ok_or_else(|| ApiError::unauthorized("Invalid or expired session"))?;
-        let store = app_state
-            .user_store(&user.id)
-            .map_err(ApiError::internal)?;
-        Ok(AuthUser {
-            user,
-            store,
-            token_hash,
-        })
+        if let Some(raw_token) = extract_session_cookie(&parts.headers) {
+            let token_hash = hash_token(&raw_token);
+            let user = app_state
+                .db
+                .validate_session(&token_hash)
+                .map_err(|e| ApiError::internal(e.to_string()))?
+                .ok_or_else(|| ApiError::unauthorized("Invalid or expired session"))?;
+            let store = app_state
+                .user_store(&user.id)
+                .map_err(ApiError::internal)?;
+            return Ok(AuthUser {
+                user,
+                store,
+                token_hash,
+                via_api_token: false,
+                api_allow_writes: true,
+            });
+        }
+        if let Some(raw_bearer) = extract_bearer_token(&parts.headers) {
+            let token_hash = hash_token(&raw_bearer);
+            let (user, allow_writes) = app_state
+                .db
+                .resolve_api_token(&token_hash)
+                .map_err(|e| ApiError::internal(e.to_string()))?
+                .ok_or_else(|| ApiError::unauthorized("Invalid or revoked API token"))?;
+            let is_read_method = matches!(
+                parts.method,
+                axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+            );
+            if !is_read_method && !allow_writes {
+                return Err(ApiError::forbidden(
+                    "Read-only API token cannot modify data — create a token with deck edits enabled",
+                ));
+            }
+            let store = app_state
+                .user_store(&user.id)
+                .map_err(ApiError::internal)?;
+            return Ok(AuthUser {
+                user,
+                store,
+                token_hash,
+                via_api_token: true,
+                api_allow_writes: allow_writes,
+            });
+        }
+        Err(ApiError::unauthorized("Sign in required"))
     }
 }
 
@@ -247,6 +291,9 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let auth = AuthUser::from_request_parts(parts, state).await?;
+        if auth.via_api_token {
+            return Err(ApiError::forbidden("Admin actions require a browser session"));
+        }
         if auth.user.role != Role::Admin {
             return Err(ApiError::forbidden("Admin privileges required"));
         }

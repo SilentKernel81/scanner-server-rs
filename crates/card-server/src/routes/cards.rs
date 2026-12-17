@@ -1,4 +1,6 @@
 use crate::auth::{AdminUser, ApiError, AuthUser};
+use crate::collection_db::CollectionDb;
+use crate::prices::{self, AutoScheduleConfig};
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
@@ -129,5 +131,88 @@ pub async fn admin_index_update(
         "started": started,
         "index": st.reading.health(),
         "sync": st.index_updater.status(),
+    })))
+}
+
+pub async fn get_price_source(
+    State(st): State<AppState>,
+    _auth: AuthUser,
+) -> impl IntoResponse {
+    let active = prices::active_price_source(&st.db);
+    Json(json!({
+        "success": true,
+        "source": active,
+        "choices": prices::PRICE_SOURCES,
+        "shops": st.shop_prices.stats(),
+        "sync": st.price_updater.status(),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetPriceSourceReq {
+    pub source: String,
+}
+
+pub async fn admin_set_price_source(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+    Json(req): Json<SetPriceSourceReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let active = prices::save_price_source(&st.db, &req.source).map_err(ApiError::bad_request)?;
+    // Reprice every user's collection immediately using the new active source
+    let mut updated_total = 0usize;
+    if let Ok(users) = st.db.list_users() {
+        for u in users {
+            if let Ok(store) = st.user_store(&u.id) {
+                if let Ok(cdb) = CollectionDb::open(&store.collection_db()) {
+                    if let Ok(n) = cdb.reprice_all(&st.cards_db, &st.shop_prices, active.id) {
+                        updated_total += n;
+                    }
+                }
+            }
+        }
+    }
+    Ok(Json(json!({
+        "success": true,
+        "source": active,
+        "repriced_entries": updated_total,
+    })))
+}
+
+pub async fn admin_update_prices(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> Result<impl IntoResponse, ApiError> {
+    let started = st
+        .price_updater
+        .trigger(st.shop_prices.clone(), st.cards_db.clone())
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({
+        "success": true,
+        "started": started,
+        "sync": st.price_updater.status(),
+    })))
+}
+
+pub async fn admin_get_schedules(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> impl IntoResponse {
+    let schedules = AutoScheduleConfig::load(&st.db);
+    Json(json!({
+        "success": true,
+        "schedules": schedules,
+    }))
+}
+
+pub async fn admin_update_schedules(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+    Json(cfg): Json<AutoScheduleConfig>,
+) -> Result<impl IntoResponse, ApiError> {
+    cfg.save(&st.db).map_err(ApiError::internal)?;
+    Ok(Json(json!({
+        "success": true,
+        "schedules": cfg,
     })))
 }

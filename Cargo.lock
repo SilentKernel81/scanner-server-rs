@@ -316,6 +316,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "card-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "card-server",
+ "clap",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "card-ocr"
 version = "0.1.0"
 dependencies = [
@@ -340,6 +355,7 @@ dependencies = [
  "card-ocr",
  "chrono",
  "clap",
+ "flate2",
  "futures-util",
  "hex",
  "image",

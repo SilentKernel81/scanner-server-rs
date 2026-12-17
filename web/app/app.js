@@ -3,7 +3,7 @@
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmtMoney = (v) => (v == null || isNaN(v)) ? '—' : '$' + Number(v).toFixed(2);
+const fmtMoney = (v, sym = null) => (v == null || isNaN(v)) ? '—' : (sym || S.priceSymbol || '$') + Number(v).toFixed(2);
 
 async function api(url, opts = {}) {
   const res = await fetch(url, {
@@ -159,6 +159,9 @@ const S = {
   page: 1,
   sort: localStorage.getItem('cs_sort') || 'added',
   sellRate: Number(localStorage.getItem('cs_sellrate') ?? 70),
+  priceSymbol: '$',
+  priceSource: null,
+  batches: [],
   filters: {
     text: '',
     not: false,
@@ -173,6 +176,7 @@ const S = {
     finishes: new Set(),
     locations: new Set(),
     tags: new Set(),
+    batch: '',
   },
   // Decks
   decks: [],
@@ -196,7 +200,7 @@ function switchTab(tab) {
   document.querySelectorAll('nav.main-nav button[data-tab]').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === tab);
   });
-  ['scanner', 'collection', 'decks', 'sharing', 'admin'].forEach((t) => {
+  ['scanner', 'collection', 'decks', 'trades', 'sharing', 'admin'].forEach((t) => {
     const el = $('tab-' + t);
     if (el) el.hidden = (t !== tab);
   });
@@ -207,8 +211,9 @@ function switchTab(tab) {
     refreshScannedNotice();
   }
   if (tab === 'decks') { loadDecks(); }
-  if (tab === 'sharing') { loadShares(); loadStationTokens(); }
-  if (tab === 'admin') { loadAdminUsers(); loadCatalogStatus(); loadVisionAiConfig(); }
+  if (tab === 'trades') { loadTrades(); }
+  if (tab === 'sharing') { loadShares(); loadStationTokens(); loadApiTokens(); }
+  if (tab === 'admin') { loadAdminUsers(); loadCatalogStatus(); loadVisionAiConfig(); loadAdminPrices(); loadAdminSchedules(); }
 }
 
 document.querySelectorAll('nav.main-nav button[data-tab]').forEach((btn) => {
@@ -261,8 +266,13 @@ async function loadCollection(force = false) {
     const res = await api(`/api/collection?area=${encodeURIComponent(S.area)}&limit=0`);
     S.allItems = res.items || [];
     if (res.arena) S.arenaSummary = res.arena;
+    if (res.price_source) {
+      S.priceSource = res.price_source;
+      S.priceSymbol = res.price_source.symbol || '$';
+    }
     S.colLoaded = true;
     S.selectedIds.clear();
+    if (S.area === 'paper') loadBatches();
     // Also ensure decks list is cached for "Add to deck" controls
     if (!S.decks.length) {
       api('/api/decks').then((d) => { S.decks = d.decks || []; }).catch(() => {});
@@ -500,6 +510,7 @@ function applyFiltersAndRender() {
       const itTags = (it.tags || '').split(',').map((s) => s.trim()).filter(Boolean);
       if (!itTags.some((t) => f.tags.has(t))) return false;
     }
+    if (f.batch && !(it.batches || []).includes(f.batch)) return false;
     return true;
   });
 
@@ -545,6 +556,9 @@ function renderActiveChips() {
   for (const [label, set] of [['Type', f.types], ['Rarity', f.rarities], ['Set', f.sets], ['Finish', f.finishes], ['Loc', f.locations], ['Tag', f.tags]]) {
     for (const v of set) chips.push({ lbl: `${label}: ${v}`, clear: () => { set.delete(v); rebuildFilterDropdowns(); } });
   }
+  if (f.batch) {
+    chips.push({ lbl: `Batch: ${f.batch}`, clear: () => { f.batch = ''; if ($('f-batch')) $('f-batch').value = ''; updateBatchRemoveBtn(); } });
+  }
   el.hidden = false;
   el.innerHTML = '';
   if (!chips.length) {
@@ -573,12 +587,18 @@ function renderCollectionSummary() {
     return;
   }
   const totalVal = S.filteredItems.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 0), 0);
+  const totalBuy = S.filteredItems.reduce((a, i) => a + (i.buylist_usd || 0) * (i.quantity || 0), 0);
   const sellHtml = S.sellRate > 0
     ? ` &middot; <span class="summary-metric">${S.sellRate}%: <span class="val">${fmtMoney(totalVal * S.sellRate / 100)}</span></span>`
     : '';
+  const buyHtml = totalBuy > 0
+    ? ` &middot; <span class="summary-metric" title="Card Kingdom buylist offers">Buylist: <span class="val">${fmtMoney(totalBuy, '$')}</span></span>`
+    : '';
+  const srcNote = S.priceSource && S.priceSource.id !== 'scryfall_usd'
+    ? ` <span class="muted">(${esc(S.priceSource.label)})</span>` : '';
   $('col-summary').innerHTML =
     `<span class="summary-metric">${countTxt}</span>` +
-    ` &middot; <span class="summary-metric">Market: <span class="val">${fmtMoney(totalVal)}</span></span>` + sellHtml;
+    ` &middot; <span class="summary-metric">Market: <span class="val">${fmtMoney(totalVal)}</span>${srcNote}</span>` + sellHtml + buyHtml;
 }
 
 function updateBulkBar() {
@@ -641,6 +661,9 @@ function renderCollection() {
       const extraTags = [];
       if (!isArena && it.location) extraTags.push(`<span class="mini-tag">${esc(it.location)}</span>`);
       for (const dn of (it.decks || []).slice(0, 2)) extraTags.push(`<span class="mini-tag deck">${esc(dn)}</span>`);
+      if (!isArena && it.trades && it.trades.length) {
+        extraTags.push(`<span class="mini-tag trade" title="Held in open trade: ${esc(it.trades.join(', '))}">Trade &times;${it.held_quantity || 1}</span>`);
+      }
       if (!isArena && it.tags) {
         for (const tg of it.tags.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 2)) {
           extraTags.push(`<span class="mini-tag">#${esc(tg)}</span>`);
@@ -702,6 +725,7 @@ function renderCollection() {
       const locDecks = [
         (!isArena && it.location) ? `<span class="mini-tag">${esc(it.location)}</span>` : '',
         ...(it.decks || []).slice(0, 2).map((d) => `<span class="mini-tag deck">${esc(d)}</span>`),
+        (!isArena && it.trades && it.trades.length) ? `<span class="mini-tag trade">Trade &times;${it.held_quantity || 1}</span>` : '',
       ].filter(Boolean).join(' ');
       const total = it.price_usd != null ? fmtMoney(it.price_usd * it.quantity) : '—';
       tr.innerHTML = `
@@ -755,14 +779,13 @@ function renderCollection() {
 async function stepQty(it, delta) {
   const next = (it.quantity || 1) + delta;
   if (next <= 0) {
-    if (!confirm(`Remove "${it.card_name}" from your collection?`)) return;
-    await api('/api/collection/' + it.id, { method: 'DELETE' });
-    S.allItems = S.allItems.filter((x) => x.id !== it.id);
-    S.selectedIds.delete(it.id);
-    toast(`Removed ${it.card_name}`);
+    queueUndoDelete([it]);
+    return;
   } else {
-    const res = await api('/api/collection/' + it.id, { method: 'PATCH', body: JSON.stringify({ quantity: next }) });
-    Object.assign(it, res.item);
+    try {
+      const res = await api('/api/collection/' + it.id, { method: 'PATCH', body: JSON.stringify({ quantity: next }) });
+      Object.assign(it, res.item);
+    } catch (e) { toast(e.message, true); return; }
   }
   rebuildFilterDropdowns();
   applyFiltersAndRender();
@@ -938,6 +961,8 @@ async function openCardModal(it) {
             <div style="font-weight:600;color:var(--text-strong)">${esc(it.type_line || '')}</div>
             ${it.oracle_text ? `<div class="oracle-box">${esc(it.oracle_text)}</div>` : ''}
             ${it.decks && it.decks.length ? `<div class="row" style="margin:0.5rem 0"><span class="muted">In decks:</span> ${it.decks.map((d) => `<span class="mini-tag deck">${esc(d)}</span>`).join('')}</div>` : ''}
+            ${it.trades && it.trades.length ? `<div class="row" style="margin:0.4rem 0"><span class="muted">Open trade hold (&times;${it.held_quantity || 1}):</span> ${it.trades.map((t) => `<span class="mini-tag trade">${esc(t)}</span>`).join('')}</div>` : ''}
+            ${it.buylist_usd != null ? `<div class="muted" style="font-size:0.8rem;margin:0.3rem 0">Card Kingdom Buylist: <strong style="color:var(--accent-ink)">${fmtMoney(it.buylist_usd, '$')}</strong> / copy</div>` : ''}
 
             <div class="form-grid" style="margin-top:0.75rem">
               <div class="field"><label>Quantity</label><input type="number" id="m-qty" min="1" value="${it.quantity}"></div>
@@ -954,6 +979,7 @@ async function openCardModal(it) {
 
             <div class="row" style="margin-top:0.9rem">
               <button class="primary" id="m-save">Save Changes</button>
+              <button class="sm" id="m-trade">Set Aside for Trade</button>
               <button class="danger" id="m-del">Delete Entry</button>
               <span class="spacer"></span>
               ${S.decks.length ? `<select id="m-deck" style="max-width:170px">${deckOpts}</select><button class="sm" id="m-add-deck">+ Deck</button>` : ''}
@@ -1005,17 +1031,18 @@ async function openCardModal(it) {
     } catch (e) { toast(e.message, true); }
   };
 
+  $('m-trade').onclick = async () => {
+    close();
+    await promptAddToTrade([it.id]);
+  };
+
   $('m-del').onclick = async () => {
-    if (!confirm(`Delete ${it.card_name} from your collection?`)) return;
-    try {
-      await api('/api/collection/' + it.id, { method: 'DELETE' });
-      S.allItems = S.allItems.filter((x) => x.id !== it.id);
-      S.selectedIds.delete(it.id);
-      rebuildFilterDropdowns();
-      applyFiltersAndRender();
-      toast('Deleted entry');
-      close();
-    } catch (e) { toast(e.message, true); }
+    if (it.held_quantity > 0) {
+      toast(`Held in open trade (${(it.trades || []).join(', ')}) — cancel or reduce the trade first`, true);
+      return;
+    }
+    close();
+    queueUndoDelete([it]);
   };
 
   if ($('m-add-deck')) {
@@ -1196,8 +1223,10 @@ async function openBackupsModal() {
           <h2>Personal Collection Backups</h2>
           <button class="ghost" id="m-close">&times; Close</button>
         </div>
-        <div class="row" style="margin-bottom:0.85rem">
+        <div class="row" style="margin-bottom:0.85rem;flex-wrap:wrap">
           <button class="primary" id="bk-create">Create Snapshot Now</button>
+          <button id="bk-upload-btn">Upload &amp; Restore (.db)</button>
+          <input type="file" id="bk-upload-input" accept=".db,.sqlite,.sqlite3" hidden>
           <span class="muted">Online SQLite snapshot of your collection &amp; decks.</span>
         </div>
         <div id="bk-list"><div class="muted">Loading...</div></div>
@@ -1211,39 +1240,66 @@ async function openBackupsModal() {
     const res = await api('/api/backups');
     const el = $('bk-list');
     if (!res.backups.length) { el.innerHTML = '<div class="muted">No backups yet.</div>'; return; }
-    el.innerHTML = res.backups.map((b) => `
-      <div class="row-between" style="padding:0.5rem 0;border-bottom:1px solid var(--border)">
-        <div>
+    el.innerHTML = res.backups.map((b) => {
+      const kb = ((b.bytes ?? b.size_bytes ?? 0) / 1024).toFixed(1);
+      const counts = b.cards != null ? ` · ${b.cards.toLocaleString()} cards, ${b.decks || 0} decks` : '';
+      return `
+      <div class="row-between" style="padding:0.55rem 0;border-bottom:1px solid var(--border)">
+        <div style="min-width:0">
           <div style="font-weight:700">${esc(b.id)}</div>
-          <div class="muted">${(b.size_bytes / 1024).toFixed(1)} KB</div>
+          <div class="muted" style="font-size:0.78rem">${kb} KB${counts}${b.note ? ` · ${esc(b.note)}` : ''}</div>
         </div>
         <div class="row">
+          <a class="button sm" href="/api/backups/${encodeURIComponent(b.id)}/download" style="text-decoration:none;padding:0.28rem 0.55rem;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.78rem">Download</a>
           <button class="sm" data-restore="${esc(b.id)}">Restore</button>
           <button class="sm danger" data-del="${esc(b.id)}">Delete</button>
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
     el.querySelectorAll('[data-restore]').forEach((btn) => {
       btn.onclick = async () => {
         if (!confirm(`Restore backup ${btn.dataset.restore}? (A safety snapshot will be taken first.)`)) return;
-        await api(`/api/backups/${encodeURIComponent(btn.dataset.restore)}/restore`, { method: 'POST' });
-        toast('Backup restored!');
-        S.colLoaded = false;
-        loadCollection(true);
-        load();
+        try {
+          await api(`/api/backups/${encodeURIComponent(btn.dataset.restore)}/restore`, { method: 'POST' });
+          toast('Backup restored!');
+          S.colLoaded = false;
+          loadCollection(true);
+          load();
+        } catch (e) { toast(e.message, true); }
       };
     });
     el.querySelectorAll('[data-del]').forEach((btn) => {
       btn.onclick = async () => {
-        await api(`/api/backups/${encodeURIComponent(btn.dataset.del)}`, { method: 'DELETE' });
-        toast('Backup deleted');
-        load();
+        try {
+          await api(`/api/backups/${encodeURIComponent(btn.dataset.del)}`, { method: 'DELETE' });
+          toast('Backup deleted');
+          load();
+        } catch (e) { toast(e.message, true); }
       };
     });
   };
   $('bk-create').onclick = async () => {
-    await api('/api/backups', { method: 'POST', body: JSON.stringify({ label: 'manual' }) });
-    toast('Backup created');
-    load();
+    try {
+      await api('/api/backups', { method: 'POST', body: JSON.stringify({ note: 'Manual snapshot' }) });
+      toast('Backup created');
+      load();
+    } catch (e) { toast(e.message, true); }
+  };
+  $('bk-upload-btn').onclick = () => $('bk-upload-input').click();
+  $('bk-upload-input').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    ev.target.value = '';
+    if (!file) return;
+    if (!confirm(`Restore uploaded backup "${file.name}"? A safety snapshot of your current collection will be created first.`)) return;
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    try {
+      const res = await api('/api/backups/upload', { method: 'POST', body: fd });
+      toast(`Restored ${res.cards} cards & ${res.decks} decks from ${file.name}`);
+      S.colLoaded = false;
+      loadCollection(true);
+      load();
+    } catch (e) { toast(e.message, true); }
   };
   load();
 }
@@ -1293,9 +1349,12 @@ $('f-clear').onclick = () => {
     text: '', not: false, colors: new Set(), colorMode: 'and', notInDeck: false,
     priceMin: '', priceMax: '', types: new Set(), rarities: new Set(),
     sets: new Set(), finishes: new Set(), locations: new Set(), tags: new Set(),
+    batch: '',
   };
   $('f-search').value = ''; $('f-not').checked = false; $('f-not-in-deck').checked = false;
   $('f-pmin').value = ''; $('f-pmax').value = '';
+  if ($('f-batch')) $('f-batch').value = '';
+  updateBatchRemoveBtn();
   updateColorButtons();
   rebuildFilterDropdowns();
   S.page = 1;
@@ -1447,7 +1506,22 @@ $('bulk-deck').onclick = () => {
   const id = Number(prompt(`Enter Deck ID to add selected cards to:\n${list}`, String(S.decks[0].id)));
   if (id) runBulk('add_to_deck', { deck_id: id });
 };
-$('bulk-del').onclick = () => { if (confirm(`Delete ${S.selectedIds.size} selected entries permanently?`)) runBulk('delete'); };
+$('bulk-trade').onclick = () => {
+  const ids = [...S.selectedIds];
+  if (ids.length) promptAddToTrade(ids);
+};
+$('bulk-del').onclick = () => {
+  const ids = [...S.selectedIds];
+  if (!ids.length) return;
+  const items = S.allItems.filter((x) => S.selectedIds.has(x.id));
+  const held = items.filter((x) => x.held_quantity > 0);
+  if (held.length) {
+    toast(`${held[0].card_name} is held in an open trade — cancel or reduce the trade first`, true);
+    return;
+  }
+  S.selectedIds.clear();
+  queueUndoDelete(items);
+};
 
 // Close open multi-filter dropdowns when clicking outside
 document.addEventListener('click', (ev) => {
@@ -1582,12 +1656,42 @@ function renderDeckBuilder() {
   hero.style.backgroundImage = d.cover_image ? `url('${d.cover_image}')` : 'none';
   $('db-name').value = d.name;
   $('db-format').value = d.format;
+  if ($('db-exact-set')) $('db-exact-set').checked = !!d.exact_set;
   $('db-pips').innerHTML = renderColorPips(d.color_identity);
   const pct = d.card_count ? Math.round((d.owned_count / d.card_count) * 100) : 0;
   $('db-totals').innerHTML =
     `<strong>${d.card_count}</strong> cards &middot; <span class="owned-ok">${d.owned_count} owned (${pct}%)</span>` +
     (d.missing_count ? ` &middot; <span class="owned-miss">${d.missing_count} missing</span>` : '') +
     ` &middot; <strong style="color:var(--accent-ink)">${fmtMoney(det.total_value)}</strong>`;
+
+  // Format Legality badge & expandable issue list
+  const leg = det.legality;
+  const legBtn = $('db-legality-btn');
+  const legBox = $('db-legality-box');
+  if (legBtn && legBox) {
+    if (!leg) {
+      legBtn.hidden = true;
+      legBox.hidden = true;
+    } else {
+      legBtn.hidden = false;
+      legBtn.className = 'sm ' + (!leg.legal ? 'legality-bad' : (leg.warnings?.length ? 'legality-warn' : 'legality-ok'));
+      if (leg.legal && !(leg.warnings || []).length) {
+        legBtn.textContent = `Legal (${leg.format_label}) ✓`;
+      } else if (leg.legal) {
+        legBtn.textContent = `Legal (${leg.warnings.length} note${leg.warnings.length === 1 ? '' : 's'})`;
+      } else {
+        legBtn.textContent = `${leg.issues.length} Legality Issue${leg.issues.length === 1 ? '' : 's'}`;
+      }
+      const issHtml = (leg.issues || []).length
+        ? `<div style="color:#fca5a5;font-weight:700">Issues (${leg.format_label}):</div><ul>${leg.issues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`
+        : `<div style="color:var(--accent-ink);font-weight:700">Deck is legal for ${esc(leg.format_label)} (${leg.main_count} main${leg.commander_count ? ` + ${leg.commander_count} cmdr` : ''}${leg.side_count ? `, ${leg.side_count} side` : ''}).</div>`;
+      const warnHtml = (leg.warnings || []).length
+        ? `<div style="color:#fbbf24;font-weight:700;margin-top:0.35rem">Notes:</div><ul>${leg.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>`
+        : '';
+      legBox.innerHTML = issHtml + warnHtml;
+      legBox.hidden = leg.legal;
+    }
+  }
 
   // Mana Curve
   const buckets = [0, 0, 0, 0, 0, 0, 0, 0]; // 0,1,2,3,4,5,6,7+
@@ -1706,11 +1810,35 @@ async function adjustDeckCard(c, delta) {
 $('db-save-meta').onclick = async () => {
   await api('/api/decks/' + S.activeDeckId, {
     method: 'PATCH',
-    body: JSON.stringify({ name: $('db-name').value.trim(), format: $('db-format').value }),
+    body: JSON.stringify({
+      name: $('db-name').value.trim(),
+      format: $('db-format').value,
+      exact_set: $('db-exact-set') ? $('db-exact-set').checked : false,
+    }),
   });
   toast('Deck updated');
   openDeck(S.activeDeckId);
 };
+
+if ($('db-exact-set')) {
+  $('db-exact-set').onchange = async () => {
+    try {
+      await api('/api/decks/' + S.activeDeckId, {
+        method: 'PATCH',
+        body: JSON.stringify({ exact_set: $('db-exact-set').checked }),
+      });
+      toast($('db-exact-set').checked ? 'Matching exact printings only' : 'Matching any printing by card name');
+      openDeck(S.activeDeckId);
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+if ($('db-legality-btn')) {
+  $('db-legality-btn').onclick = () => {
+    const box = $('db-legality-box');
+    if (box) box.hidden = !box.hidden;
+  };
+}
 
 $('db-add-card').onclick = () => openQuickAddModal(async (c) => {
   const board = prompt('Add to board (main, commander, side):', 'main') || 'main';
@@ -2904,6 +3032,664 @@ $('btn-save-ai').onclick = async () => {
     loadVisionAiConfig();
   } catch (e) { toast(e.message, true); }
 };
+
+/* ============================================================================
+   SECTION B / C / D: UNDO TOAST, BATCHES, TRADES, PRECONS, MCP TOKENS, PRICES
+   ============================================================================ */
+
+/* ---- Deferred Delete with Undo Toast + Ctrl+Z ---- */
+let pendingUndoDelete = null;
+
+function flushPendingUndoDelete() {
+  if (!pendingUndoDelete) return;
+  const job = pendingUndoDelete;
+  pendingUndoDelete = null;
+  clearTimeout(job.timer);
+  job.toastEl?.remove();
+  const ids = job.items.map((x) => x.id);
+  const req = ids.length === 1
+    ? api('/api/collection/' + ids[0], { method: 'DELETE' })
+    : api('/api/collection/bulk', { method: 'POST', body: JSON.stringify({ ids, action: 'delete' }) });
+  req.catch((e) => {
+    toast(`Delete failed: ${e.message}`, true);
+    S.colLoaded = false;
+    loadCollection(true);
+  });
+}
+
+function undoLastDelete() {
+  if (!pendingUndoDelete) return false;
+  const job = pendingUndoDelete;
+  pendingUndoDelete = null;
+  clearTimeout(job.timer);
+  job.toastEl?.remove();
+  S.allItems = [...job.items, ...S.allItems];
+  rebuildFilterDropdowns();
+  applyFiltersAndRender();
+  toast(`Restored ${job.items.length} entr${job.items.length === 1 ? 'y' : 'ies'}`);
+  return true;
+}
+
+function queueUndoDelete(items) {
+  if (!items || !items.length) return;
+  flushPendingUndoDelete();
+  const idSet = new Set(items.map((x) => x.id));
+  S.allItems = S.allItems.filter((x) => !idSet.has(x.id));
+  for (const id of idSet) S.selectedIds.delete(id);
+  rebuildFilterDropdowns();
+  applyFiltersAndRender();
+
+  const stack = $('toast-stack');
+  const el = document.createElement('div');
+  el.className = 'toast undo-toast';
+  const label = items.length === 1 ? `Removed "${items[0].card_name}"` : `Removed ${items.length} entries`;
+  el.innerHTML = `<span>${esc(label)}</span><button class="sm primary">Undo</button>`;
+  el.querySelector('button').onclick = () => undoLastDelete();
+  if (stack) stack.appendChild(el);
+
+  pendingUndoDelete = {
+    items,
+    toastEl: el,
+    timer: setTimeout(() => flushPendingUndoDelete(), 5200),
+  };
+}
+
+document.addEventListener('keydown', (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !ev.shiftKey) {
+    const tag = (ev.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (S.activeTab === 'collection' && pendingUndoDelete) {
+      ev.preventDefault();
+      undoLastDelete();
+    }
+  }
+});
+
+/* ---- Import / Scan Batches ---- */
+async function loadBatches() {
+  try {
+    const res = await api('/api/collection/batches');
+    S.batches = res.batches || [];
+    const sel = $('f-batch');
+    if (!sel) return;
+    if (!S.batches.length) {
+      sel.hidden = true;
+      S.filters.batch = '';
+      updateBatchRemoveBtn();
+      return;
+    }
+    sel.hidden = false;
+    sel.innerHTML = `<option value="">All batches (${S.batches.length})</option>` +
+      S.batches.map((b) => `<option value="${esc(b.batch)}" ${S.filters.batch === b.batch ? 'selected' : ''}>${esc(b.batch)} (${b.total_copies})</option>`).join('');
+    updateBatchRemoveBtn();
+  } catch { /* ignore */ }
+}
+
+function updateBatchRemoveBtn() {
+  const btn = $('btn-remove-batch');
+  if (btn) btn.hidden = !S.filters.batch;
+}
+
+if ($('f-batch')) {
+  $('f-batch').onchange = () => {
+    S.filters.batch = $('f-batch').value;
+    updateBatchRemoveBtn();
+    S.page = 1;
+    applyFiltersAndRender();
+  };
+}
+if ($('btn-remove-batch')) {
+  $('btn-remove-batch').onclick = async () => {
+    const batch = S.filters.batch;
+    if (!batch) return;
+    if (!confirm(`Remove all cards added in batch "${batch}" from your collection?`)) return;
+    try {
+      const res = await api('/api/collection/batches/' + encodeURIComponent(batch), { method: 'DELETE' });
+      toast(`Removed batch "${batch}" (${res.removed_copies} copies)`);
+      S.filters.batch = '';
+      S.colLoaded = false;
+      loadCollection(true);
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+/* ---- Trades Tab & Spare-Card Finder ---- */
+const TRADES = {
+  sub: 'open',
+  open: [],
+  history: [],
+  preset: 'free',
+  spares: [],
+  selectedSpares: new Set(),
+};
+
+document.querySelectorAll('#trades-subtabs button').forEach((btn) => {
+  btn.onclick = () => {
+    TRADES.sub = btn.dataset.sub;
+    document.querySelectorAll('#trades-subtabs button').forEach((b) => b.classList.toggle('active', b === btn));
+    $('trades-panel-open').hidden = TRADES.sub !== 'open';
+    $('trades-panel-spares').hidden = TRADES.sub !== 'spares';
+    $('trades-panel-history').hidden = TRADES.sub !== 'history';
+    if (TRADES.sub === 'spares') loadSpares();
+  };
+});
+
+document.querySelectorAll('#spares-presets button').forEach((btn) => {
+  btn.onclick = () => {
+    TRADES.preset = btn.dataset.preset;
+    document.querySelectorAll('#spares-presets button').forEach((b) => b.classList.toggle('active', b === btn));
+    loadSpares();
+  };
+});
+
+if ($('btn-spares-refresh')) $('btn-spares-refresh').onclick = loadSpares;
+if ($('spares-sort')) $('spares-sort').onchange = loadSpares;
+if ($('spares-q')) $('spares-q').onkeydown = (e) => { if (e.key === 'Enter') loadSpares(); };
+if ($('spares-min')) $('spares-min').onchange = loadSpares;
+
+async function promptAddToTrade(ids, quantities = {}) {
+  const existing = TRADES.open.map((t) => t.name);
+  const hint = existing.length ? ` (existing: ${existing.join(', ')})` : '';
+  const name = prompt(`Trade name${hint}:`, existing[0] || 'Binder Trade');
+  if (!name || !name.trim()) return;
+  try {
+    const res = await api('/api/trades', {
+      method: 'POST',
+      body: JSON.stringify({ name: name.trim(), ids, quantities }),
+    });
+    toast(`Set aside ${res.added} card(s) in trade "${res.trade.name}"`);
+    S.colLoaded = false;
+    if (S.activeTab === 'collection') loadCollection(true);
+    if (S.activeTab === 'trades') { await loadTrades(); if (TRADES.sub === 'spares') loadSpares(); }
+  } catch (e) { toast(e.message, true); }
+}
+
+if ($('btn-spares-trade')) {
+  $('btn-spares-trade').onclick = async () => {
+    const ids = [...TRADES.selectedSpares];
+    if (!ids.length) return;
+    const quantities = {};
+    for (const sp of TRADES.spares) {
+      if (TRADES.selectedSpares.has(sp.inventory_id)) quantities[sp.inventory_id] = sp.spare_quantity;
+    }
+    await promptAddToTrade(ids, quantities);
+    TRADES.selectedSpares.clear();
+  };
+}
+
+async function loadTrades() {
+  try {
+    const res = await api('/api/trades');
+    TRADES.open = res.open || [];
+    TRADES.history = res.history || [];
+    if (res.price_source) {
+      S.priceSource = res.price_source;
+      S.priceSymbol = res.price_source.symbol || '$';
+    }
+    $('trades-open-badge').textContent = String(TRADES.open.length);
+    $('trades-hist-badge').textContent = String(TRADES.history.length);
+    const openVal = TRADES.open.reduce((a, t) => a + (t.total_value || 0), 0);
+    const openCopies = TRADES.open.reduce((a, t) => a + (t.total_copies || 0), 0);
+    $('trades-summary').textContent = TRADES.open.length
+      ? `${TRADES.open.length} open trade(s) · ${openCopies} cards held · ${fmtMoney(openVal)}`
+      : 'No cards currently held in open trades';
+    renderOpenTrades();
+    renderTradeHistory();
+    if (TRADES.sub === 'spares') loadSpares();
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderOpenTrades() {
+  const el = $('trades-open-list');
+  if (!TRADES.open.length) {
+    el.innerHTML = '<div class="empty-state">No open trades yet. Select cards in <b>Collection</b> or use <b>Find Spare Cards</b> to set cards aside for a trade.</div>';
+    return;
+  }
+  el.innerHTML = '';
+  for (const t of TRADES.open) {
+    const card = document.createElement('div');
+    card.className = 'trade-card';
+    card.innerHTML = `
+      <div class="trade-card-hdr">
+        <div>
+          <strong style="font-size:1.05rem">${esc(t.name)}</strong>
+          <span class="pill warn" style="margin-left:0.4rem">OPEN HOLD</span>
+          <span class="muted" style="margin-left:0.5rem">${t.total_copies} copies · <strong style="color:var(--accent-ink)">${fmtMoney(t.total_value)}</strong></span>
+        </div>
+        <div class="row">
+          <button class="sm" data-rename="${t.id}">Rename</button>
+          <a class="sm" href="/api/trades/${t.id}/export" style="text-decoration:none;padding:0.28rem 0.55rem;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.78rem">Export CSV</a>
+          <button class="sm danger" data-cancel="${t.id}">Cancel Hold</button>
+          <button class="sm primary" data-confirm="${t.id}">Confirm Trade</button>
+        </div>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>Card</th><th>Set</th><th>Finish</th><th>Location</th><th class="num">Trade Qty</th><th class="num">Unit</th><th class="num">Total</th></tr></thead>
+        <tbody>${t.cards.map((c) => `
+          <tr>
+            <td><strong>${esc(c.card_name)}</strong></td>
+            <td>${esc((c.set_code || '').toUpperCase())} #${esc(c.card_number || '')}</td>
+            <td>${esc(c.finish)}</td>
+            <td>${esc(c.location || '—')}</td>
+            <td class="num">
+              <div class="qty-stepper">
+                <button data-tdec="${t.id}:${c.inventory_id}:${c.quantity}">−</button>
+                <span>${c.quantity}</span>
+                <button data-tinc="${t.id}:${c.inventory_id}:${c.quantity}">+</button>
+              </div>
+            </td>
+            <td class="num">${fmtMoney(c.price_usd)}</td>
+            <td class="num" style="color:var(--accent-ink);font-weight:700">${fmtMoney((c.price_usd || 0) * c.quantity)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+    card.querySelector(`[data-rename="${t.id}"]`).onclick = async () => {
+      const next = prompt('Rename trade:', t.name);
+      if (!next || !next.trim()) return;
+      try {
+        await api('/api/trades/' + t.id, { method: 'PUT', body: JSON.stringify({ name: next.trim() }) });
+        toast('Trade renamed');
+        loadTrades();
+      } catch (e) { toast(e.message, true); }
+    };
+    card.querySelector(`[data-cancel="${t.id}"]`).onclick = async () => {
+      if (!confirm(`Cancel open trade "${t.name}" and release all held cards?`)) return;
+      try {
+        await api(`/api/trades/${t.id}?action=cancel`, { method: 'DELETE' });
+        toast('Trade cancelled; cards released');
+        S.colLoaded = false;
+        loadTrades();
+      } catch (e) { toast(e.message, true); }
+    };
+    card.querySelector(`[data-confirm="${t.id}"]`).onclick = async () => {
+      if (!confirm(`Confirm trade "${t.name}"?\nThis will deduct ${t.total_copies} card(s) (${fmtMoney(t.total_value)}) from your collection and archive the trade.`)) return;
+      try {
+        await api(`/api/trades/${t.id}/confirm`, { method: 'POST', body: JSON.stringify({ fingerprint: t.fingerprint }) });
+        toast(`Confirmed trade "${t.name}"`);
+        S.colLoaded = false;
+        loadTrades();
+      } catch (e) { toast(e.message, true); loadTrades(); }
+    };
+    card.querySelectorAll('[data-tdec]').forEach((b) => {
+      b.onclick = async () => {
+        const [tid, iid, cur] = b.dataset.tdec.split(':').map(Number);
+        try {
+          await api(`/api/trades/${tid}/cards/${iid}`, { method: 'PUT', body: JSON.stringify({ quantity: cur - 1 }) });
+          S.colLoaded = false;
+          loadTrades();
+        } catch (e) { toast(e.message, true); }
+      };
+    });
+    card.querySelectorAll('[data-tinc]').forEach((b) => {
+      b.onclick = async () => {
+        const [tid, iid, cur] = b.dataset.tinc.split(':').map(Number);
+        try {
+          await api(`/api/trades/${tid}/cards/${iid}`, { method: 'PUT', body: JSON.stringify({ quantity: cur + 1 }) });
+          S.colLoaded = false;
+          loadTrades();
+        } catch (e) { toast(e.message, true); }
+      };
+    });
+    el.appendChild(card);
+  }
+}
+
+function renderTradeHistory() {
+  const el = $('trades-history-list');
+  if (!TRADES.history.length) {
+    el.innerHTML = '<div class="empty-state">No confirmed trades in history yet.</div>';
+    return;
+  }
+  el.innerHTML = '';
+  for (const t of TRADES.history) {
+    const card = document.createElement('div');
+    card.className = 'trade-card';
+    card.innerHTML = `
+      <div class="trade-card-hdr">
+        <div>
+          <strong>${esc(t.name)}</strong>
+          <span class="pill" style="margin-left:0.4rem">CONFIRMED</span>
+          <span class="muted" style="margin-left:0.5rem">${esc(t.closed_at || t.created_at)} · ${t.total_copies} copies · <strong style="color:var(--accent-ink)">${fmtMoney(t.total_value)}</strong></span>
+        </div>
+        <div class="row">
+          <a class="sm" href="/api/trades/${t.id}/export" style="text-decoration:none;padding:0.28rem 0.55rem;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.78rem">Export CSV</a>
+          <button class="sm danger" data-forget="${t.id}">Forget</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:0.84rem">${t.cards.map((c) => `${c.quantity}× ${esc(c.card_name)} (${esc((c.set_code || '').toUpperCase())})`).join(' · ')}</div>`;
+    card.querySelector(`[data-forget="${t.id}"]`).onclick = async () => {
+      if (!confirm(`Delete "${t.name}" from trade history?`)) return;
+      try {
+        await api(`/api/trades/${t.id}?action=forget`, { method: 'DELETE' });
+        toast('Removed from history');
+        loadTrades();
+      } catch (e) { toast(e.message, true); }
+    };
+    el.appendChild(card);
+  }
+}
+
+async function loadSpares() {
+  const q = $('spares-q')?.value.trim() || '';
+  const minP = $('spares-min')?.value.trim() || '';
+  const sort = $('spares-sort')?.value || 'value';
+  const params = new URLSearchParams({ preset: TRADES.preset, sort });
+  if (q) params.set('q', q);
+  if (minP) params.set('min_price', minP);
+  try {
+    const res = await api('/api/trades/spares?' + params.toString());
+    TRADES.spares = res.items || [];
+    TRADES.selectedSpares.clear();
+    $('spares-summary').textContent = `${res.count} entries · ${res.total_copies} spare copies · ${fmtMoney(res.total_value)}`;
+    $('btn-spares-trade').disabled = true;
+    renderSpares();
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderSpares() {
+  const el = $('spares-list');
+  if (!TRADES.spares.length) {
+    el.innerHTML = '<div class="empty-state">No spare cards match this preset &amp; filter.</div>';
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'panel table-wrap';
+  wrap.innerHTML = `<table class="data-table">
+    <thead><tr>
+      <th style="width:28px"><input type="checkbox" id="spares-chk-all"></th>
+      <th>Card</th><th>Set</th><th>Location</th>
+      <th class="num">Spare / Own</th><th class="num">Price</th><th class="num">Buylist</th><th class="num">Total</th>
+    </tr></thead><tbody></tbody></table>`;
+  const tbody = wrap.querySelector('tbody');
+  for (const sp of TRADES.spares) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><input type="checkbox" data-spid="${sp.inventory_id}"></td>
+      <td><strong>${esc(sp.card_name)}</strong> <span class="muted" style="font-size:0.75rem">${esc(sp.finish !== 'regular' ? sp.finish : '')}</span></td>
+      <td>${esc((sp.set_code || '').toUpperCase())} #${esc(sp.card_number || '')}</td>
+      <td>${esc(sp.location || '—')}</td>
+      <td class="num"><strong>${sp.spare_quantity}</strong> <span class="muted">/ ${sp.total_quantity}</span></td>
+      <td class="num">${fmtMoney(sp.price_usd)}</td>
+      <td class="num">${sp.buylist_usd != null ? fmtMoney(sp.buylist_usd, '$') : '—'}</td>
+      <td class="num" style="color:var(--accent-ink);font-weight:700">${fmtMoney(sp.total_value)}</td>`;
+    if (sp.image_uri) {
+      tr.onmouseenter = (ev) => showHoverPreview(sp.image_uri, ev);
+      tr.onmouseleave = hideHoverPreview;
+    }
+    const cb = tr.querySelector('input');
+    cb.onchange = () => {
+      if (cb.checked) TRADES.selectedSpares.add(sp.inventory_id);
+      else TRADES.selectedSpares.delete(sp.inventory_id);
+      $('btn-spares-trade').disabled = TRADES.selectedSpares.size === 0;
+    };
+    tbody.appendChild(tr);
+  }
+  wrap.querySelector('#spares-chk-all').onchange = (ev) => {
+    const checked = ev.target.checked;
+    TRADES.selectedSpares.clear();
+    tbody.querySelectorAll('input[data-spid]').forEach((cb) => {
+      cb.checked = checked;
+      if (checked) TRADES.selectedSpares.add(Number(cb.dataset.spid));
+    });
+    $('btn-spares-trade').disabled = TRADES.selectedSpares.size === 0;
+  };
+  el.innerHTML = '';
+  el.appendChild(wrap);
+}
+
+/* ---- "What Can I Build?" (Precons & Archetypes Modal) ---- */
+if ($('btn-deck-ideas')) {
+  $('btn-deck-ideas').onclick = () => openDeckIdeasModal();
+}
+
+async function openDeckIdeasModal() {
+  const root = $('modal-root');
+  const defaultKind = S.deckKind === 'arena' ? 'arena' : 'paper';
+  root.innerHTML = `
+    <div class="modal-backdrop" id="modal-bg">
+      <div class="modal">
+        <div class="modal-hdr">
+          <h2>What Can I Build? (Precons &amp; Archetypes)</h2>
+          <button class="ghost" id="m-close">&times; Close</button>
+        </div>
+        <div class="row" style="margin-bottom:0.5rem">
+          <select id="ideas-kind">
+            <option value="paper" ${defaultKind === 'paper' ? 'selected' : ''}>Match Physical Collection</option>
+            <option value="arena" ${defaultKind === 'arena' ? 'selected' : ''}>Match MTG Arena Collection</option>
+          </select>
+          <select id="ideas-fmt">
+            <option value="all">All formats</option>
+            <option value="commander">Commander</option>
+            <option value="standard">Standard</option>
+            <option value="modern">Modern</option>
+            <option value="pauper">Pauper</option>
+          </select>
+          <input type="search" id="ideas-q" placeholder="Filter precon or theme..." style="flex:1;min-width:160px">
+          <button class="sm primary" id="ideas-go">Match</button>
+        </div>
+        <div class="precon-grid" id="ideas-grid"><div class="muted">Scoring precons against your collection...</div></div>
+      </div>
+    </div>`;
+  const close = () => { root.innerHTML = ''; };
+  $('m-close').onclick = close;
+  $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
+
+  const loadIdeas = async () => {
+    const kind = $('ideas-kind').value;
+    const fmt = $('ideas-fmt').value;
+    const q = $('ideas-q').value.trim();
+    const params = new URLSearchParams({ kind, format: fmt });
+    if (q) params.set('q', q);
+    try {
+      const res = await api('/api/decks/ideas?' + params.toString());
+      const grid = $('ideas-grid');
+      if (!res.ideas.length) { grid.innerHTML = '<div class="muted">No precons match that filter.</div>'; return; }
+      grid.innerHTML = '';
+      for (const p of res.ideas) {
+        const pct = Math.round(p.owned_percent || 0);
+        const wc = p.missing_wildcards || {};
+        const costTxt = kind === 'arena'
+          ? `Need WC: M:${wc.mythic || 0} R:${wc.rare || 0} U:${wc.uncommon || 0} C:${wc.common || 0}`
+          : (p.missing_value_usd != null ? `Missing est: ${fmtMoney(p.missing_value_usd, '$')}` : '');
+        const card = document.createElement('div');
+        card.className = 'precon-card';
+        card.innerHTML = `
+          <div class="row-between">
+            <strong style="font-size:0.95rem">${esc(p.name)}</strong>
+            <span>${renderColorPips(p.colors)}</span>
+          </div>
+          <div class="row" style="gap:0.35rem">
+            <span class="pill muted">${esc(p.format)}</span>
+            <span class="pill muted">${esc(p.set_code)}</span>
+            <span class="pill ${pct >= 60 ? '' : 'warn'}">${pct}% owned</span>
+          </div>
+          <div class="muted" style="font-size:0.8rem">${esc(p.description)}</div>
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <div class="row-between muted" style="font-size:0.78rem">
+            <span>${p.owned_cards}/${p.total_cards} owned (${p.missing_cards} missing)</span>
+            <span>${esc(costTxt)}</span>
+          </div>
+          <div class="row" style="margin-top:0.25rem">
+            <button class="sm primary" data-build="${esc(p.id)}" style="width:100%">+ Build This Deck</button>
+          </div>`;
+        card.querySelector('[data-build]').onclick = async () => {
+          try {
+            const created = await api('/api/decks/from-precon', {
+              method: 'POST',
+              body: JSON.stringify({ precon_id: p.id, kind }),
+            });
+            toast(`Created deck "${created.deck.name}"`);
+            close();
+            await loadDecks();
+            openDeck(created.deck.id);
+          } catch (e) { toast(e.message, true); }
+        };
+        grid.appendChild(card);
+      }
+    } catch (e) { toast(e.message, true); }
+  };
+  $('ideas-go').onclick = loadIdeas;
+  $('ideas-kind').onchange = loadIdeas;
+  $('ideas-fmt').onchange = loadIdeas;
+  $('ideas-q').onkeydown = (e) => { if (e.key === 'Enter') loadIdeas(); };
+  loadIdeas();
+}
+
+/* ---- AI Assistant (MCP) API Tokens ---- */
+async function loadApiTokens() {
+  try {
+    const res = await api('/api/api-tokens');
+    const el = $('api-tokens-list');
+    if (!el) return;
+    const active = (res.tokens || []).filter((t) => !t.revoked_at);
+    if (!active.length) { el.innerHTML = '<div class="muted">No API tokens created yet.</div>'; return; }
+    el.innerHTML = active.map((t) => {
+      const dt = t.created_at ? new Date(t.created_at * 1000).toLocaleString() : '';
+      return `<div class="row-between" style="padding:0.5rem 0;border-bottom:1px solid var(--border)">
+        <div>
+          <strong>${esc(t.label || 'MCP Assistant')}</strong>
+          <span class="pill ${t.allow_writes ? 'warn' : ''}">${t.allow_writes ? 'Read + Deck Edits' : 'Read-Only'}</span>
+          ${dt ? `<div class="muted" style="font-size:0.75rem">Created ${esc(dt)}</div>` : ''}
+        </div>
+        <button class="sm danger" data-rev-api="${esc(t.id)}">Revoke</button>
+      </div>`;
+    }).join('');
+    el.querySelectorAll('[data-rev-api]').forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await api('/api/api-tokens/' + encodeURIComponent(b.dataset.revApi), { method: 'DELETE' });
+          toast('API token revoked');
+          loadApiTokens();
+        } catch (e) { toast(e.message, true); }
+      };
+    });
+  } catch (e) { toast(e.message, true); }
+}
+
+if ($('btn-create-api-token')) {
+  $('btn-create-api-token').onclick = async () => {
+    try {
+      const label = $('api-tok-label').value.trim() || 'MCP Assistant';
+      const allow_writes = $('api-tok-writes').checked;
+      const res = await api('/api/api-tokens', {
+        method: 'POST',
+        body: JSON.stringify({ label, allow_writes }),
+      });
+      $('api-tok-label').value = '';
+      const args = ['--server', location.origin];
+      if (allow_writes) args.push('--allow-deck-writes');
+      const snippet = JSON.stringify({
+        mcpServers: {
+          'card-scanner': {
+            command: 'card-mcp',
+            args,
+            env: { CARD_SCANNER_TOKEN: res.token },
+          },
+        },
+      }, null, 2);
+      const box = $('api-tok-created');
+      box.hidden = false;
+      box.innerHTML = `
+        <div style="margin-bottom:0.4rem"><strong>API Token created (shown once):</strong></div>
+        <div class="row" style="gap:0.4rem">
+          <input class="mono" id="api-tok-val" readonly value="${esc(res.token)}" style="flex:1">
+          <button class="sm primary" id="api-tok-copy">Copy Token</button>
+          <button class="sm" id="api-tok-copy-cfg">Copy MCP JSON</button>
+          <button class="sm ghost" id="api-tok-hide">Done</button>
+        </div>
+        <pre class="code-snippet">${esc(snippet)}</pre>`;
+      $('api-tok-val').onclick = (ev) => ev.target.select();
+      $('api-tok-copy').onclick = async () => {
+        const ok = await copyText(res.token);
+        toast(ok ? 'API token copied' : 'Copy failed — select manually', !ok);
+      };
+      $('api-tok-copy-cfg').onclick = async () => {
+        const ok = await copyText(snippet);
+        toast(ok ? 'MCP config JSON copied' : 'Copy failed — select manually', !ok);
+      };
+      $('api-tok-hide').onclick = () => { box.hidden = true; };
+      toast('API token created');
+      loadApiTokens();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+/* ---- Admin Price Sources & Auto-Schedules ---- */
+let pricePollTimer = null;
+async function loadAdminPrices() {
+  try {
+    const res = await api('/api/prices/source');
+    const sel = $('admin-price-source');
+    if (sel) {
+      sel.innerHTML = (res.choices || []).map((c) =>
+        `<option value="${esc(c.id)}" ${c.id === res.source.id ? 'selected' : ''}>${esc(c.label)} (${c.currency})</option>`
+      ).join('');
+    }
+    $('price-source-status').textContent = `Active: ${res.source.label} — ${res.source.from}`;
+    const sh = res.shops || {};
+    const sy = res.sync || {};
+    const shopMsg = sy.running
+      ? `Syncing MTGJSON shop prices: ${sy.phase}`
+      : (sh.available
+        ? `Shop prices DB: ${(sh.priced_count || 0).toLocaleString()} retail · ${(sh.buylist_count || 0).toLocaleString()} Card Kingdom buylist offers (updated ${sh.updated_at || '—'})`
+        : 'Shop/buylist prices not downloaded yet — click "Update Shop & Buylist Prices" to fetch daily MTGJSON Card Kingdom & Mana Pool prices.');
+    $('shop-prices-status').textContent = sy.error ? `${shopMsg} · Last error: ${sy.error}` : shopMsg;
+    clearTimeout(pricePollTimer);
+    if (sy.running && S.activeTab === 'admin') {
+      pricePollTimer = setTimeout(loadAdminPrices, 2500);
+    }
+  } catch { /* ignore */ }
+}
+
+if ($('btn-save-price-source')) {
+  $('btn-save-price-source').onclick = async () => {
+    try {
+      const source = $('admin-price-source').value;
+      const res = await api('/api/admin/prices/source', { method: 'POST', body: JSON.stringify({ source }) });
+      S.priceSource = res.source;
+      S.priceSymbol = res.source.symbol || '$';
+      S.colLoaded = false;
+      toast(`Switched to ${res.source.label} (repriced ${res.repriced_entries} entries)`);
+      loadAdminPrices();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+if ($('btn-update-shop-prices')) {
+  $('btn-update-shop-prices').onclick = async () => {
+    try {
+      await api('/api/admin/prices/update', { method: 'POST' });
+      toast('MTGJSON shop & buylist price download started');
+      loadAdminPrices();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+async function loadAdminSchedules() {
+  try {
+    const res = await api('/api/admin/schedules');
+    const sc = res.schedules || {};
+    $('sched-catalog').value = sc.catalog_every_hours ?? 0;
+    $('sched-prices').value = sc.prices_every_hours ?? 0;
+    $('sched-backup').value = sc.backup_every_hours ?? 0;
+  } catch { /* ignore */ }
+}
+
+if ($('btn-save-schedules')) {
+  $('btn-save-schedules').onclick = async () => {
+    try {
+      await api('/api/admin/schedules', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          catalog_every_hours: Number($('sched-catalog').value) || 0,
+          prices_every_hours: Number($('sched-prices').value) || 0,
+          backup_every_hours: Number($('sched-backup').value) || 0,
+        }),
+      });
+      toast('Auto-schedules saved');
+    } catch (e) { toast(e.message, true); }
+  };
+}
 
 /* ---- Boot ---- */
 (async () => {

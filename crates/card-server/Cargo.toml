@@ -11,6 +11,7 @@ card-cv = { path = "../card-cv" }
 card-ocr = { path = "../card-ocr" }
 chrono.workspace = true
 clap.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 image.workspace = true

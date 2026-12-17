@@ -607,3 +607,85 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 }
 
 .empty-state { text-align: center; padding: 2.5rem 1rem; color: var(--muted); font-size: 0.94rem; }
+
+/* ---- Section B / C / D Additions ---- */
+.mini-tag.trade {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+.trade-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  margin-bottom: 0.85rem;
+}
+.trade-card-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.65rem;
+  flex-wrap: wrap; padding-bottom: 0.6rem; border-bottom: 1px solid var(--border);
+  margin-bottom: 0.65rem;
+}
+.legality-ok {
+  background: rgba(16, 185, 129, 0.16) !important;
+  color: var(--accent-ink) !important;
+  border-color: rgba(16, 185, 129, 0.45) !important;
+}
+.legality-bad {
+  background: rgba(239, 68, 68, 0.16) !important;
+  color: #fca5a5 !important;
+  border-color: rgba(239, 68, 68, 0.45) !important;
+}
+.legality-warn {
+  background: rgba(245, 158, 11, 0.16) !important;
+  color: #fbbf24 !important;
+  border-color: rgba(245, 158, 11, 0.45) !important;
+}
+.legality-box {
+  margin-top: 0.55rem;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.8rem;
+  font-size: 0.83rem;
+}
+.legality-box ul {
+  margin: 0.25rem 0 0 1.1rem;
+  padding: 0;
+}
+.legality-box li { margin-bottom: 0.2rem; }
+.precon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 0.85rem;
+  max-height: 62vh;
+  overflow-y: auto;
+  margin-top: 0.75rem;
+  padding-right: 0.2rem;
+}
+.precon-card {
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.precon-card:hover { border-color: var(--accent); }
+.toast.undo-toast {
+  display: flex; align-items: center; gap: 0.75rem;
+  background: var(--card); border-color: var(--accent);
+}
+.code-snippet {
+  background: #020617;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.6rem 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.76rem;
+  overflow-x: auto;
+  white-space: pre;
+  color: #e2e8f0;
+  margin: 0.45rem 0 0;
+}

@@ -32,6 +32,10 @@ pub struct InventoryItem {
     pub image_uri: Option<String>,
     pub back_image_uri: Option<String>,
     pub decks: Vec<String>,
+    pub trades: Vec<String>,
+    pub held_quantity: i64,
+    pub buylist_usd: Option<f64>,
+    pub batches: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -50,6 +54,7 @@ pub struct InventoryFilter {
     pub finish: Option<String>,
     pub location: Option<String>,
     pub game: Option<String>,
+    pub batch: Option<String>,
     pub limit: usize,
     pub offset: usize,
 }
@@ -145,6 +150,7 @@ pub struct DeckDetail {
     pub deck: DeckSummary,
     pub cards: Vec<DeckCardItem>,
     pub total_value: Option<f64>,
+    pub legality: crate::legality::DeckLegalityReport,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -294,6 +300,10 @@ pub struct CollectionDb {
 }
 
 impl CollectionDb {
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
     pub fn open(path: &Path) -> Result<Self, DbError> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -410,6 +420,34 @@ impl CollectionDb {
             CREATE TABLE IF NOT EXISTS user_scan_prefs (
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS inventory_batches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch TEXT NOT NULL,
+                inventory_id INTEGER NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,
+                added_at TEXT NOT NULL,
+                quantity INTEGER NOT NULL CHECK (typeof(quantity) = 'integer' AND quantity > 0),
+                UNIQUE(batch, inventory_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_batches_entry ON inventory_batches(inventory_id);
+
+            CREATE TABLE IF NOT EXISTS trades (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game TEXT NOT NULL DEFAULT 'mtg',
+                name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
+                created_at TEXT NOT NULL,
+                closed_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS trade_cards (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trade_id INTEGER NOT NULL REFERENCES trades(id) ON DELETE CASCADE,
+                inventory_id INTEGER REFERENCES inventory(id),
+                quantity INTEGER NOT NULL CHECK (typeof(quantity) = 'integer' AND quantity > 0),
+                card TEXT,
+                UNIQUE(trade_id, inventory_id)
             );",
         )?;
         Ok(())
@@ -564,6 +602,12 @@ impl CollectionDb {
                 vals.push((*loc).to_string().into());
             }
         }
+        if let Some(ref b) = filter.batch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            where_clauses.push(
+                "id IN (SELECT inventory_id FROM inventory_batches WHERE batch = ?)".to_string(),
+            );
+            vals.push((*b).to_string().into());
+        }
         if let Some(ref q) = filter.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let like = format!("%{}%", q.to_ascii_lowercase());
             where_clauses.push(
@@ -634,12 +678,18 @@ impl CollectionDb {
                     image_uri: None,
                     back_image_uri: None,
                     decks: Vec::new(),
+                    trades: Vec::new(),
+                    held_quantity: 0,
+                    buylist_usd: None,
+                    batches: Vec::new(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
         // Map lowercase card_name -> Vec<deck_name> for the user's paper decks
         let decks_by_card = self.decks_by_card_name("paper");
+        let trade_holds = self.open_trade_holds();
+        let batch_map = self.batches_by_inventory();
 
         // Enrich with live image_uri, back_image_uri, cmc, oracle_text, colors, rarity & price from cards_database.db
         let ids: Vec<String> = items.iter().filter_map(|i| i.card_id.clone()).collect();
@@ -701,6 +751,13 @@ impl CollectionDb {
             }
             if let Some(ds) = decks_by_card.get(&item.card_name.to_ascii_lowercase()) {
                 item.decks = ds.clone();
+            }
+            if let Some((hq, tnames)) = trade_holds.get(&item.id) {
+                item.held_quantity = *hq;
+                item.trades = tnames.clone();
+            }
+            if let Some(bs) = batch_map.get(&item.id) {
+                item.batches = bs.clone();
             }
             if !include_prices {
                 item.price_usd = None;
@@ -925,11 +982,21 @@ impl CollectionDb {
                         image_uri: None,
                         back_image_uri: None,
                         decks: Vec::new(),
+                        trades: Vec::new(),
+                        held_quantity: 0,
+                        buylist_usd: None,
+                        batches: Vec::new(),
                     })
                 },
             )
             .optional()?;
         Ok(item.map(|mut i| {
+            let (hq, tnames) = self.open_trade_holds().remove(&i.id).unwrap_or_default();
+            i.held_quantity = hq;
+            i.trades = tnames;
+            if let Some(bs) = self.batches_by_inventory().remove(&i.id) {
+                i.batches = bs;
+            }
             if let Some(card) = i.card_id.as_deref().and_then(|cid| cards_db.get_by_id(cid)) {
                 if !card.image_uri.is_empty() {
                     i.image_uri = Some(card.image_uri);
@@ -965,6 +1032,12 @@ impl CollectionDb {
         let qty = input.quantity.unwrap_or(cur.quantity);
         if qty <= 0 {
             return Err(DbError::BadRequest("quantity must be positive".into()));
+        }
+        let held = self.open_trade_held_qty(id);
+        if qty < held {
+            return Err(DbError::Conflict(format!(
+                "Cannot reduce quantity below {held} (copies set aside for an open trade)"
+            )));
         }
         let cond = input.condition.as_deref().unwrap_or(&cur.condition).trim();
         let finish = input
@@ -1034,6 +1107,12 @@ impl CollectionDb {
     }
 
     pub fn delete_inventory(&self, id: i64) -> Result<(), DbError> {
+        let held = self.open_trade_held_qty(id);
+        if held > 0 {
+            return Err(DbError::Conflict(format!(
+                "Cannot delete entry: {held} copy/copies are set aside in an open trade"
+            )));
+        }
         let changed = self
             .conn
             .execute("DELETE FROM inventory WHERE id = ?1", params![id])?;
@@ -1054,6 +1133,13 @@ impl CollectionDb {
         let mut affected = 0usize;
         match input.action.as_str() {
             "delete" => {
+                for &id in &input.ids {
+                    if self.open_trade_held_qty(id) > 0 {
+                        return Err(DbError::Conflict(
+                            "One or more selected cards are set aside in an open trade — remove them from the trade first".into(),
+                        ));
+                    }
+                }
                 for &id in &input.ids {
                     affected += self
                         .conn
@@ -1317,6 +1403,7 @@ impl CollectionDb {
         let col_tags = find_col(&["tags"]);
         let col_id = find_col(&["scryfall id", "card_id", "scryfall_id"]);
 
+        let csv_batch = format!("csv-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let mut imported = 0usize;
         for row in &rows[1..] {
             let get = |idx: Option<usize>| -> Option<String> {
@@ -1370,7 +1457,8 @@ impl CollectionDb {
                 location: get(col_loc),
                 tags: get(col_tags),
             };
-            if self.add_inventory(&input, cards_db).is_ok() {
+            if let Ok(added) = self.add_inventory(&input, cards_db) {
+                self.record_batch(&csv_batch, added.id, qty);
                 imported += 1;
             }
         }
@@ -1734,7 +1822,7 @@ impl CollectionDb {
         let is_arena = deck.kind == "arena";
         let show_prices = include_prices && !is_arena;
 
-        // Owned counts per lowercase card name from paper or arena inventory
+        // Owned counts per lowercase card name (and per exact card_id when exact_set = true)
         let owned_by_name: HashMap<String, i64> = if is_arena {
             arena_db_path
                 .map(crate::arena::owned_by_name_arena)
@@ -1748,6 +1836,17 @@ impl CollectionDb {
             })?;
             rows.flatten().collect()
         };
+        let owned_by_id: HashMap<String, i64> = if !is_arena && deck.exact_set {
+            let mut st = self.conn.prepare(
+                "SELECT card_id, SUM(quantity) FROM inventory WHERE game = ?1 AND COALESCE(card_id,'') != '' GROUP BY card_id",
+            )?;
+            let rows = st.query_map(params![&deck.game], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            rows.flatten().collect()
+        } else {
+            HashMap::new()
+        };
 
         let mut stmt = self.conn.prepare(
             "SELECT id, deck_id, card_name, card_id, quantity, board
@@ -1755,18 +1854,27 @@ impl CollectionDb {
              WHERE deck_id = ?1
              ORDER BY CASE board WHEN 'commander' THEN 0 WHEN 'main' THEN 1 ELSE 2 END, card_name ASC",
         )?;
+        let exact_set = deck.exact_set && !is_arena;
         let mut cards: Vec<DeckCardItem> = stmt
             .query_map(params![deck_id], |r| {
                 let cname: String = r.get(2)?;
-                let owned = owned_by_name
-                    .get(&cname.to_ascii_lowercase())
-                    .copied()
-                    .unwrap_or(0);
+                let cid: Option<String> = r.get(3)?;
+                let owned = if exact_set {
+                    cid.as_ref()
+                        .and_then(|id| owned_by_id.get(id))
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    owned_by_name
+                        .get(&cname.to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or(0)
+                };
                 Ok(DeckCardItem {
                     id: r.get(0)?,
                     deck_id: r.get(1)?,
                     card_name: cname,
-                    card_id: r.get(3)?,
+                    card_id: cid,
                     quantity: r.get(4)?,
                     board: r.get(5)?,
                     owned_quantity: owned,
@@ -1882,11 +1990,14 @@ impl CollectionDb {
         deck.color_identity = ci;
         let rounded_val = show_prices.then(|| (total_val * 100.0).round() / 100.0);
         deck.total_value = rounded_val;
+        let legality =
+            crate::legality::check_deck_legality(&deck.format, &cards, &catalog, &by_name);
 
         Ok(Some(DeckDetail {
             deck,
             cards,
             total_value: rounded_val,
+            legality,
         }))
     }
 
@@ -2477,6 +2588,7 @@ impl CollectionDb {
         let mut moved_entries = 0usize;
         let mut moved_copies = 0i64;
         let mut moved_ids: Vec<i64> = Vec::new();
+        let scan_batch = format!("scan-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         for it in &items {
             if let Some(sf) = st_filter {
                 if it.station_id != sf {
@@ -2511,7 +2623,8 @@ impl CollectionDb {
                     },
                     tags: None,
                 };
-                self.add_inventory(&input, cards_db)?;
+                let added = self.add_inventory(&input, cards_db)?;
+                self.record_batch(&scan_batch, added.id, it.quantity);
                 moved_entries += 1;
                 moved_copies += it.quantity;
                 moved_ids.push(it.id);

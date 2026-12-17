@@ -7,4 +7,5 @@ pub mod events;
 pub mod scan;
 pub mod shares;
 pub mod stations;
+pub mod trades;
 pub mod users;

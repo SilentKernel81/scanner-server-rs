@@ -5,18 +5,22 @@ pub mod cards_db;
 pub mod collection_db;
 pub mod db;
 pub mod identify;
+pub mod legality;
 pub mod pending;
+pub mod precons;
+pub mod prices;
 pub mod reading;
 pub mod routes;
 pub mod scryfall;
 pub mod state;
 pub mod station_hub;
+pub mod trades;
 pub mod user_store;
 pub mod vision_ai;
 pub mod web;
 
 use axum::extract::State;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde_json::json;
 use state::AppState;
@@ -59,6 +63,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/login", post(routes::auth::login))
         .route("/api/auth/logout", post(routes::auth::logout))
         .route("/api/auth/password", post(routes::auth::change_password))
+        .route(
+            "/api/api-tokens",
+            get(routes::auth::list_api_tokens).post(routes::auth::create_api_token),
+        )
+        .route(
+            "/api/api-tokens/{id}",
+            delete(routes::auth::revoke_api_token),
+        )
         // Admin user management & Scryfall catalog sync
         .route(
             "/api/admin/users",
@@ -87,6 +99,20 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/admin/index/update",
             post(routes::cards::admin_index_update),
+        )
+        // Price sources, MTGJSON shop/buylist prices, and Auto-Schedules
+        .route("/api/prices/source", get(routes::cards::get_price_source))
+        .route(
+            "/api/admin/prices/source",
+            post(routes::cards::admin_set_price_source),
+        )
+        .route(
+            "/api/admin/prices/update",
+            post(routes::cards::admin_update_prices),
+        )
+        .route(
+            "/api/admin/schedules",
+            get(routes::cards::admin_get_schedules).patch(routes::cards::admin_update_schedules),
         )
         // Shared Scryfall card catalog
         .route("/api/cards/search", get(routes::cards::search_cards))
@@ -121,6 +147,14 @@ pub fn build_router(state: AppState) -> Router {
             patch(routes::collection::update_item).delete(routes::collection::delete_item),
         )
         .route(
+            "/api/collection/batches",
+            get(routes::collection::list_batches),
+        )
+        .route(
+            "/api/collection/batches/{batch}",
+            delete(routes::collection::remove_batch),
+        )
+        .route(
             "/api/collection/captures/{file}",
             get(routes::collection::get_capture_image),
         )
@@ -129,14 +163,49 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::backups::list_backups).post(routes::backups::create_backup),
         )
         .route(
+            "/api/backups/upload",
+            post(routes::backups::upload_backup),
+        )
+        .route(
+            "/api/backups/{id}/download",
+            get(routes::backups::download_backup),
+        )
+        .route(
             "/api/backups/{id}/restore",
             post(routes::backups::restore_backup),
         )
         .route("/api/backups/{id}", delete(routes::backups::delete_backup))
+        // Per-user Trades & Spare-Card Finder
+        .route(
+            "/api/trades",
+            get(routes::trades::list_trades).post(routes::trades::add_to_trade),
+        )
+        .route("/api/trades/spares", get(routes::trades::find_spares))
+        .route(
+            "/api/trades/{id}",
+            put(routes::trades::rename_trade).delete(routes::trades::delete_trade),
+        )
+        .route(
+            "/api/trades/{id}/cards/{inventory_id}",
+            put(routes::trades::set_trade_card_qty),
+        )
+        .route(
+            "/api/trades/{id}/confirm",
+            post(routes::trades::confirm_trade),
+        )
+        .route(
+            "/api/trades/{id}/export",
+            get(routes::trades::export_trade_csv),
+        )
         // Per-user Decks (strictly isolated via AuthUser)
         .route(
             "/api/decks",
             get(routes::decks::list_decks).post(routes::decks::create_deck),
+        )
+        .route("/api/decks/ideas", get(routes::decks::deck_ideas))
+        .route(
+            "/api/decks/from-precon",
+            post(routes::decks::create_deck_from_precon),
         )
         .route(
             "/api/decks/{id}",

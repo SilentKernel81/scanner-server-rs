@@ -1,6 +1,7 @@
 use crate::cards_db::CardsDb;
 use crate::db::{DbError, ServerDb};
 use crate::identify::InProcessOcr;
+use crate::prices::{ShopPriceUpdater, ShopPricesDb};
 use crate::reading::{IndexUpdater, ReadingEngine};
 use crate::scryfall::CatalogUpdater;
 use crate::station_hub::{EventHub, StationHub};
@@ -24,6 +25,8 @@ pub struct AppState {
     pub pending_notify: Arc<Notify>,
     pub catalog_updater: CatalogUpdater,
     pub index_updater: IndexUpdater,
+    pub shop_prices: ShopPricesDb,
+    pub price_updater: ShopPriceUpdater,
     pub duplicate_guard: Arc<DuplicateGuard>,
 }
 
@@ -32,6 +35,7 @@ impl AppState {
         let _ = std::fs::create_dir_all(data_dir);
         let db = ServerDb::open(&data_dir.join("server.db"))?;
         let cards_db = CardsDb::new(data_dir.join("cards_database.db"));
+        let shop_prices = ShopPricesDb::new(data_dir.join("shop_prices.db"));
         let ocr_pref = std::env::var("OCR_PROVIDER").unwrap_or_else(|_| "auto".to_string());
         let reading = Arc::new(ReadingEngine::load(data_dir, &cards_db));
         Ok(Self {
@@ -46,6 +50,8 @@ impl AppState {
             pending_notify: Arc::new(Notify::new()),
             catalog_updater: CatalogUpdater::default(),
             index_updater: IndexUpdater::default(),
+            shop_prices,
+            price_updater: ShopPriceUpdater::default(),
             duplicate_guard: Arc::new(DuplicateGuard::default()),
         })
     }

@@ -1,0 +1,21 @@
+[package]
+name = "card-mcp"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "card-mcp"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+card-server = { path = "../card-server" }
+axum.workspace = true
+rusqlite.workspace = true

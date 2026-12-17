@@ -19,6 +19,8 @@ pub struct CardInfo {
     pub price_usd: Option<f64>,
     pub price_usd_foil: Option<f64>,
     pub price_usd_etched: Option<f64>,
+    pub price_eur: Option<f64>,
+    pub price_eur_foil: Option<f64>,
     pub image_uri: String,
     pub back_image_uri: String,
     pub oracle_text: String,
@@ -28,6 +30,7 @@ pub struct CardInfo {
     pub frame: String,
     pub border_color: String,
     pub finishes: Vec<String>,
+    pub legalities: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -91,19 +94,29 @@ impl CardsDb {
                 "''".to_string()
             }
         };
+        let opt_num = |name: &str| {
+            if cols.contains(name) {
+                name.to_string()
+            } else {
+                "NULL".to_string()
+            }
+        };
         format!(
             "id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
              COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
              COALESCE(colors,''), COALESCE(color_identity,''), cmc,
              COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
              COALESCE(image_uri,''), {}, COALESCE(oracle_text,''), COALESCE(released_at,''),
-             {}, {}, {}, {}, {}",
+             {}, {}, {}, {}, {}, {}, {}, {}",
             opt("back_image_uri"),
             opt("oracle_id"),
             opt("flavor_name"),
             opt("frame"),
             opt("border_color"),
             opt("finishes"),
+            opt_num("price_eur"),
+            opt_num("price_eur_foil"),
+            opt("legalities"),
         )
     }
 
@@ -577,6 +590,12 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
     let raw_finishes: String = r.get(22)?;
+    let raw_leg: String = r.get(25)?;
+    let legalities: HashMap<String, String> = if raw_leg.trim().starts_with('{') {
+        serde_json::from_str(&raw_leg).unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
     Ok(CardInfo {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -592,6 +611,8 @@ fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
         price_usd: r.get(11)?,
         price_usd_foil: r.get(12)?,
         price_usd_etched: r.get(13)?,
+        price_eur: r.get(23)?,
+        price_eur_foil: r.get(24)?,
         image_uri: r.get(14)?,
         back_image_uri: r.get(15)?,
         oracle_text: r.get(16)?,
@@ -601,5 +622,6 @@ fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
         frame: r.get(20)?,
         border_color: r.get(21)?,
         finishes: parse_finishes(&raw_finishes),
+        legalities,
     })
 }

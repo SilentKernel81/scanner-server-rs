@@ -60,6 +60,7 @@ const APP_HTML: &str = r#"<!doctype html>
     <nav class="main-nav">
       <button data-tab="collection" class="active">Collection</button>
       <button data-tab="decks">Decks</button>
+      <button data-tab="trades">Trades</button>
       <button data-tab="scanner">Scanner</button>
       <button data-tab="sharing">Sharing &amp; Stations</button>
       <button data-tab="admin" id="nav-admin" hidden>Admin</button>
@@ -140,6 +141,10 @@ const APP_HTML: &str = r#"<!doctype html>
         <div class="summary-bar">
           <div id="col-summary" class="muted">Loading...</div>
           <div id="paper-toolbar-actions" class="row">
+            <select id="f-batch" title="Filter by import or scan batch" style="max-width:170px" hidden>
+              <option value="">All batches</option>
+            </select>
+            <button class="sm danger" id="btn-remove-batch" hidden title="Remove all cards from this batch">Remove Batch</button>
             <select id="col-sellrate" title="Estimated buylist / store sell percentage">
               <option value="0">Sell %: Off</option>
               <option value="50">Sell 50%</option>
@@ -198,6 +203,7 @@ const APP_HTML: &str = r#"<!doctype html>
         <button class="sm" id="bulk-rem-tag">Remove Tag</button>
         <button class="sm" id="bulk-cond">Set Condition</button>
         <button class="sm" id="bulk-deck">Add to Deck</button>
+        <button class="sm" id="bulk-trade">Set Aside for Trade</button>
         <button class="sm danger" id="bulk-del">Delete</button>
         <span class="spacer"></span>
         <button class="sm" id="bulk-select-all">Select All Shown</button>
@@ -253,7 +259,10 @@ const APP_HTML: &str = r#"<!doctype html>
                 <option value="cards">Card count</option>
               </select>
             </div>
-            <button class="primary" id="btn-new-deck">+ New Deck</button>
+            <div class="row">
+              <button id="btn-deck-ideas" title="See preconstructed decks &amp; archetypes ranked by what you already own">What Can I Build?</button>
+              <button class="primary" id="btn-new-deck">+ New Deck</button>
+            </div>
           </div>
         </div>
         <div class="deck-grid" id="deck-grid"></div>
@@ -278,9 +287,12 @@ const APP_HTML: &str = r#"<!doctype html>
                   <option value="casual">Casual</option>
                 </select>
                 <button class="sm" id="db-save-meta">Save</button>
+                <label class="chip-toggle" title="Only count copies matching the exact set/printing"><input type="checkbox" id="db-exact-set"><span>Exact Set</span></label>
+                <button type="button" class="sm" id="db-legality-btn" hidden></button>
                 <span id="db-pips"></span>
               </div>
               <div id="db-totals" class="muted"></div>
+              <div id="db-legality-box" class="legality-box" hidden></div>
             </div>
             <div class="row">
               <button class="primary" id="db-add-card">+ Add Cards</button>
@@ -318,6 +330,59 @@ const APP_HTML: &str = r#"<!doctype html>
         </div>
 
         <div id="db-cards"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TRADES ==================== -->
+    <section id="tab-trades" hidden>
+      <div class="panel">
+        <div class="row-between">
+          <div class="segmented" id="trades-subtabs">
+            <button type="button" data-sub="open" class="active">Open Trades <span class="badge-cnt" id="trades-open-badge">0</span></button>
+            <button type="button" data-sub="spares">Find Spare Cards</button>
+            <button type="button" data-sub="history">History <span class="badge-cnt" id="trades-hist-badge">0</span></button>
+          </div>
+          <span class="muted" id="trades-summary"></span>
+        </div>
+      </div>
+
+      <div id="trades-panel-open">
+        <div id="trades-open-list"><div class="empty-state">Loading open trades...</div></div>
+      </div>
+
+      <div id="trades-panel-spares" hidden>
+        <div class="panel">
+          <div class="row-between" style="margin-bottom:0.65rem">
+            <div class="segmented" id="spares-presets">
+              <button type="button" data-preset="free" class="active">Not in a deck</button>
+              <button type="button" data-preset="extra1">Keep 1</button>
+              <button type="button" data-preset="extra4">Keep 4</button>
+              <button type="button" data-preset="buylist">Buylist offers</button>
+              <button type="button" data-preset="all">All free</button>
+            </div>
+            <div class="row">
+              <span class="muted" id="spares-summary"></span>
+              <button class="sm primary" id="btn-spares-trade" disabled>Set Aside Selected for Trade</button>
+            </div>
+          </div>
+          <div class="row">
+            <input type="search" id="spares-q" placeholder="Filter by card name, set, location..." style="flex:1;min-width:200px">
+            <label class="muted">Min $<input type="number" id="spares-min" min="0" step="0.5" placeholder="0" style="width:76px"></label>
+            <select id="spares-sort">
+              <option value="value">Highest total value</option>
+              <option value="price">Highest single price</option>
+              <option value="buylist">Highest buylist</option>
+              <option value="qty">Most spare copies</option>
+              <option value="name">Name A–Z</option>
+            </select>
+            <button class="sm" id="btn-spares-refresh">Search</button>
+          </div>
+        </div>
+        <div id="spares-list"><div class="empty-state">Choose a preset to find tradable spare cards.</div></div>
+      </div>
+
+      <div id="trades-panel-history" hidden>
+        <div id="trades-history-list"><div class="empty-state">No confirmed trades yet.</div></div>
       </div>
     </section>
 
@@ -485,6 +550,18 @@ const APP_HTML: &str = r#"<!doctype html>
           <div id="tokens-list"></div>
         </div>
       </div>
+
+      <div class="panel" style="margin-top:0.9rem">
+        <h2>AI Assistant (MCP) API Tokens</h2>
+        <p class="muted" style="margin-top:0">Connect Claude Desktop, Claude Code, or any MCP client to your personal collection and decks via the native Rust <span class="mono">card-mcp</span> server. Tokens are read-only by default unless you enable deck edits.</p>
+        <div class="row" style="margin-bottom:0.85rem">
+          <input id="api-tok-label" placeholder="Assistant label (e.g. Claude Desktop)" style="flex:1;min-width:180px">
+          <label class="chip-toggle" title="Allow creating and editing decks via MCP (collection &amp; admin remain read-only)"><input type="checkbox" id="api-tok-writes"><span>Allow Deck Edits</span></label>
+          <button class="primary" id="btn-create-api-token">Generate API Token</button>
+        </div>
+        <div id="api-tok-created" class="panel" style="background:var(--bg-deep);border-color:var(--accent)" hidden></div>
+        <div id="api-tokens-list"></div>
+      </div>
     </section>
 
     <!-- ==================== ADMIN ==================== -->
@@ -530,6 +607,27 @@ const APP_HTML: &str = r#"<!doctype html>
           <div class="row">
             <label class="chip-toggle"><input type="checkbox" id="ai-enabled"><span>Enable Fallback</span></label>
             <button class="primary" id="btn-save-ai">Save Vision AI Settings</button>
+          </div>
+
+          <hr style="border:0;border-top:1px solid var(--border);margin:1.1rem 0">
+          <h2>Price Source &amp; Shop / Buylist Prices</h2>
+          <p class="muted" id="price-source-status" style="margin-top:0">Loading price source...</p>
+          <div class="row" style="margin-bottom:0.55rem">
+            <select id="admin-price-source" style="flex:1;min-width:210px"></select>
+            <button class="primary" id="btn-save-price-source">Switch &amp; Reprice All</button>
+            <button id="btn-update-shop-prices">Update Shop &amp; Buylist Prices</button>
+          </div>
+          <div class="muted" id="shop-prices-status" style="font-size:0.8rem"></div>
+
+          <hr style="border:0;border-top:1px solid var(--border);margin:1.1rem 0">
+          <h2>Auto-Schedules (0 = manual only)</h2>
+          <div class="form-grid" style="margin-bottom:0.7rem">
+            <div class="field"><label>Scryfall Catalog + Index (hours)</label><input type="number" id="sched-catalog" min="0" max="720" value="0"></div>
+            <div class="field"><label>MTGJSON Shop/Buylist Prices (hours)</label><input type="number" id="sched-prices" min="0" max="720" value="0"></div>
+            <div class="field"><label>Auto-Backup All Users (hours)</label><input type="number" id="sched-backup" min="0" max="720" value="0"></div>
+          </div>
+          <div class="row">
+            <button class="primary" id="btn-save-schedules">Save Schedules</button>
           </div>
         </div>
       </div>
