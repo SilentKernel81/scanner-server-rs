@@ -114,6 +114,27 @@ pub fn build_router(state: AppState) -> Router {
             "/api/admin/schedules",
             get(routes::cards::admin_get_schedules).patch(routes::cards::admin_update_schedules),
         )
+        .route(
+            "/api/admin/reading-config",
+            get(routes::cards::admin_get_reading_config)
+                .patch(routes::cards::admin_update_reading_config),
+        )
+        .route(
+            "/api/admin/storage",
+            get(routes::cards::admin_storage_stats),
+        )
+        .route(
+            "/api/admin/storage/cleanup",
+            post(routes::cards::admin_storage_cleanup),
+        )
+        .route(
+            "/api/admin/backups/all",
+            post(routes::cards::admin_backup_all),
+        )
+        .route(
+            "/api/admin/diagnostics",
+            get(routes::cards::admin_diagnostics),
+        )
         // Shared Scryfall card catalog
         .route("/api/cards/search", get(routes::cards::search_cards))
         .route("/api/cards/printings", get(routes::cards::card_printings))

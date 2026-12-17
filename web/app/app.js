@@ -213,7 +213,7 @@ function switchTab(tab) {
   if (tab === 'decks') { loadDecks(); }
   if (tab === 'trades') { loadTrades(); }
   if (tab === 'sharing') { loadShares(); loadStationTokens(); loadApiTokens(); }
-  if (tab === 'admin') { loadAdminUsers(); loadCatalogStatus(); loadVisionAiConfig(); loadAdminPrices(); loadAdminSchedules(); }
+  if (tab === 'admin') { loadAdminAll(); }
 }
 
 document.querySelectorAll('nav.main-nav button[data-tab]').forEach((btn) => {
@@ -2943,14 +2943,167 @@ $('btn-create-token').onclick = async () => {
   }
 };
 
+let ADMIN_USERS_CACHE = [];
+
+function fmtBytes(b) {
+  const n = Number(b || 0);
+  if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+  return n + ' B';
+}
+
+function switchAdminSection(sec) {
+  document.querySelectorAll('#admin-nav button[data-admin]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.admin === sec);
+  });
+  document.querySelectorAll('.admin-sec').forEach((el) => {
+    el.hidden = (el.id !== 'admin-sec-' + sec);
+  });
+}
+
+document.querySelectorAll('#admin-nav button[data-admin]').forEach((btn) => {
+  btn.onclick = () => switchAdminSection(btn.dataset.admin);
+});
+document.querySelectorAll('#admin-overview-grid [data-jump]').forEach((card) => {
+  card.onclick = () => switchAdminSection(card.dataset.jump);
+});
+
+async function loadAdminAll() {
+  await loadAdminUsers();
+  loadAdminStations();
+  loadCatalogStatus();
+  loadReadingConfig();
+  loadVisionAiConfig();
+  loadAdminPrices();
+  loadAdminSchedules();
+  loadAdminStorage();
+}
+
 async function loadAdminUsers() {
   const res = await api('/api/admin/users');
+  ADMIN_USERS_CACHE = res.users || [];
+  if ($('ov-users')) {
+    const activeCnt = ADMIN_USERS_CACHE.filter((u) => !u.disabled).length;
+    $('ov-users').textContent = `${activeCnt} active / ${ADMIN_USERS_CACHE.length} user${ADMIN_USERS_CACHE.length === 1 ? '' : 's'}`;
+  }
   const el = $('admin-users');
-  el.innerHTML = res.users.map((u) => `
-    <div class="row-between" style="padding:0.5rem 0;border-bottom:1px solid var(--border)">
-      <div><strong>${esc(u.username)}</strong> <span class="muted">(${esc(u.display_name)})</span> <span class="pill muted">${esc(u.role)}</span></div>
-      <span class="muted">${u.disabled ? 'Disabled' : 'Active'}</span>
-    </div>`).join('');
+  if (!ADMIN_USERS_CACHE.length) {
+    el.innerHTML = '<div class="muted">No users found.</div>';
+    return;
+  }
+  el.innerHTML = `<div class="table-wrap"><table class="data-table">
+    <thead><tr><th>User</th><th>Role</th><th>Status</th><th class="num">Actions</th></tr></thead>
+    <tbody>${ADMIN_USERS_CACHE.map((u) => {
+      const isSelf = S.user && S.user.id === u.id;
+      return `<tr>
+        <td><strong>${esc(u.username)}</strong> <span class="muted">(${esc(u.display_name)})</span>${isSelf ? ' <span class="pill">You</span>' : ''}</td>
+        <td>
+          <select class="sm" data-urole="${esc(u.id)}" ${isSelf ? 'disabled' : ''}>
+            <option value="member" ${u.role === 'member' ? 'selected' : ''}>Member</option>
+            <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
+          </select>
+        </td>
+        <td><span class="pill ${u.disabled ? 'danger' : ''}">${u.disabled ? 'Disabled' : 'Active'}</span></td>
+        <td class="num">
+          <div class="row" style="justify-content:flex-end;gap:0.35rem">
+            <button class="sm" data-upw="${esc(u.id)}" data-uname="${esc(u.username)}">Reset Password</button>
+            <button class="sm" data-udis="${esc(u.id)}" data-next="${u.disabled ? '0' : '1'}" ${isSelf ? 'disabled' : ''}>${u.disabled ? 'Enable' : 'Disable'}</button>
+            <button class="sm danger" data-udel="${esc(u.id)}" data-uname="${esc(u.username)}" ${isSelf ? 'disabled' : ''}>Delete</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('')}</tbody>
+  </table></div>`;
+
+  el.querySelectorAll('[data-urole]').forEach((sel) => {
+    sel.onchange = async () => {
+      try {
+        await api('/api/admin/users/' + encodeURIComponent(sel.dataset.urole), {
+          method: 'PATCH',
+          body: JSON.stringify({ role: sel.value }),
+        });
+        toast('User role updated');
+        loadAdminUsers();
+      } catch (e) { toast(e.message, true); loadAdminUsers(); }
+    };
+  });
+  el.querySelectorAll('[data-udis]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        const disabled = btn.dataset.next === '1';
+        await api('/api/admin/users/' + encodeURIComponent(btn.dataset.udis), {
+          method: 'PATCH',
+          body: JSON.stringify({ disabled }),
+        });
+        toast(disabled ? 'User disabled' : 'User enabled');
+        loadAdminUsers();
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+  el.querySelectorAll('[data-upw]').forEach((btn) => {
+    btn.onclick = async () => {
+      const pw = prompt(`New password for "${btn.dataset.uname}" (min 8 chars):`);
+      if (!pw) return;
+      try {
+        await api(`/api/admin/users/${encodeURIComponent(btn.dataset.upw)}/reset-password`, {
+          method: 'POST',
+          body: JSON.stringify({ new_password: pw }),
+        });
+        toast(`Password reset for ${btn.dataset.uname}`);
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+  el.querySelectorAll('[data-udel]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm(`Delete user "${btn.dataset.uname}" permanently?`)) return;
+      try {
+        await api('/api/admin/users/' + encodeURIComponent(btn.dataset.udel), { method: 'DELETE' });
+        toast(`Deleted ${btn.dataset.uname}`);
+        loadAdminUsers();
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+}
+
+async function loadAdminStations() {
+  try {
+    const res = await api('/api/stations');
+    const list = res.stations || [];
+    const online = list.filter((s) => s.connected).length;
+    if ($('ov-stations')) {
+      $('ov-stations').textContent = `${online} online · ${list.length} registered station${list.length === 1 ? '' : 's'}`;
+    }
+    const el = $('admin-stations');
+    if (!el) return;
+    if (!list.length) {
+      el.innerHTML = '<div class="muted">No camera stations registered yet. Pair one in Sharing &amp; Stations.</div>';
+      return;
+    }
+    const userOpts = (ownerId) => `<option value="" ${!ownerId ? 'selected' : ''}>Shared (any user can claim)</option>` +
+      ADMIN_USERS_CACHE.map((u) => `<option value="${esc(u.id)}" ${ownerId === u.id ? 'selected' : ''}>Personal: ${esc(u.display_name)} (${esc(u.username)})</option>`).join('');
+    el.innerHTML = `<div class="table-wrap"><table class="data-table">
+      <thead><tr><th>Station</th><th>Status</th><th>Active User</th><th>Ownership</th></tr></thead>
+      <tbody>${list.map((s) => `<tr>
+        <td><strong>${esc(s.name)}</strong> <span class="mono muted">(${esc(s.id)})</span></td>
+        <td><span class="pill ${s.connected ? '' : 'muted'}">${s.connected ? 'Online' : 'Offline'}</span></td>
+        <td class="muted">${esc(s.active_display_name || 'Unclaimed')}</td>
+        <td><select data-st-owner="${esc(s.id)}">${userOpts(s.owner_user_id)}</select></td>
+      </tr>`).join('')}</tbody>
+    </table></div>`;
+    el.querySelectorAll('[data-st-owner]').forEach((sel) => {
+      sel.onchange = async () => {
+        try {
+          await api(`/api/admin/stations/${encodeURIComponent(sel.dataset.stOwner)}/owner`, {
+            method: 'PATCH',
+            body: JSON.stringify({ owner_user_id: sel.value || null }),
+          });
+          toast('Station ownership updated');
+          loadAdminStations();
+        } catch (e) { toast(e.message, true); loadAdminStations(); }
+      };
+    });
+  } catch { /* ignore */ }
 }
 
 $('btn-create-user').onclick = async () => {
@@ -2966,7 +3119,8 @@ $('btn-create-user').onclick = async () => {
     });
     $('nu-user').value = ''; $('nu-name').value = ''; $('nu-pass').value = '';
     toast('User created');
-    loadAdminUsers();
+    await loadAdminUsers();
+    loadAdminStations();
   } catch (e) { toast(e.message, true); }
 };
 
@@ -2975,6 +3129,10 @@ async function loadCatalogStatus() {
   const res = await api('/api/admin/catalog/status');
   const c = res.catalog, s = res.sync, ix = res.index || {}, is = res.index_sync || {};
   $('cat-status').textContent = `Catalog: ${c.card_count.toLocaleString()} cards across ${c.set_count} sets · Sync: ${s.running ? s.phase : (s.phase || 'Idle')}`;
+  if ($('ov-catalog')) $('ov-catalog').textContent = `${c.card_count.toLocaleString()} cards`;
+  if ($('ov-index')) {
+    $('ov-index').textContent = `${(ix.image_index_count || 0).toLocaleString()} indexed · ${ix.index_covers_catalog ? '100% covered' : `${(ix.missing_from_index || 0).toLocaleString()} missing`}`;
+  }
   if ($('idx-status')) {
     const cov = ix.index_covers_catalog
       ? 'Complete ✓'
@@ -2988,6 +3146,88 @@ async function loadCatalogStatus() {
   if ((s.running || is.running) && S.activeTab === 'admin') {
     adminPollTimer = setTimeout(loadCatalogStatus, 2500);
   }
+}
+
+async function loadReadingConfig() {
+  try {
+    const res = await api('/api/admin/reading-config');
+    const r = res.reading || {};
+    const ix = res.index || {};
+    if ($('rd-use-picture')) $('rd-use-picture').checked = r.use_picture !== false;
+    if ($('rd-picture-alone')) $('rd-picture-alone').checked = r.picture_alone !== false;
+    if ($('rd-premodern')) $('rd-premodern').checked = r.premodern_tiebreak !== false;
+    if ($('rd-use-ocr')) $('rd-use-ocr').checked = r.use_ocr !== false;
+    if ($('reading-idx-summary')) {
+      $('reading-idx-summary').textContent =
+        `Index loaded: ${(ix.image_index_count || 0).toLocaleString()} fronts, ${(ix.image_index_backs || 0).toLocaleString()} DFC backs, ${(ix.shield_index_count || 0).toLocaleString()} pre-modern shields · FoilNet ${ix.foil_net_available ? 'ready ✓' : 'missing'}.`;
+    }
+    if ($('rd-ocr-pill')) {
+      const ok = res.ort_available && res.ocr_bundle_available;
+      $('rd-ocr-pill').className = 'pill ' + (ok ? '' : 'warn');
+      $('rd-ocr-pill').textContent = ok ? 'Ready ✓' : 'Bundle Missing';
+    }
+    if ($('ov-reading')) {
+      const steps = [];
+      if (r.use_picture !== false) steps.push('Picture');
+      if (r.use_ocr !== false) steps.push('OCR');
+      $('ov-reading').textContent = steps.length ? steps.join(' + ') : 'Manual Review';
+    }
+  } catch { /* ignore */ }
+}
+
+if ($('btn-save-reading')) {
+  $('btn-save-reading').onclick = async () => {
+    try {
+      await api('/api/admin/reading-config', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          use_picture: $('rd-use-picture').checked,
+          picture_alone: $('rd-picture-alone').checked,
+          premodern_tiebreak: $('rd-premodern').checked,
+          use_ocr: $('rd-use-ocr').checked,
+        }),
+      });
+      toast('Card recognition settings saved');
+      loadReadingConfig();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+async function loadAdminStorage() {
+  try {
+    const res = await api('/api/admin/storage');
+    const st = res.storage || {};
+    if ($('st-db-sz')) $('st-db-sz').textContent = fmtBytes((st.cards_db_bytes || 0) + (st.shop_prices_bytes || 0));
+    if ($('st-idx-sz')) $('st-idx-sz').textContent = fmtBytes(st.index_bytes || 0);
+    if ($('st-cap-sz')) $('st-cap-sz').textContent = fmtBytes(st.capture_bytes || 0);
+    if ($('st-cap-cnt')) $('st-cap-cnt').textContent = `${(st.capture_files || 0).toLocaleString()} photo file(s) across users`;
+    if ($('st-bak-sz')) $('st-bak-sz').textContent = fmtBytes(st.backup_bytes || 0);
+    if ($('st-bak-cnt')) $('st-bak-cnt').textContent = `${(st.backup_files || 0).toLocaleString()} snapshot file(s)`;
+    if ($('ov-storage')) $('ov-storage').textContent = fmtBytes(st.total_bytes || 0);
+    if ($('ov-storage-sub')) $('ov-storage-sub').textContent = `${(st.capture_files || 0).toLocaleString()} captures · ${(st.backup_files || 0).toLocaleString()} backups`;
+  } catch { /* ignore */ }
+}
+
+if ($('btn-admin-cleanup')) {
+  $('btn-admin-cleanup').onclick = async () => {
+    try {
+      const res = await api('/api/admin/storage/cleanup', { method: 'POST' });
+      toast(`Cleanup complete — removed ${res.pruned_files} expired capture file(s)`);
+      loadAdminStorage();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+if ($('btn-admin-backup-all')) {
+  $('btn-admin-backup-all').onclick = async () => {
+    try {
+      const res = await api('/api/admin/backups/all', { method: 'POST' });
+      toast(`Created SQLite snapshot for ${res.count} user(s)`);
+      loadAdminStorage();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+if ($('btn-admin-open-backups')) {
+  $('btn-admin-open-backups').onclick = openBackupsModal;
 }
 
 $('btn-cat-sync').onclick = async () => {
@@ -3014,6 +3254,11 @@ async function loadVisionAiConfig() {
     $('ai-enabled').checked = !!v.enabled;
     $('ai-key-status').textContent = v.has_api_key ? '(saved ✓)' : '(not set)';
     $('ai-key').value = '';
+    if ($('ov-ai')) {
+      $('ov-ai').textContent = v.enabled && v.provider !== 'none'
+        ? `Vision AI fallback: ${v.provider}`
+        : 'Vision AI fallback: Off (local only)';
+    }
   } catch { /* ignore */ }
 }
 
@@ -3626,7 +3871,13 @@ async function loadAdminPrices() {
       ).join('');
     }
     $('price-source-status').textContent = `Active: ${res.source.label} — ${res.source.from}`;
+    if ($('ov-price')) $('ov-price').textContent = `${res.source.label.split(' ')[0]} (${res.source.currency})`;
     const sh = res.shops || {};
+    if ($('ov-shops')) {
+      $('ov-shops').textContent = sh.available
+        ? `${(sh.buylist_count || 0).toLocaleString()} buylist offers`
+        : 'Shop/buylist DB not synced';
+    }
     const sy = res.sync || {};
     const shopMsg = sy.running
       ? `Syncing MTGJSON shop prices: ${sy.phase}`
@@ -3669,9 +3920,25 @@ async function loadAdminSchedules() {
   try {
     const res = await api('/api/admin/schedules');
     const sc = res.schedules || {};
-    $('sched-catalog').value = sc.catalog_every_hours ?? 0;
-    $('sched-prices').value = sc.prices_every_hours ?? 0;
-    $('sched-backup').value = sc.backup_every_hours ?? 0;
+    const setSel = (id, val) => {
+      const sel = $(id);
+      if (!sel) return;
+      const v = String(val ?? 0);
+      if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`Every ${v} hours`, v));
+      sel.value = v;
+    };
+    setSel('sched-catalog', sc.catalog_every_hours ?? 0);
+    setSel('sched-prices', sc.prices_every_hours ?? 0);
+    setSel('sched-backup', sc.backup_every_hours ?? 0);
+    if ($('ov-sched')) {
+      const active = [
+        sc.catalog_every_hours ? `Catalog ${sc.catalog_every_hours}h` : null,
+        sc.prices_every_hours ? `Prices ${sc.prices_every_hours}h` : null,
+        sc.backup_every_hours ? `Backup ${sc.backup_every_hours}h` : null,
+      ].filter(Boolean);
+      $('ov-sched').textContent = active.length ? `${active.length} active` : 'Manual only';
+      if ($('ov-sched-sub')) $('ov-sched-sub').textContent = active.length ? active.join(' · ') : 'All scheduled jobs off';
+    }
   } catch { /* ignore */ }
 }
 
@@ -3687,6 +3954,7 @@ if ($('btn-save-schedules')) {
         }),
       });
       toast('Auto-schedules saved');
+      loadAdminSchedules();
     } catch (e) { toast(e.message, true); }
   };
 }

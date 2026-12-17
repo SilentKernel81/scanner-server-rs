@@ -566,68 +566,243 @@ const APP_HTML: &str = r#"<!doctype html>
 
     <!-- ==================== ADMIN ==================== -->
     <section id="tab-admin" hidden>
-      <div class="grid2-even">
-        <div class="panel">
-          <h2>User Management</h2>
-          <div class="row" style="margin-bottom:0.85rem">
-            <input id="nu-user" placeholder="Username">
-            <input id="nu-name" placeholder="Display Name">
-            <input id="nu-pass" type="password" placeholder="Password (min 8)">
-            <select id="nu-role"><option value="user">User</option><option value="admin">Admin</option></select>
-            <button class="primary" id="btn-create-user">Add User</button>
-          </div>
-          <div id="admin-users"></div>
-        </div>
-        <div class="panel">
-          <h2>Scryfall Card Catalog &amp; Image Index</h2>
-          <p class="muted" id="cat-status">Loading catalog status...</p>
-          <p class="muted" id="idx-status" style="margin-top:-0.3rem">Loading image index status...</p>
-          <div class="row">
-            <button class="primary" id="btn-cat-sync">Update Scryfall Catalog</button>
-            <button id="btn-idx-sync">Sync Missing Image Index</button>
-          </div>
+      <div class="admin-layout">
+        <aside class="panel admin-nav" id="admin-nav">
+          <div class="admin-nav-title">Server Admin</div>
+          <button type="button" data-admin="overview" class="active">Overview</button>
+          <button type="button" data-admin="users">Users &amp; Stations</button>
+          <button type="button" data-admin="reading">Card Recognition</button>
+          <button type="button" data-admin="carddata">Card Data &amp; Prices</button>
+          <button type="button" data-admin="schedules">Auto-Schedules</button>
+          <button type="button" data-admin="storage">Storage &amp; Backups</button>
+        </aside>
 
-          <hr style="border:0;border-top:1px solid var(--border);margin:1.1rem 0">
-          <h2>Vision AI Fallback (Optional Stage 3)</h2>
-          <p class="muted" style="margin-top:0">Used only when local PP-OCRv6 cannot identify a card (e.g. textless / full-art / glare).</p>
-          <div class="form-grid" style="margin-bottom:0.75rem">
-            <div class="field"><label>Provider</label>
-              <select id="ai-provider">
-                <option value="none">Disabled (Local OCR Only)</option>
-                <option value="openai">OpenAI (GPT-4o-mini)</option>
-                <option value="gemini">Google Gemini (2.5 Flash)</option>
-                <option value="anthropic">Anthropic Claude</option>
-                <option value="ollama">Local Ollama</option>
-              </select>
+        <div class="admin-content">
+          <!-- 1. Overview -->
+          <div class="admin-sec" id="admin-sec-overview">
+            <div class="panel">
+              <h2>Server Overview</h2>
+              <p class="muted" style="margin-top:0">Live health across users, camera stations, card recognition, catalog data, prices, and storage. Click any card to jump to its settings.</p>
+              <div class="kpi-grid" id="admin-overview-grid">
+                <div class="kpi-card clickable" data-jump="users">
+                  <div class="kpi-label">Users &amp; Stations</div>
+                  <div class="kpi-val" id="ov-users">—</div>
+                  <div class="kpi-sub" id="ov-stations">Loading...</div>
+                </div>
+                <div class="kpi-card clickable" data-jump="carddata">
+                  <div class="kpi-label">Scryfall Catalog</div>
+                  <div class="kpi-val" id="ov-catalog">—</div>
+                  <div class="kpi-sub" id="ov-index">Loading...</div>
+                </div>
+                <div class="kpi-card clickable" data-jump="carddata">
+                  <div class="kpi-label">Price Source</div>
+                  <div class="kpi-val accent" id="ov-price">—</div>
+                  <div class="kpi-sub" id="ov-shops">Loading...</div>
+                </div>
+                <div class="kpi-card clickable" data-jump="reading">
+                  <div class="kpi-label">Recognition Engine</div>
+                  <div class="kpi-val" id="ov-reading">—</div>
+                  <div class="kpi-sub" id="ov-ai">Loading...</div>
+                </div>
+                <div class="kpi-card clickable" data-jump="schedules">
+                  <div class="kpi-label">Auto-Schedules</div>
+                  <div class="kpi-val" id="ov-sched">—</div>
+                  <div class="kpi-sub" id="ov-sched-sub">Loading...</div>
+                </div>
+                <div class="kpi-card clickable" data-jump="storage">
+                  <div class="kpi-label">Disk Storage</div>
+                  <div class="kpi-val" id="ov-storage">—</div>
+                  <div class="kpi-sub" id="ov-storage-sub">Loading...</div>
+                </div>
+              </div>
             </div>
-            <div class="field"><label>Model (optional default)</label><input id="ai-model" placeholder="e.g. gemini-2.5-flash"></div>
-            <div class="field"><label>Base URL (Ollama / custom)</label><input id="ai-url" placeholder="http://127.0.0.1:11434"></div>
-            <div class="field"><label>API Key <span id="ai-key-status" class="muted"></span></label><input id="ai-key" type="password" placeholder="Leave blank to keep saved key"></div>
-          </div>
-          <div class="row">
-            <label class="chip-toggle"><input type="checkbox" id="ai-enabled"><span>Enable Fallback</span></label>
-            <button class="primary" id="btn-save-ai">Save Vision AI Settings</button>
           </div>
 
-          <hr style="border:0;border-top:1px solid var(--border);margin:1.1rem 0">
-          <h2>Price Source &amp; Shop / Buylist Prices</h2>
-          <p class="muted" id="price-source-status" style="margin-top:0">Loading price source...</p>
-          <div class="row" style="margin-bottom:0.55rem">
-            <select id="admin-price-source" style="flex:1;min-width:210px"></select>
-            <button class="primary" id="btn-save-price-source">Switch &amp; Reprice All</button>
-            <button id="btn-update-shop-prices">Update Shop &amp; Buylist Prices</button>
-          </div>
-          <div class="muted" id="shop-prices-status" style="font-size:0.8rem"></div>
+          <!-- 2. Users & Stations -->
+          <div class="admin-sec" id="admin-sec-users" hidden>
+            <div class="panel">
+              <h2>Create User Account</h2>
+              <div class="admin-form-grid">
+                <div class="field"><label>Username</label><input id="nu-user" placeholder="e.g. alex" autocomplete="off"></div>
+                <div class="field"><label>Display Name</label><input id="nu-name" placeholder="e.g. Alex" autocomplete="off"></div>
+                <div class="field"><label>Password (min 8 chars)</label><input id="nu-pass" type="password" placeholder="At least 8 characters" autocomplete="new-password"></div>
+                <div class="field"><label>Role</label><select id="nu-role"><option value="member">Member</option><option value="admin">Admin</option></select></div>
+              </div>
+              <div class="row" style="margin-top:0.8rem">
+                <button class="primary" id="btn-create-user">Add User</button>
+                <span class="muted">Each user gets an isolated collection, decks, trades, and backup folder.</span>
+              </div>
+            </div>
 
-          <hr style="border:0;border-top:1px solid var(--border);margin:1.1rem 0">
-          <h2>Auto-Schedules (0 = manual only)</h2>
-          <div class="form-grid" style="margin-bottom:0.7rem">
-            <div class="field"><label>Scryfall Catalog + Index (hours)</label><input type="number" id="sched-catalog" min="0" max="720" value="0"></div>
-            <div class="field"><label>MTGJSON Shop/Buylist Prices (hours)</label><input type="number" id="sched-prices" min="0" max="720" value="0"></div>
-            <div class="field"><label>Auto-Backup All Users (hours)</label><input type="number" id="sched-backup" min="0" max="720" value="0"></div>
+            <div class="panel">
+              <h2>Users</h2>
+              <div id="admin-users"><div class="muted">Loading users...</div></div>
+            </div>
+
+            <div class="panel">
+              <h2>Camera Stations Ownership</h2>
+              <p class="muted" style="margin-top:0">Assign a camera station to a specific user (personal) or set it to <strong>Shared</strong> so any signed-in user can claim it.</p>
+              <div id="admin-stations"><div class="muted">Loading stations...</div></div>
+            </div>
           </div>
-          <div class="row">
-            <button class="primary" id="btn-save-schedules">Save Schedules</button>
+
+          <!-- 3. Card Recognition (3-Step Pipeline) -->
+          <div class="admin-sec" id="admin-sec-reading" hidden>
+            <div class="panel">
+              <h2><span class="step-badge">1</span> Picture Fingerprint &amp; Pre-Modern Shield Index</h2>
+              <p class="muted" id="reading-idx-summary" style="margin-top:0">Matches each card photo against every Scryfall printing in milliseconds.</p>
+              <div class="switch-list">
+                <label class="switch-row">
+                  <span><strong>Read cards by picture fingerprint</strong><div class="muted">Compare captured card art against the local image index (117k+ printings &amp; DFC backs).</div></span>
+                  <input type="checkbox" id="rd-use-picture" checked>
+                </label>
+                <label class="switch-row">
+                  <span><strong>Accept clear picture-only matches</strong><div class="muted">When the visual match is decisive, accept it even without bottom-strip OCR confirmation.</div></span>
+                  <input type="checkbox" id="rd-picture-alone" checked>
+                </label>
+                <label class="switch-row">
+                  <span><strong>Pre-modern set-symbol (shield) tiebreaker (1993–2014)</strong><div class="muted">When whole-card art ties across pre-2015 reprints, compare the expansion symbol crop.</div></span>
+                  <input type="checkbox" id="rd-premodern" checked>
+                </label>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h2><span class="step-badge">2</span> Local OCR (PP-OCRv6) <span class="pill muted" id="rd-ocr-pill">Checking...</span></h2>
+              <div class="switch-list">
+                <label class="switch-row">
+                  <span><strong>Run local bottom-strip &amp; title OCR</strong><div class="muted">Reads collector numbers, set codes, and card titles locally on CPU/GPU via ONNX Runtime.</div></span>
+                  <input type="checkbox" id="rd-use-ocr" checked>
+                </label>
+              </div>
+              <div class="row" style="margin-top:0.85rem">
+                <button class="primary" id="btn-save-reading">Save Recognition Settings</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h2><span class="step-badge">3</span> Vision AI Fallback (Optional)</h2>
+              <p class="muted" style="margin-top:0">Used only when local picture matching and OCR cannot decide a card (e.g. textless promos or heavy glare). Disabled by default.</p>
+              <div class="admin-form-grid">
+                <div class="field"><label>Provider</label>
+                  <select id="ai-provider">
+                    <option value="none">Disabled (Local Engine Only)</option>
+                    <option value="openai">OpenAI (GPT-4o-mini)</option>
+                    <option value="gemini">Google Gemini (2.5 Flash)</option>
+                    <option value="anthropic">Anthropic Claude</option>
+                    <option value="ollama">Local Ollama</option>
+                  </select>
+                </div>
+                <div class="field"><label>Model (optional default)</label><input id="ai-model" placeholder="e.g. gemini-2.5-flash"></div>
+                <div class="field"><label>Base URL (Ollama / custom)</label><input id="ai-url" placeholder="http://127.0.0.1:11434"></div>
+                <div class="field"><label>API Key <span id="ai-key-status" class="muted"></span></label><input id="ai-key" type="password" placeholder="Leave blank to keep saved key"></div>
+              </div>
+              <div class="row" style="margin-top:0.85rem">
+                <label class="chip-toggle"><input type="checkbox" id="ai-enabled"><span>Enable Fallback</span></label>
+                <button class="primary" id="btn-save-ai">Save Vision AI Settings</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. Card Data & Prices -->
+          <div class="admin-sec" id="admin-sec-carddata" hidden>
+            <div class="panel">
+              <h2>Scryfall Card Catalog</h2>
+              <p class="muted" id="cat-status" style="margin-top:0">Loading catalog status...</p>
+              <div class="row">
+                <button class="primary" id="btn-cat-sync">Update Scryfall Catalog</button>
+                <span class="muted">Downloads latest Scryfall printings, legalities, and USD/EUR prices. Scanning keeps working meanwhile.</span>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h2>Picture &amp; Shield Index</h2>
+              <p class="muted" id="idx-status" style="margin-top:0">Loading image index status...</p>
+              <div class="row">
+                <button class="primary" id="btn-idx-sync">Sync Missing Image Index</button>
+                <span class="muted">Incrementally downloads only missing card fronts, DFC backs, and pre-modern set shields.</span>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h2>Price Source &amp; Shop / Buylist Prices</h2>
+              <p class="muted" id="price-source-status" style="margin-top:0">Loading price source...</p>
+              <div class="admin-inline-bar">
+                <select id="admin-price-source"></select>
+                <button class="primary" id="btn-save-price-source">Switch &amp; Reprice All</button>
+                <button id="btn-update-shop-prices">Update Shop &amp; Buylist Prices</button>
+              </div>
+              <p class="muted" id="shop-prices-status" style="margin:0.6rem 0 0;font-size:0.82rem"></p>
+            </div>
+          </div>
+
+          <!-- 5. Auto-Schedules -->
+          <div class="admin-sec" id="admin-sec-schedules" hidden>
+            <div class="panel">
+              <h2>Automatic Background Schedules</h2>
+              <p class="muted" style="margin-top:0">Runs automatically while the server is online; overdue tasks catch up after restarts.</p>
+              <div class="admin-schedule-list">
+                <div class="admin-schedule-row">
+                  <div><strong>Scryfall Catalog &amp; Image Index</strong><div class="muted">Refresh card catalog and fetch newly released printing fingerprints.</div></div>
+                  <select id="sched-catalog">
+                    <option value="0">Off (Manual only)</option>
+                    <option value="24">Every day (24h)</option>
+                    <option value="72">Every 3 days (72h)</option>
+                    <option value="168">Every week (168h)</option>
+                    <option value="720">Every month (720h)</option>
+                  </select>
+                </div>
+                <div class="admin-schedule-row">
+                  <div><strong>MTGJSON Shop &amp; Buylist Prices</strong><div class="muted">Download daily Card Kingdom retail/buylist &amp; Mana Pool prices.</div></div>
+                  <select id="sched-prices">
+                    <option value="0">Off (Manual only)</option>
+                    <option value="12">Every 12 hours</option>
+                    <option value="24">Every day (24h)</option>
+                    <option value="72">Every 3 days (72h)</option>
+                    <option value="168">Every week (168h)</option>
+                  </select>
+                </div>
+                <div class="admin-schedule-row">
+                  <div><strong>Auto-Backup All Users</strong><div class="muted">Take a consistent SQLite snapshot of every user's collection &amp; decks.</div></div>
+                  <select id="sched-backup">
+                    <option value="0">Off (Manual only)</option>
+                    <option value="6">Every 6 hours</option>
+                    <option value="12">Every 12 hours</option>
+                    <option value="24">Every day (24h)</option>
+                    <option value="168">Every week (168h)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="row" style="margin-top:0.95rem">
+                <button class="primary" id="btn-save-schedules">Save Schedules</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 6. Storage, Backups & Diagnostics -->
+          <div class="admin-sec" id="admin-sec-storage" hidden>
+            <div class="panel">
+              <h2>Disk Storage Usage</h2>
+              <div class="kpi-grid" id="admin-storage-kpis">
+                <div class="kpi-card"><div class="kpi-label">Catalog &amp; Shops DB</div><div class="kpi-val" id="st-db-sz">—</div><div class="kpi-sub">cards_database.db + shop_prices.db</div></div>
+                <div class="kpi-card"><div class="kpi-label">Image &amp; Shield Indexes</div><div class="kpi-val" id="st-idx-sz">—</div><div class="kpi-sub">Fingerprint binary shards</div></div>
+                <div class="kpi-card"><div class="kpi-label">Capture Photos</div><div class="kpi-val" id="st-cap-sz">—</div><div class="kpi-sub" id="st-cap-cnt">0 files across users</div></div>
+                <div class="kpi-card"><div class="kpi-label">User Backups</div><div class="kpi-val" id="st-bak-sz">—</div><div class="kpi-sub" id="st-bak-cnt">0 snapshots</div></div>
+              </div>
+              <div class="row">
+                <button id="btn-admin-cleanup">Run Capture Retention Cleanup Now</button>
+                <button class="primary" id="btn-admin-backup-all">Backup All Users Now</button>
+                <button id="btn-admin-open-backups">Manage My Backups</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h2>Server Diagnostics Bundle</h2>
+              <p class="muted" style="margin-top:0">Downloads a sanitized JSON report (catalog counts, index health, price source, schedules, pipeline config). API keys, passwords, and tokens are never included.</p>
+              <div class="row">
+                <a class="btn" href="/api/admin/diagnostics">Download Diagnostics (.json)</a>
+              </div>
+            </div>
           </div>
         </div>
       </div>
