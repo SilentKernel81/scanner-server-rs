@@ -1714,7 +1714,7 @@ const SCAN = {
     default_condition: 'Near Mint',
     sound_enabled: true,
     high_value_threshold: 5,
-    duplicate_guard_secs: 4,
+    duplicate_guard_secs: 0,
     duplicate_guard_action: 'review',
     capture_retention_days: 30,
   },
@@ -2010,7 +2010,7 @@ function syncScanPrefsUi() {
   $('pref-loc').value = p.default_location || '';
   $('pref-cond').value = p.default_condition || 'Near Mint';
   $('pref-hv').value = p.high_value_threshold ?? 5;
-  if ($('pref-dup-secs')) $('pref-dup-secs').value = p.duplicate_guard_secs ?? 4;
+  if ($('pref-dup-secs')) $('pref-dup-secs').value = p.duplicate_guard_secs ?? 0;
   if ($('pref-dup-action')) $('pref-dup-action').value = p.duplicate_guard_action || 'review';
   if ($('pref-ret-days')) $('pref-ret-days').value = p.capture_retention_days ?? 30;
   $('btn-scan-sound').textContent = `Sound: ${p.sound_enabled ? 'On' : 'Off'}`;

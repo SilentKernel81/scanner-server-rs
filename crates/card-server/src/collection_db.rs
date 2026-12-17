@@ -209,7 +209,7 @@ fn default_high_val() -> f64 {
     5.0
 }
 fn default_dup_guard_secs() -> u64 {
-    4
+    0
 }
 fn default_dup_guard_action() -> String {
     "review".to_string()

@@ -362,8 +362,8 @@ const APP_HTML: &str = r#"<!doctype html>
                 <button class="sm primary" id="btn-save-prefs">Save</button>
               </div>
               <div class="row" style="margin-top:0.45rem">
-                <label class="muted" title="Detect rapid duplicate scans of the exact same card &amp; finish (0 disables)">Double-scan guard
-                  <input type="number" id="pref-dup-secs" min="0" max="60" value="4" style="width:54px">s
+                <label class="muted" title="Detect rapid duplicate scans of the exact same card &amp; finish (0 = off, recommended for sorted stacks)">Double-scan guard
+                  <input type="number" id="pref-dup-secs" min="0" max="60" value="0" style="width:54px">s
                 </label>
                 <select id="pref-dup-action" title="Action when a rapid duplicate scan is detected">
                   <option value="review">Send to Review</option>
