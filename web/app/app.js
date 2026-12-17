@@ -202,7 +202,10 @@ function switchTab(tab) {
   });
   if (tab === 'scanner') { loadStations(); loadScanState(); }
   else { stopStream(); }
-  if (tab === 'collection') { if (!S.colLoaded) loadCollection(); else renderCollection(); }
+  if (tab === 'collection') {
+    if (!S.colLoaded) loadCollection(); else renderCollection();
+    refreshScannedNotice();
+  }
   if (tab === 'decks') { loadDecks(); }
   if (tab === 'sharing') { loadShares(); loadStationTokens(); }
   if (tab === 'admin') { loadAdminUsers(); loadCatalogStatus(); loadVisionAiConfig(); }
@@ -228,6 +231,7 @@ function renderArenaBar() {
   $('mf-finish').hidden = isArena;
   $('mf-location').hidden = isArena;
   $('mf-tags').hidden = isArena;
+  if (typeof updateScannedNoticeBar === 'function') updateScannedNoticeBar();
   if (!isArena) return;
 
   const a = S.arenaSummary || {};
@@ -1744,8 +1748,12 @@ document.querySelectorAll('#db-group-switch button').forEach((btn) => {
 const SCAN = {
   tray: [],
   review: [],
+  stagedCopies: 0,
+  traySearch: '',
+  traySort: 'newest',
+  trayStation: '',
   prefs: {
-    staging_mode: false,
+    staging_mode: true,
     default_location: '',
     default_condition: 'Near Mint',
     sound_enabled: true,
@@ -2025,15 +2033,42 @@ async function loadScanTelemetry() {
   } catch { /* ignore */ }
 }
 
+async function refreshScannedNotice() {
+  try {
+    const res = await api('/api/scan/state');
+    SCAN.tray = res.tray || [];
+    SCAN.review = res.review || [];
+    SCAN.stagedCopies = Number(res.staged_copies || 0);
+    if (res.prefs) SCAN.prefs = res.prefs;
+    updateScannedNoticeBar();
+  } catch { /* ignore */ }
+}
+
+function updateScannedNoticeBar() {
+  const bar = $('scanned-notice');
+  if (!bar) return;
+  const staged = SCAN.tray.filter((i) => !i.committed_inventory_id);
+  const copies = staged.reduce((a, i) => a + (i.quantity || 1), 0);
+  const show = copies > 0 && S.area === 'paper';
+  bar.hidden = !show;
+  if (show) {
+    const val = staged.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 1), 0);
+    $('scanned-notice-text').textContent =
+      `${copies} scanned card${copies === 1 ? '' : 's'} (${staged.length} unique · ${fmtMoney(val)}) waiting to be checked and moved to Collection.`;
+  }
+}
+
 async function loadScanState() {
   try {
     const res = await api('/api/scan/state');
     SCAN.tray = res.tray || [];
     SCAN.review = res.review || [];
+    SCAN.stagedCopies = Number(res.staged_copies || 0);
     if (res.prefs) SCAN.prefs = res.prefs;
     updateQueuePill(res.pending_captures);
     syncScanPrefsUi();
     renderScanRightPanel();
+    updateScannedNoticeBar();
     loadScanTelemetry();
   } catch (e) { toast(e.message, true); }
 }
@@ -2050,7 +2085,6 @@ function syncScanPrefsUi() {
   if ($('pref-dup-action')) $('pref-dup-action').value = p.duplicate_guard_action || 'review';
   if ($('pref-ret-days')) $('pref-ret-days').value = p.capture_retention_days ?? 30;
   $('btn-scan-sound').textContent = `Sound: ${p.sound_enabled ? 'On' : 'Off'}`;
-  if (!$('tray-commit-loc').value && p.default_location) $('tray-commit-loc').value = p.default_location;
 }
 
 document.querySelectorAll('#scan-mode-switch button').forEach((btn) => {
@@ -2127,6 +2161,116 @@ document.querySelectorAll('#scan-right-tabs button').forEach((btn) => {
   };
 });
 
+function filteredSortedTray(items) {
+  const q = (SCAN.traySearch || '').trim().toLowerCase();
+  const st = SCAN.trayStation || '';
+  let list = items.filter((it) => {
+    if (st && (it.station_id || '') !== st) return false;
+    if (!q) return true;
+    return `${it.card_name} ${it.set_code} ${it.set_name} ${it.rarity} ${it.finish} ${it.card_number}`
+      .toLowerCase()
+      .includes(q);
+  });
+  const s = SCAN.traySort || 'newest';
+  list = [...list];
+  if (s === 'oldest') list.sort((a, b) => a.id - b.id);
+  else if (s === 'name') list.sort((a, b) => a.card_name.localeCompare(b.card_name));
+  else if (s === 'price_desc') list.sort((a, b) => (b.price_usd || 0) - (a.price_usd || 0));
+  else if (s === 'price_asc') list.sort((a, b) => (a.price_usd || 0) - (b.price_usd || 0));
+  else if (s === 'qty_desc') list.sort((a, b) => (b.quantity || 1) - (a.quantity || 1));
+  else if (s === 'set') list.sort((a, b) => `${a.set_code}-${a.card_number}`.localeCompare(`${b.set_code}-${b.card_number}`));
+  else list.sort((a, b) => b.id - a.id);
+  return list;
+}
+
+function buildTrayRowElement(it, onChanged) {
+  const row = document.createElement('div');
+  row.className = 'scan-card-row';
+  const capImg = it.capture_file ? `<img class="cap-thumb" src="/api/collection/captures/${encodeURIComponent(it.capture_file)}" title="Camera capture" loading="lazy">` : '';
+  const artImg = it.image_uri ? `<img src="${esc(it.image_uri)}" loading="lazy">` : '';
+  const isStaged = !it.committed_inventory_id;
+  const badge = isStaged
+    ? '<span class="pill warn">Staged</span>'
+    : '<span class="pill">In Collection</span>';
+  const unitPrice = it.price_usd != null ? fmtMoney(it.price_usd) : '—';
+  const totalPrice = it.price_usd != null && (it.quantity || 1) > 1 ? ` (${fmtMoney(it.price_usd * it.quantity)})` : '';
+  const editHtml = isStaged ? `
+    <div class="tray-inline-edit">
+      <div class="qty-stepper">
+        <button type="button" data-qdec="${it.id}" title="Decrease quantity">−</button>
+        <span>${it.quantity || 1}</span>
+        <button type="button" data-qinc="${it.id}" title="Increase quantity">+</button>
+      </div>
+      <select data-fin="${it.id}" title="Finish">
+        <option value="regular" ${it.finish === 'regular' ? 'selected' : ''}>Regular</option>
+        <option value="foil" ${it.finish === 'foil' ? 'selected' : ''}>Foil</option>
+        <option value="etched" ${it.finish === 'etched' ? 'selected' : ''}>Etched</option>
+      </select>
+      <select data-cond="${it.id}" title="Condition">
+        <option ${it.condition === 'Near Mint' ? 'selected' : ''}>Near Mint</option>
+        <option ${it.condition === 'Lightly Played' ? 'selected' : ''}>Lightly Played</option>
+        <option ${it.condition === 'Moderately Played' ? 'selected' : ''}>Moderately Played</option>
+        <option ${it.condition === 'Heavily Played' ? 'selected' : ''}>Heavily Played</option>
+      </select>
+    </div>` : '';
+  row.innerHTML = `
+    ${capImg}${artImg}
+    <div style="flex:1;min-width:0">
+      <div style="font-weight:700;color:var(--text-strong)">${esc(it.card_name)} ${badge}</div>
+      <div class="muted">${esc((it.set_code || '').toUpperCase())} #${esc(it.card_number)} · <strong style="color:var(--accent-ink)">${unitPrice}${totalPrice}</strong> · ${esc(it.match_source)}${it.station_id ? ` · ${esc(it.station_id)}` : ''}</div>
+      ${editHtml}
+    </div>
+    <div class="row" style="gap:0.25rem">
+      <button class="sm" data-torev="${it.id}" title="Wrong card? Send to Review Queue">Review</button>
+      <button class="sm danger" data-undo="${it.id}" title="Remove / Delete">&times;</button>
+    </div>`;
+  if (it.image_uri) {
+    row.onmouseenter = (e) => showHoverPreview(it.image_uri, e);
+    row.onmouseleave = hideHoverPreview;
+  }
+  const patchTray = async (body) => {
+    try {
+      const res = await api(`/api/scan/tray/${it.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+      const idx = SCAN.tray.findIndex((x) => x.id === it.id);
+      if (idx >= 0 && res.item) SCAN.tray[idx] = res.item;
+      onChanged();
+    } catch (e) { toast(e.message, true); }
+  };
+  const qDec = row.querySelector('[data-qdec]');
+  const qInc = row.querySelector('[data-qinc]');
+  if (qDec) qDec.onclick = async () => {
+    if ((it.quantity || 1) <= 1) {
+      await api(`/api/scan/tray/${it.id}`, { method: 'DELETE' });
+      toast(`Removed ${it.card_name}`);
+      await loadScanState();
+      onChanged();
+    } else {
+      await patchTray({ quantity: (it.quantity || 1) - 1 });
+    }
+  };
+  if (qInc) qInc.onclick = () => patchTray({ quantity: (it.quantity || 1) + 1 });
+  const finSel = row.querySelector('[data-fin]');
+  if (finSel) finSel.onchange = () => patchTray({ finish: finSel.value });
+  const condSel = row.querySelector('[data-cond]');
+  if (condSel) condSel.onchange = () => patchTray({ condition: condSel.value });
+
+  row.querySelector('[data-torev]').onclick = async () => {
+    await api(`/api/scan/tray/${it.id}/to-review`, { method: 'POST' });
+    toast(`Sent ${it.card_name} to Review Queue`);
+    S.colLoaded = false;
+    await loadScanState();
+    onChanged();
+  };
+  row.querySelector('[data-undo]').onclick = async () => {
+    await api(`/api/scan/tray/${it.id}`, { method: 'DELETE' });
+    toast(`Removed ${it.card_name}`);
+    S.colLoaded = false;
+    await loadScanState();
+    onChanged();
+  };
+  return row;
+}
+
 function renderScanRightPanel() {
   hideHoverPreview();
   const trayCnt = SCAN.tray.reduce((a, i) => a + (i.quantity || 1), 0);
@@ -2137,78 +2281,221 @@ function renderScanRightPanel() {
   rb.classList.toggle('warn', revCnt > 0);
 
   const trayVal = SCAN.tray.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 1), 0);
-  $('tray-val-summary').textContent = trayCnt ? `Session: ${fmtMoney(trayVal)}` : '';
+  $('tray-val-summary').textContent = trayCnt ? `${trayCnt} cards · ${fmtMoney(trayVal)}` : '';
 
-  // Tray panel
+  // Station filter dropdown (shown when scans came from 2+ stations)
+  const stIds = [...new Set(SCAN.tray.map((i) => i.station_id).filter(Boolean))];
+  const stSel = $('tray-station-filter');
+  if (stSel) {
+    stSel.hidden = stIds.length < 2;
+    if (stIds.length >= 2) {
+      stSel.innerHTML = '<option value="">All cameras</option>' + stIds.map((s) => `<option value="${esc(s)}" ${SCAN.trayStation === s ? 'selected' : ''}>${esc(s)}</option>`).join('');
+    } else {
+      SCAN.trayStation = '';
+    }
+  }
+
   const hasUncommitted = SCAN.tray.some((i) => !i.committed_inventory_id);
   $('tray-commit-bar').hidden = SCAN.tray.length === 0;
   $('btn-tray-commit').hidden = !hasUncommitted;
-  $('tray-commit-loc').hidden = !hasUncommitted;
 
   const feed = $('scan-feed');
+  const shown = filteredSortedTray(SCAN.tray);
   if (!SCAN.tray.length) {
-    feed.innerHTML = '<div class="muted">Waiting for live captures...</div>';
+    feed.innerHTML = '<div class="muted">Waiting for live captures... Scanned cards land here so you can check them before moving to Collection.</div>';
+  } else if (!shown.length) {
+    feed.innerHTML = '<div class="muted">No scanned cards match that filter.</div>';
   } else {
     feed.innerHTML = '';
-    for (const it of SCAN.tray) {
-      const row = document.createElement('div');
-      row.className = 'scan-card-row';
-      const capImg = it.capture_file ? `<img class="cap-thumb" src="/api/collection/captures/${encodeURIComponent(it.capture_file)}" title="Camera capture" loading="lazy">` : '';
-      const artImg = it.image_uri ? `<img src="${esc(it.image_uri)}" loading="lazy">` : '';
-      const badge = it.committed_inventory_id
-        ? '<span class="pill">In Collection</span>'
-        : '<span class="pill warn">Staged</span>';
-      row.innerHTML = `
-        ${capImg}${artImg}
-        <div style="flex:1;min-width:0">
-          <div style="font-weight:700;color:var(--text-strong)">${esc(it.card_name)} ${badge}</div>
-          <div class="muted">${esc((it.set_code || '').toUpperCase())} #${esc(it.card_number)} · ${esc(it.finish)} · <strong style="color:var(--accent-ink)">${fmtMoney(it.price_usd)}</strong> · ${esc(it.match_source)}</div>
-        </div>
-        <div class="row" style="gap:0.25rem">
-          <button class="sm" data-torev="${it.id}" title="Wrong card? Send to Review Queue">Review</button>
-          <button class="sm danger" data-undo="${it.id}" title="Remove / Undo">&times;</button>
-        </div>`;
-      if (it.image_uri) {
-        row.onmouseenter = (e) => showHoverPreview(it.image_uri, e);
-        row.onmouseleave = hideHoverPreview;
-      }
-      row.querySelector('[data-torev]').onclick = async () => {
-        await api(`/api/scan/tray/${it.id}/to-review`, { method: 'POST' });
-        toast(`Sent ${it.card_name} to Review Queue`);
-        S.colLoaded = false;
-        SCAN.rightPanel = 'review';
-        document.querySelectorAll('#scan-right-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.panel === 'review'));
-        $('panel-scan-tray').hidden = true;
-        $('panel-scan-review').hidden = false;
-        loadScanState();
-      };
-      row.querySelector('[data-undo]').onclick = async () => {
-        await api(`/api/scan/tray/${it.id}`, { method: 'DELETE' });
-        toast(`Removed ${it.card_name}`);
-        S.colLoaded = false;
-        loadScanState();
-      };
-      feed.appendChild(row);
+    for (const it of shown) {
+      feed.appendChild(buildTrayRowElement(it, () => {
+        renderScanRightPanel();
+        updateScannedNoticeBar();
+      }));
     }
   }
+
+  updateScannedNoticeBar();
 
   // Review Queue panel
   if (SCAN.rightPanel === 'review') renderReviewWorkspace();
 }
 
-$('btn-tray-commit').onclick = async () => {
-  const loc = $('tray-commit-loc').value.trim() || SCAN.prefs.default_location;
-  const res = await api('/api/scan/tray/commit', {
-    method: 'POST',
-    body: JSON.stringify({ location: loc, condition: SCAN.prefs.default_condition }),
-  });
-  toast(`Moved ${res.committed} staged cards to collection`);
-  S.colLoaded = false;
-  loadScanState();
-};
+if ($('tray-search')) {
+  $('tray-search').oninput = () => { SCAN.traySearch = $('tray-search').value; renderScanRightPanel(); };
+}
+if ($('tray-sort')) {
+  $('tray-sort').onchange = () => { SCAN.traySort = $('tray-sort').value; renderScanRightPanel(); };
+}
+if ($('tray-station-filter')) {
+  $('tray-station-filter').onchange = () => { SCAN.trayStation = $('tray-station-filter').value; renderScanRightPanel(); };
+}
+
+async function openAddToCollectionModal(stationId = '') {
+  hideHoverPreview();
+  try {
+    const info = await api('/api/scan/tray/to-collection' + (stationId ? `?station_id=${encodeURIComponent(stationId)}` : ''));
+    if (!info.cards) {
+      toast('No staged scanned cards waiting to move to Collection');
+      return;
+    }
+    const decksSet = new Set((info.decks || []).map((d) => d.toLowerCase()));
+    const regularLocs = (info.locations || []).filter((l) => !decksSet.has(l.toLowerCase()));
+    const deckLocs = info.decks || [];
+    const defaultLoc = SCAN.prefs.default_location || '';
+
+    const optHtml = [
+      '<option value="">— No location (or type a new one below) —</option>',
+      ...regularLocs.map((l) => `<option value="${esc(l)}" ${l === defaultLoc ? 'selected' : ''}>${esc(l)}</option>`),
+      ...(deckLocs.length ? ['<option disabled>──────── Decks ────────</option>', ...deckLocs.map((d) => `<option value="${esc(d)}" ${d === defaultLoc ? 'selected' : ''}>${esc(d)}</option>`)] : []),
+    ].join('');
+
+    const root = $('modal-root');
+    root.innerHTML = `
+      <div class="modal-backdrop" id="modal-bg">
+        <div class="modal narrow">
+          <div class="modal-hdr">
+            <h2>Add Scanned Cards to Collection</h2>
+            <button class="ghost" id="m-close">&times; Close</button>
+          </div>
+          <p class="muted" style="margin-top:0">
+            Move <strong>${info.cards} scanned card${info.cards === 1 ? '' : 's'}</strong> (${info.entries} unique)
+            ${stationId ? `from <strong>${esc(stationId)}</strong> ` : ''}into your Collection.
+            Matching cards already in that location have their quantities merged.
+          </p>
+          <div class="field" style="margin-bottom:0.75rem">
+            <label>Choose Existing Location or Deck</label>
+            <select id="atc-loc-pick">${optHtml}</select>
+          </div>
+          <div class="field" style="margin-bottom:0.75rem">
+            <label>Assigned Location (Binder / Box / Deck)</label>
+            <input id="atc-loc-input" value="${esc(defaultLoc)}" placeholder="e.g. Trade Binder, Box 3, or leave blank">
+          </div>
+          <div class="field" style="margin-bottom:1rem">
+            <label>Condition</label>
+            <select id="atc-cond">
+              <option value="">Keep each card's checked condition</option>
+              <option value="Near Mint">Override all: Near Mint</option>
+              <option value="Lightly Played">Override all: Lightly Played</option>
+              <option value="Moderately Played">Override all: Moderately Played</option>
+              <option value="Heavily Played">Override all: Heavily Played</option>
+            </select>
+          </div>
+          <div class="row" style="justify-content:flex-end">
+            <button class="ghost" id="atc-cancel">Cancel</button>
+            <button class="primary" id="atc-confirm">Move ${info.cards} Card${info.cards === 1 ? '' : 's'} to Collection</button>
+          </div>
+        </div>
+      </div>`;
+    const close = () => { root.innerHTML = ''; };
+    $('m-close').onclick = close;
+    $('atc-cancel').onclick = close;
+    $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
+    $('atc-loc-pick').onchange = () => {
+      const v = $('atc-loc-pick').value;
+      if (v) $('atc-loc-input').value = v;
+    };
+    $('atc-confirm').onclick = async () => {
+      const loc = $('atc-loc-input').value.trim();
+      const cond = $('atc-cond').value;
+      try {
+        const res = await api('/api/scan/tray/commit', {
+          method: 'POST',
+          body: JSON.stringify({
+            location: loc || null,
+            condition: cond || null,
+            station_id: stationId || null,
+          }),
+        });
+        close();
+        const where = loc ? ` → ${loc}` : '';
+        toast(`Moved ${res.moved_copies || res.committed} card(s) to Collection${where}`);
+        S.colLoaded = false;
+        await loadScanState();
+        if (S.activeTab === 'collection') loadCollection();
+      } catch (e) { toast(e.message, true); }
+    };
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openScannedInventoryModal() {
+  hideHoverPreview();
+  await loadScanState();
+  const root = $('modal-root');
+  const renderModalBody = () => {
+    const shown = filteredSortedTray(SCAN.tray);
+    const totalCopies = shown.reduce((a, i) => a + (i.quantity || 1), 0);
+    const totalVal = shown.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 1), 0);
+    const statsEl = $('sim-stats');
+    if (statsEl) statsEl.textContent = `${shown.length} entries · ${totalCopies} copies · ${fmtMoney(totalVal)}`;
+    const listEl = $('sim-list');
+    if (!listEl) return;
+    if (!shown.length) {
+      listEl.innerHTML = '<div class="empty-state">Scanned Inventory is empty!</div>';
+      return;
+    }
+    listEl.innerHTML = '';
+    for (const it of shown) {
+      listEl.appendChild(buildTrayRowElement(it, () => {
+        renderScanRightPanel();
+        renderModalBody();
+      }));
+    }
+  };
+  root.innerHTML = `
+    <div class="modal-backdrop" id="modal-bg">
+      <div class="modal">
+        <div class="modal-hdr">
+          <div>
+            <h2>Scanned Inventory</h2>
+            <div class="muted" style="font-size:0.82rem">Not in your Collection yet — check cards, fix qty/finish/condition, then Add to Collection.</div>
+          </div>
+          <button class="ghost" id="m-close">&times; Close</button>
+        </div>
+        <div class="row" style="margin-bottom:0.55rem">
+          <input type="search" id="sim-search" value="${esc(SCAN.traySearch)}" placeholder="Filter by name, set, rarity..." style="flex:1">
+          <select id="sim-sort">
+            <option value="newest" ${SCAN.traySort === 'newest' ? 'selected' : ''}>Newest first</option>
+            <option value="oldest" ${SCAN.traySort === 'oldest' ? 'selected' : ''}>Oldest first</option>
+            <option value="name" ${SCAN.traySort === 'name' ? 'selected' : ''}>Name A–Z</option>
+            <option value="price_desc" ${SCAN.traySort === 'price_desc' ? 'selected' : ''}>Price: high to low</option>
+            <option value="price_asc" ${SCAN.traySort === 'price_asc' ? 'selected' : ''}>Price: low to high</option>
+            <option value="qty_desc" ${SCAN.traySort === 'qty_desc' ? 'selected' : ''}>Quantity: high to low</option>
+            <option value="set" ${SCAN.traySort === 'set' ? 'selected' : ''}>Set &amp; number</option>
+          </select>
+          <button class="sm primary" id="sim-add">Add to Collection</button>
+          <button class="sm danger" id="sim-clear">Clear All</button>
+        </div>
+        <div class="muted" id="sim-stats" style="font-size:0.82rem;margin-bottom:0.35rem"></div>
+        <div class="tray-modal-list" id="sim-list"></div>
+      </div>
+    </div>`;
+  const close = () => { hideHoverPreview(); root.innerHTML = ''; };
+  $('m-close').onclick = close;
+  $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
+  $('sim-search').oninput = () => { SCAN.traySearch = $('sim-search').value; if ($('tray-search')) $('tray-search').value = SCAN.traySearch; renderModalBody(); };
+  $('sim-sort').onchange = () => { SCAN.traySort = $('sim-sort').value; if ($('tray-sort')) $('tray-sort').value = SCAN.traySort; renderModalBody(); };
+  $('sim-add').onclick = () => openAddToCollectionModal(SCAN.trayStation);
+  $('sim-clear').onclick = async () => {
+    if (!confirm('Delete all staged cards in Scanned Inventory?')) return;
+    await api('/api/scan/tray/clear', { method: 'POST', body: JSON.stringify({ station_id: SCAN.trayStation || null }) });
+    toast('Scanned Inventory cleared');
+    await loadScanState();
+    renderModalBody();
+  };
+  renderModalBody();
+}
+
+$('btn-tray-commit').onclick = () => openAddToCollectionModal(SCAN.trayStation);
+if ($('btn-tray-modal')) $('btn-tray-modal').onclick = openScannedInventoryModal;
+if ($('btn-notice-check')) $('btn-notice-check').onclick = openScannedInventoryModal;
+if ($('btn-notice-add')) $('btn-notice-add').onclick = () => openAddToCollectionModal('');
 $('btn-tray-clear').onclick = async () => {
-  if (!confirm('Clear the session tray list? (Cards already in Collection stay in Collection.)')) return;
-  await api('/api/scan/tray/clear', { method: 'POST' });
+  const msg = SCAN.trayStation
+    ? `Clear scanned cards from ${SCAN.trayStation}?`
+    : 'Clear the Scanned Inventory list? (Cards already moved to Collection stay in Collection.)';
+  if (!confirm(msg)) return;
+  await api('/api/scan/tray/clear', { method: 'POST', body: JSON.stringify({ station_id: SCAN.trayStation || null }) });
   loadScanState();
 };
 

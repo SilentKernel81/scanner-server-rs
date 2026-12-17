@@ -570,4 +570,26 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .scan-telemetry-bar .t-sep { opacity: 0.35; }
 .scan-telemetry-bar .t-strong { color: var(--text-strong); font-weight: 600; }
 
+.scanned-notice-inline {
+  border-top: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+  margin: 0.2rem -1.15rem -1rem;
+  padding: 0.55rem 1.15rem;
+  border-radius: 0 0 var(--radius) var(--radius);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; justify-content: space-between;
+}
+.tray-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem;
+  justify-content: space-between; margin-bottom: 0.6rem;
+}
+.tray-inline-edit {
+  display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap; margin-top: 0.22rem;
+}
+.tray-inline-edit select {
+  padding: 0.14rem 0.32rem; font-size: 0.74rem; height: auto;
+}
+.tray-modal-list {
+  max-height: 62vh; overflow-y: auto; margin-top: 0.5rem;
+}
+
 .empty-state { text-align: center; padding: 2.5rem 1rem; color: var(--muted); font-size: 0.94rem; }

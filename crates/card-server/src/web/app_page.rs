@@ -177,6 +177,17 @@ const APP_HTML: &str = r#"<!doctype html>
             <input type="file" id="arena-file-input" accept=".json,application/json" multiple hidden>
           </div>
         </div>
+
+        <div class="scanned-notice-inline" id="scanned-notice" hidden>
+          <div class="row" style="gap:0.55rem">
+            <span class="pill warn">SCANNED INVENTORY</span>
+            <span id="scanned-notice-text" class="muted"></span>
+          </div>
+          <div class="row" style="gap:0.45rem">
+            <button class="sm" id="btn-notice-check">Check Scanned Cards</button>
+            <button class="sm primary" id="btn-notice-add">Add to Collection</button>
+          </div>
+        </div>
       </div>
 
       <!-- Bulk selection bar -->
@@ -350,9 +361,9 @@ const APP_HTML: &str = r#"<!doctype html>
             <div class="hw-section">
               <h4>Scan Destination &amp; Defaults</h4>
               <div class="row">
-                <div class="segmented" id="scan-mode-switch" title="Stage scanned cards in the tray first, or add directly to your collection">
-                  <button type="button" data-staging="false" class="active">Direct to Collection</button>
-                  <button type="button" data-staging="true">Stage in Tray</button>
+                <div class="segmented" id="scan-mode-switch" title="Stage scanned cards in Scanned Inventory to check and assign a location first, or add directly to your collection">
+                  <button type="button" data-staging="true" class="active">Scanned Inventory (Check First)</button>
+                  <button type="button" data-staging="false">Direct to Collection</button>
                 </div>
                 <input id="pref-loc" placeholder="Default binder / box" style="width:160px">
                 <select id="pref-cond">
@@ -401,22 +412,37 @@ const APP_HTML: &str = r#"<!doctype html>
         </div>
 
         <div class="panel">
-          <div class="row-between" style="margin-bottom:0.65rem">
+          <div class="row-between" style="margin-bottom:0.55rem">
             <div class="segmented" id="scan-right-tabs">
-              <button type="button" data-panel="tray" class="active">Scanned <span class="badge-cnt" id="tray-badge">0</span></button>
+              <button type="button" data-panel="tray" class="active">Scanned Inventory <span class="badge-cnt" id="tray-badge">0</span></button>
               <button type="button" data-panel="review">Review Queue <span class="badge-cnt" id="review-badge">0</span></button>
             </div>
             <span class="muted" id="tray-val-summary"></span>
           </div>
 
-          <!-- Scanned Tray Panel -->
+          <!-- Scanned Inventory Panel (not in Collection yet — check, edit, then Add to Collection) -->
           <div id="panel-scan-tray">
-            <div class="row" id="tray-commit-bar" style="margin-bottom:0.65rem" hidden>
-              <input id="tray-commit-loc" placeholder="Move staged cards to binder/location..." style="flex:1">
-              <button class="sm primary" id="btn-tray-commit">Move to Collection</button>
-              <button class="sm ghost" id="btn-tray-clear">Clear</button>
+            <div class="tray-toolbar" id="tray-commit-bar" hidden>
+              <div class="row" style="gap:0.4rem;flex:1;min-width:0">
+                <input type="search" id="tray-search" placeholder="Filter scanned cards..." style="flex:1;min-width:120px">
+                <select id="tray-station-filter" hidden title="Filter by camera station"></select>
+                <select id="tray-sort" title="Sort scanned inventory">
+                  <option value="newest">Newest</option>
+                  <option value="oldest">Oldest</option>
+                  <option value="name">Name A–Z</option>
+                  <option value="price_desc">Price High</option>
+                  <option value="price_asc">Price Low</option>
+                  <option value="qty_desc">Qty High</option>
+                  <option value="set">Set &amp; #</option>
+                </select>
+              </div>
+              <div class="row" style="gap:0.35rem">
+                <button class="sm primary" id="btn-tray-commit" title="Move checked scanned cards to Collection and assign a location">Add to Collection</button>
+                <button class="sm" id="btn-tray-modal" title="Open full-width Scanned Inventory checker">Full View</button>
+                <button class="sm ghost" id="btn-tray-clear" title="Clear scanned inventory">Clear</button>
+              </div>
             </div>
-            <div id="scan-feed"><div class="muted">Waiting for live captures...</div></div>
+            <div id="scan-feed"><div class="muted">Waiting for live captures... Scanned cards land here so you can check them before moving to Collection.</div></div>
           </div>
 
           <!-- Visual Review Queue Panel -->

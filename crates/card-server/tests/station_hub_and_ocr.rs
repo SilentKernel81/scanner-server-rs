@@ -351,12 +351,54 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     assert!(bob_ev_rx.try_recv().is_err(), "Bob must NOT receive Alice's scan event");
 
     if has_real_card {
-        assert_eq!(up_json["status"], "added");
+        // Default staging_mode = true: scanned card lands in Scanned Inventory first (not Collection yet)
+        assert_eq!(up_json["status"], "staged");
         assert_eq!(up_json["identify"]["matched"]["name"], "Gandalf's Sanction");
         assert_eq!(up_json["identify"]["ocr"]["set_code"], "LTR");
         assert_eq!(up_json["identify"]["ocr"]["collector_number"], "0208");
 
-        // Verify Alice's collection has Gandalf's Sanction, Bob's has 0 cards
+        let tray_id = up_json["tray_item"]["id"].as_i64().unwrap();
+
+        // Check Scanned Inventory edit (bump qty to 2, set condition LP) + to-collection info
+        let patch_res: Value = http
+            .patch(format!("{base}/api/scan/tray/{tray_id}"))
+            .header("cookie", &alice_ck)
+            .json(&json!({ "quantity": 2, "condition": "Lightly Played" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(patch_res["item"]["quantity"], 2);
+        assert_eq!(patch_res["item"]["condition"], "Lightly Played");
+
+        let to_col: Value = http
+            .get(format!("{base}/api/scan/tray/to-collection"))
+            .header("cookie", &alice_ck)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(to_col["cards"], 2);
+
+        // Move Scanned Inventory to Collection and assign location "Trade Binder"
+        let commit_res: Value = http
+            .post(format!("{base}/api/scan/tray/commit"))
+            .header("cookie", &alice_ck)
+            .json(&json!({ "location": "Trade Binder" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(commit_res["committed"], 1);
+        assert_eq!(commit_res["moved_copies"], 2);
+
+        // Verify Alice's collection has 2x Gandalf's Sanction in "Trade Binder", Bob's has 0 cards
         let alice_col: Value = http
             .get(format!("{base}/api/collection"))
             .header("cookie", &alice_ck)
@@ -366,8 +408,10 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
             .json()
             .await
             .unwrap();
-        assert_eq!(alice_col["stats"]["total_cards"], 1);
+        assert_eq!(alice_col["stats"]["total_cards"], 2);
         assert_eq!(alice_col["items"][0]["card_name"], "Gandalf's Sanction");
+        assert_eq!(alice_col["items"][0]["location"], "Trade Binder");
+        assert_eq!(alice_col["items"][0]["condition"], "Lightly Played");
 
         let bob_col: Value = http
             .get(format!("{base}/api/collection"))

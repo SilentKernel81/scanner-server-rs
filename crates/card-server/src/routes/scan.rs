@@ -8,7 +8,7 @@ use crate::reading::ReadOutcome;
 use crate::state::AppState;
 use crate::user_store::UserStore;
 use crate::vision_ai::{self, VisionAiConfig};
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
@@ -546,12 +546,15 @@ pub async fn get_scan_state(
     let review = cdb.list_review_queue()?;
     let prefs = cdb.get_scan_prefs();
     let (tray_count, review_count) = cdb.tray_and_review_counts();
+    let (staged_entries, staged_copies) = cdb.staged_counts(None);
     Ok(Json(json!({
         "success": true,
         "tray": tray,
         "review": review,
         "prefs": prefs,
         "tray_count": tray_count,
+        "staged_entries": staged_entries,
+        "staged_copies": staged_copies,
         "review_count": review_count,
         "pending_captures": st.db.pending_capture_count(),
     })))
@@ -637,9 +640,67 @@ pub async fn upload_manual_scan(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ToCollectionQuery {
+    pub station_id: Option<String>,
+}
+
+/// Preview moving Scanned Inventory into Collection (`GET /api/scan/tray/to-collection`):
+/// returns waiting entry/copy counts, existing collection locations, and paper deck names.
+pub async fn tray_to_collection_info(
+    auth: AuthUser,
+    Query(q): Query<ToCollectionQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let (entries, cards) = cdb.staged_counts(q.station_id.as_deref());
+    let locations = cdb.list_locations();
+    let decks = cdb.list_paper_deck_names();
+    Ok(Json(json!({
+        "success": true,
+        "entries": entries,
+        "cards": cards,
+        "locations": locations,
+        "decks": decks,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateTrayItemReq {
+    pub quantity: Option<i64>,
+    pub condition: Option<String>,
+    pub finish: Option<String>,
+}
+
+pub async fn update_tray_item(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<i64>,
+    Json(req): Json<UpdateTrayItemReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let item = cdb.update_tray_item(
+        id,
+        req.quantity,
+        req.condition.as_deref(),
+        req.finish.as_deref(),
+        &st.cards_db,
+    )?;
+    let (tray_count, review_count) = cdb.tray_and_review_counts();
+    let (staged_entries, staged_copies) = cdb.staged_counts(None);
+    Ok(Json(json!({
+        "success": true,
+        "item": item,
+        "tray_count": tray_count,
+        "staged_entries": staged_entries,
+        "staged_copies": staged_copies,
+        "review_count": review_count,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CommitTrayReq {
     pub location: Option<String>,
     pub condition: Option<String>,
+    pub station_id: Option<String>,
 }
 
 pub async fn commit_tray(
@@ -648,18 +709,28 @@ pub async fn commit_tray(
     Json(req): Json<CommitTrayReq>,
 ) -> Result<impl IntoResponse, ApiError> {
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
-    let committed = cdb.commit_scan_tray(
+    let (committed, moved_copies) = cdb.commit_scan_tray(
         req.location.as_deref(),
         req.condition.as_deref(),
+        req.station_id.as_deref(),
         &st.cards_db,
     )?;
     let (tray_count, review_count) = cdb.tray_and_review_counts();
+    let (staged_entries, staged_copies) = cdb.staged_counts(None);
     Ok(Json(json!({
         "success": true,
         "committed": committed,
+        "moved_copies": moved_copies,
         "tray_count": tray_count,
+        "staged_entries": staged_entries,
+        "staged_copies": staged_copies,
         "review_count": review_count,
     })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ClearTrayReq {
+    pub station_id: Option<String>,
 }
 
 pub async fn undo_last_scan(auth: AuthUser) -> Result<impl IntoResponse, ApiError> {
@@ -704,9 +775,13 @@ pub async fn tray_item_to_review(
     })))
 }
 
-pub async fn clear_tray(auth: AuthUser) -> Result<impl IntoResponse, ApiError> {
+pub async fn clear_tray(
+    auth: AuthUser,
+    body: Option<Json<ClearTrayReq>>,
+) -> Result<impl IntoResponse, ApiError> {
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
-    let cleared = cdb.clear_scan_tray()?;
+    let station_id = body.and_then(|b| b.0.station_id);
+    let cleared = cdb.clear_scan_tray(station_id.as_deref())?;
     Ok(Json(json!({ "success": true, "cleared": cleared })))
 }
 

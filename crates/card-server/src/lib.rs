@@ -216,12 +216,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/scan/telemetry", get(routes::scan::get_scan_telemetry))
         .route("/api/scan/prefs", patch(routes::scan::update_scan_prefs))
         .route("/api/scan/upload", post(routes::scan::upload_manual_scan))
+        .route(
+            "/api/scan/tray/to-collection",
+            get(routes::scan::tray_to_collection_info),
+        )
         .route("/api/scan/tray/commit", post(routes::scan::commit_tray))
         .route("/api/scan/tray/undo", post(routes::scan::undo_last_scan))
         .route("/api/scan/tray/clear", post(routes::scan::clear_tray))
         .route(
             "/api/scan/tray/{id}",
-            delete(routes::scan::delete_tray_item),
+            patch(routes::scan::update_tray_item).delete(routes::scan::delete_tray_item),
         )
         .route(
             "/api/scan/tray/{id}/to-review",

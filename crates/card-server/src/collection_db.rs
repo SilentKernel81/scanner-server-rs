@@ -176,9 +176,10 @@ pub struct UpsertDeckCardInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserScanPrefs {
-    /// When true, matched scans stage in `scan_tray` until "Move to Collection";
-    /// when false, matched scans add directly to `inventory` (with Undo & Send to Review still available).
-    #[serde(default)]
+    /// When true (default, matching legacy Scanned Inventory workflow), matched scans stage in
+    /// Scanned Inventory (`scan_tray`) so you can check them and assign a location when moving to Collection.
+    /// When false, matched scans add directly to `inventory`.
+    #[serde(default = "default_true")]
     pub staging_mode: bool,
     #[serde(default)]
     pub default_location: String,
@@ -221,7 +222,7 @@ fn default_retention_days() -> u32 {
 impl Default for UserScanPrefs {
     fn default() -> Self {
         Self {
-            staging_mode: false,
+            staging_mode: true,
             default_location: String::new(),
             default_condition: default_condition_str(),
             sound_enabled: true,
@@ -2214,8 +2215,7 @@ impl CollectionDb {
                     set_code, card_number, rarity, type_line, mana_cost, price_usd, quantity,
                     condition, finish, match_source, committed_inventory_id, scanned_at
              FROM scan_tray
-             ORDER BY id DESC
-             LIMIT 200",
+             ORDER BY id DESC",
         )?;
         let mut items: Vec<ScanTrayItem> = stmt
             .query_map([], |r| {
@@ -2368,17 +2368,121 @@ impl CollectionDb {
         )
     }
 
-    /// Commit all unstaged (not yet in `inventory`) tray entries into `inventory`, and clear the tray.
+    /// Update quantity, condition, or finish on a Scanned Inventory (`scan_tray`) entry before moving to Collection.
+    pub fn update_tray_item(
+        &self,
+        id: i64,
+        quantity: Option<i64>,
+        condition: Option<&str>,
+        finish: Option<&str>,
+        cards_db: &CardsDb,
+    ) -> Result<ScanTrayItem, DbError> {
+        let mut items = self.list_scan_tray(cards_db)?;
+        let Some(pos) = items.iter().position(|i| i.id == id) else {
+            return Err(DbError::NotFound);
+        };
+        let mut item = items.swap_remove(pos);
+        if let Some(q) = quantity {
+            if q <= 0 {
+                return Err(DbError::BadRequest("quantity must be at least 1".into()));
+            }
+            item.quantity = q;
+        }
+        if let Some(c) = condition.map(str::trim).filter(|s| !s.is_empty()) {
+            item.condition = c.to_string();
+        }
+        if let Some(f) = finish.map(str::trim).filter(|s| !s.is_empty()) {
+            let f_norm = match f.to_ascii_lowercase().as_str() {
+                "foil" => "foil",
+                "etched" => "etched",
+                _ => "regular",
+            };
+            item.finish = f_norm.to_string();
+            if let Some(ref cid) = item.card_id {
+                if let Some(card) = cards_db.get_by_id(cid) {
+                    item.price_usd = CardsDb::price_for_finish(&card, &item.finish);
+                }
+            }
+        }
+        self.conn.execute(
+            "UPDATE scan_tray SET quantity = ?1, condition = ?2, finish = ?3, price_usd = ?4 WHERE id = ?5",
+            params![item.quantity, item.condition, item.finish, item.price_usd, id],
+        )?;
+        Ok(item)
+    }
+
+    /// Distinct non-empty locations currently in use in Collection (sorted case-insensitively).
+    pub fn list_locations(&self) -> Vec<String> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT DISTINCT location FROM inventory WHERE TRIM(COALESCE(location,'')) != ''",
+        ) else {
+            return Vec::new();
+        };
+        let mut locs: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default();
+        locs.sort_by_key(|s| s.to_ascii_lowercase());
+        locs
+    }
+
+    /// Names of paper decks (offered under a separate heading in the "Add to Collection" location picker).
+    pub fn list_paper_deck_names(&self) -> Vec<String> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT name FROM decks WHERE COALESCE(kind, 'paper') != 'arena' ORDER BY LOWER(name) ASC",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Count of uncommitted (staged) entries and total copies waiting in Scanned Inventory.
+    pub fn staged_counts(&self, station_id: Option<&str>) -> (i64, i64) {
+        let st = station_id.map(str::trim).filter(|s| !s.is_empty());
+        let res = if let Some(sid) = st {
+            self.conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(quantity), 0) FROM scan_tray
+                 WHERE committed_inventory_id IS NULL AND station_id = ?1",
+                params![sid],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+        } else {
+            self.conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(quantity), 0) FROM scan_tray
+                 WHERE committed_inventory_id IS NULL",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+        };
+        res.unwrap_or((0, 0))
+    }
+
+    /// Move staged (uncommitted) Scanned Inventory entries into `inventory` (merging matching rows),
+    /// assigning `location` (when non-empty) and optional `condition` override, and remove moved rows from `scan_tray`.
+    /// When `station_id` is provided, only that station's staged cards are moved.
     pub fn commit_scan_tray(
         &self,
         location: Option<&str>,
         condition: Option<&str>,
+        station_id: Option<&str>,
         cards_db: &CardsDb,
-    ) -> Result<usize, DbError> {
+    ) -> Result<(usize, i64), DbError> {
         let items = self.list_scan_tray(cards_db)?;
         let loc = location.unwrap_or("").trim();
-        let mut committed = 0usize;
+        let st_filter = station_id.map(str::trim).filter(|s| !s.is_empty());
+        let mut moved_entries = 0usize;
+        let mut moved_copies = 0i64;
+        let mut moved_ids: Vec<i64> = Vec::new();
         for it in &items {
+            if let Some(sf) = st_filter {
+                if it.station_id != sf {
+                    continue;
+                }
+            }
             if it.committed_inventory_id.is_none() {
                 let cond = condition
                     .map(str::trim)
@@ -2408,15 +2512,29 @@ impl CollectionDb {
                     tags: None,
                 };
                 self.add_inventory(&input, cards_db)?;
-                committed += 1;
+                moved_entries += 1;
+                moved_copies += it.quantity;
+                moved_ids.push(it.id);
+            } else if st_filter.is_none() {
+                // Already-committed direct-scan history entries also clear when moving all
+                moved_ids.push(it.id);
             }
         }
-        self.conn.execute("DELETE FROM scan_tray", [])?;
-        Ok(committed)
+        for id in moved_ids {
+            self.conn
+                .execute("DELETE FROM scan_tray WHERE id = ?1", params![id])?;
+        }
+        Ok((moved_entries, moved_copies))
     }
 
-    pub fn clear_scan_tray(&self) -> Result<usize, DbError> {
-        let n = self.conn.execute("DELETE FROM scan_tray", [])?;
+    pub fn clear_scan_tray(&self, station_id: Option<&str>) -> Result<usize, DbError> {
+        let st_filter = station_id.map(str::trim).filter(|s| !s.is_empty());
+        let n = if let Some(sf) = st_filter {
+            self.conn
+                .execute("DELETE FROM scan_tray WHERE station_id = ?1", params![sf])?
+        } else {
+            self.conn.execute("DELETE FROM scan_tray", [])?
+        };
         Ok(n)
     }
 
