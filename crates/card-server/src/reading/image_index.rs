@@ -302,6 +302,36 @@ impl ImageIndex {
         self.back_words.len()
     }
 
+    /// Export raw 96-byte front-face hashes paired with printing IDs (for incremental rebuilds).
+    pub fn export_front_entries(&self) -> Vec<(String, [u8; HASH_BYTES])> {
+        self.ids
+            .iter()
+            .zip(&self.words)
+            .map(|(id, w)| {
+                let mut buf = [0u8; HASH_BYTES];
+                for i in 0..12 {
+                    buf[i * 8..i * 8 + 8].copy_from_slice(&w[i].to_ne_bytes());
+                }
+                (id.clone(), buf)
+            })
+            .collect()
+    }
+
+    /// Export raw 96-byte DFC back-face hashes paired with printing IDs (for incremental rebuilds).
+    pub fn export_back_entries(&self) -> Vec<(String, [u8; HASH_BYTES])> {
+        self.back_to_front
+            .iter()
+            .zip(&self.back_words)
+            .map(|(&front_row, w)| {
+                let mut buf = [0u8; HASH_BYTES];
+                for i in 0..12 {
+                    buf[i * 8..i * 8 + 8].copy_from_slice(&w[i].to_ne_bytes());
+                }
+                (self.ids[front_row].clone(), buf)
+            })
+            .collect()
+    }
+
     /// Load and SHA-256 verify the current generation from `data/image_index/manifest.json`.
     pub fn load(dir: &Path) -> Option<Self> {
         let manifest_path = dir.join(MANIFEST_NAME);

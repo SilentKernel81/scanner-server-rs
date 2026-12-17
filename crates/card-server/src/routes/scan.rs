@@ -314,6 +314,75 @@ pub async fn process_saved_capture_for_user(
     let mut review_item = None;
     let mut status_label = "review";
 
+    // Double-scan / feeder-jam guard for rapid back-to-back scans of the exact same printing + finish
+    if let Some(ref card) = matched_card {
+        if let Some(dt_secs) = st.duplicate_guard.check_and_record(
+            target_user_id,
+            &card.id,
+            &foil_str,
+            prefs.duplicate_guard_secs,
+        ) {
+            let action = prefs.duplicate_guard_action.trim().to_ascii_lowercase();
+            let msg = format!(
+                "Duplicate scan of {} ({} #{}) within {:.1}s",
+                card.name,
+                card.set_code.to_uppercase(),
+                card.collector_number,
+                dt_secs
+            );
+            if action == "pause" && !station_id.is_empty() {
+                let _ = st.station_hub.set_auto_capture(station_id, false);
+            }
+            st.event_hub.emit_to_user(
+                target_user_id,
+                "duplicate_scan",
+                json!({
+                    "station": station_id,
+                    "capture_id": capture_id,
+                    "card_name": card.name,
+                    "set_code": card.set_code,
+                    "collector_number": card.collector_number,
+                    "finish": foil_str,
+                    "elapsed_secs": (dt_secs * 10.0).round() / 10.0,
+                    "action": action,
+                    "message": msg,
+                }),
+            );
+            if action == "skip" {
+                let _ = std::fs::remove_file(user_store.captures_dir().join(&filename));
+                st.station_hub.send_review_done(station_id, &capture_id);
+                let (tray_count, review_count) = cdb.tray_and_review_counts();
+                return Ok(CaptureOutcome {
+                    status: "duplicate_skipped",
+                    capture_id,
+                    file: String::new(),
+                    identify_json,
+                    added: None,
+                    tray_item: None,
+                    review_item: None,
+                    tray_count,
+                    review_count,
+                });
+            }
+            // "review" or "pause": send to review queue instead of silently double-adding
+            fail_reason = if action == "pause" {
+                format!("{msg} (auto-capture paused)")
+            } else {
+                msg
+            };
+            if ocr_name.is_empty() {
+                ocr_name = card.name.clone();
+            }
+            if ocr_set.is_empty() {
+                ocr_set = card.set_code.clone();
+            }
+            if ocr_number.is_empty() {
+                ocr_number = card.collector_number.clone();
+            }
+            matched_card = None;
+        }
+    }
+
     if let Some(ref card) = matched_card {
         // Force review if caller explicitly asked for review_only? Normal manual capture ("review")
         // and auto-capture ("auto") both route cleanly based on user's staging_mode preference.
@@ -392,6 +461,7 @@ pub async fn process_saved_capture_for_user(
     }
 
     let (tray_count, review_count) = cdb.tray_and_review_counts();
+    let pending_captures = st.db.pending_capture_count();
 
     st.event_hub.emit_to_user(
         target_user_id,
@@ -408,6 +478,7 @@ pub async fn process_saved_capture_for_user(
             "review_item": review_item,
             "tray_count": tray_count,
             "review_count": review_count,
+            "pending_captures": pending_captures,
         }),
     );
 
@@ -422,6 +493,48 @@ pub async fn process_saved_capture_for_user(
         tray_count,
         review_count,
     })
+}
+
+/// Prune old committed capture JPEGs for `user_store` that are older than `retention_days`
+/// and not referenced by `review_queue` or `scan_tray`. Returns number of deleted files.
+pub fn prune_old_captures(
+    user_store: &UserStore,
+    cdb: &CollectionDb,
+    retention_days: u32,
+) -> usize {
+    if retention_days == 0 {
+        return 0;
+    }
+    let dir = user_store.captures_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let keep = cdb.active_capture_files();
+    let max_age = std::time::Duration::from_secs(retention_days as u64 * 86_400);
+    let now = std::time::SystemTime::now();
+    let mut removed = 0usize;
+    for ent in entries.flatten() {
+        let path = ent.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = ent.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if keep.contains(&name) {
+            continue;
+        }
+        if let Ok(meta) = ent.metadata() {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(age) = now.duration_since(modified) {
+                    if age >= max_age && std::fs::remove_file(&path).is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+    }
+    removed
 }
 
 pub async fn get_scan_state(
@@ -440,7 +553,26 @@ pub async fn get_scan_state(
         "prefs": prefs,
         "tray_count": tray_count,
         "review_count": review_count,
+        "pending_captures": st.db.pending_capture_count(),
     })))
+}
+
+/// Live reading engine telemetry (`GET /api/scan/telemetry`): queue depth, index health,
+/// recent reader breakdown, median/p95 latency, and last read summary.
+pub async fn get_scan_telemetry(
+    State(st): State<AppState>,
+    _auth: AuthUser,
+) -> impl IntoResponse {
+    let reading = st.reading.clone();
+    let telemetry = tokio::task::spawn_blocking(move || reading.recent_telemetry(200))
+        .await
+        .unwrap_or_default();
+    Json(json!({
+        "success": true,
+        "pending_captures": st.db.pending_capture_count(),
+        "health": st.reading.health(),
+        "telemetry": telemetry,
+    }))
 }
 
 pub async fn update_scan_prefs(

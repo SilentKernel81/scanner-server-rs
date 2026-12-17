@@ -30,6 +30,15 @@ pub struct CardInfo {
     pub finishes: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct IndexableCard {
+    pub id: String,
+    pub set_code: String,
+    pub frame: String,
+    pub image_uri: String,
+    pub back_image_uri: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CatalogStats {
     pub available: bool,
@@ -116,6 +125,50 @@ impl CardsDb {
             }
         }
         missing
+    }
+
+    /// List all cards with an image URI so the incremental image/shield index builder can find gaps.
+    pub fn list_indexable_cards(&self) -> Vec<IndexableCard> {
+        let Some(conn) = self.open_ro() else {
+            return Vec::new();
+        };
+        let cols: HashSet<String> = conn
+            .prepare("PRAGMA table_info(cards)")
+            .ok()
+            .and_then(|mut st| {
+                st.query_map([], |r| r.get::<_, String>(1))
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+        let opt = |name: &str| {
+            if cols.contains(name) {
+                format!("COALESCE({name},'')")
+            } else {
+                "''".to_string()
+            }
+        };
+        let sql = format!(
+            "SELECT id, COALESCE(set_code,''), {}, COALESCE(image_uri,''), {}
+             FROM cards WHERE COALESCE(image_uri,'') != ''",
+            opt("frame"),
+            opt("back_image_uri")
+        );
+        let Ok(mut st) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        st.query_map([], |r| {
+            Ok(IndexableCard {
+                id: r.get(0)?,
+                set_code: r.get(1)?,
+                frame: r.get(2)?,
+                image_uri: r.get(3)?,
+                back_image_uri: r.get(4)?,
+            })
+        })
+        .ok()
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
     }
 
     pub fn stats(&self) -> CatalogStats {

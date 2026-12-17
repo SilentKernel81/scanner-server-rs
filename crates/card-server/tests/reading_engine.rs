@@ -529,3 +529,136 @@ async fn async_wait0_station_upload_returns_202_and_drains_via_pending_worker() 
     worker.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn index_builder_writes_atomic_generations_and_hot_reloads() {
+    use card_server::reading::index_builder::{
+        write_image_index_generation, write_shield_index_generation,
+    };
+    use card_server::reading::set_symbol::extract_shield_patch;
+    use card_server::scryfall::{write_cards_db_atomic, ScryfallCard};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "cs_idx_builder_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let idx_dir = tmp.join("image_index");
+    std::fs::create_dir_all(&idx_dir).unwrap();
+
+    // Seed a 2-card Scryfall catalog (including frame, finishes, oracle_id, back_image_uri)
+    let cards: Vec<ScryfallCard> = serde_json::from_str(
+        r#"[
+            {"id":"card-1","oracle_id":"o1","name":"Lightning Bolt","set":"lea","set_name":"Alpha","collector_number":"161","rarity":"common","frame":"1993","border_color":"black","finishes":["nonfoil"],"image_uris":{"normal":"https://example.invalid/1.jpg"}},
+            {"id":"card-2","oracle_id":"o2","name":"Delver of Secrets // Insectile Aberration","set":"isd","set_name":"Innistrad","collector_number":"51","rarity":"common","frame":"2003","border_color":"black","finishes":["nonfoil","foil"],"card_faces":[{"image_uris":{"normal":"https://example.invalid/2f.jpg"}},{"image_uris":{"normal":"https://example.invalid/2b.jpg"}}]}
+        ]"#,
+    )
+    .unwrap();
+    let db_path = tmp.join("cards_database.db");
+    write_cards_db_atomic(&db_path, &cards, Some("2026-12-16")).unwrap();
+    let cards_db = CardsDb::new(db_path);
+
+    // Confirm enriched fields survived Scryfall atomic writer
+    let c2 = cards_db.get_by_id("card-2").unwrap();
+    assert_eq!(c2.oracle_id, "o2");
+    assert_eq!(c2.frame, "2003");
+    assert_eq!(c2.border_color, "black");
+    assert_eq!(c2.finishes, vec!["nonfoil", "foil"]);
+    assert_eq!(c2.back_image_uri, "https://example.invalid/2b.jpg");
+
+    // Generation 1: only card-1 indexed (missing card-2 -> index_covers_catalog = false)
+    let fp1 = [0xAAu8; 96];
+    let g1 = write_image_index_generation(&idx_dir, &[("card-1".into(), fp1)], &[]).unwrap();
+    let engine = ReadingEngine::load(&tmp, &cards_db);
+    let h1 = engine.health();
+    assert_eq!(h1.image_index_count, 1);
+    assert_eq!(h1.missing_from_index, 1);
+    assert!(!h1.index_covers_catalog);
+
+    // Generation 2: append card-2 front + DFC back + extracted shield patch, then hot-reload
+    let fp2 = [0x55u8; 96];
+    let fp2_back = [0x33u8; 96];
+    let synth_rgb = card_cv::img::ImgRgb::from_raw(488, 680, vec![128u8; 488 * 680 * 3]);
+    let patch = extract_shield_patch(&synth_rgb, "2003").expect("shield patch");
+    assert_eq!(patch.len(), 32 * 24);
+
+    let g2 = write_image_index_generation(
+        &idx_dir,
+        &[("card-1".into(), fp1), ("card-2".into(), fp2)],
+        &[("card-2".into(), fp2_back)],
+    )
+    .unwrap();
+    assert_ne!(g1, g2);
+    write_shield_index_generation(&idx_dir, &[("card-2".into(), patch)]).unwrap();
+
+    // Old generation files were cleaned up
+    assert!(!idx_dir.join(format!("hashes-{g1}.bin")).exists());
+    assert!(idx_dir.join(format!("hashes-{g2}.bin")).exists());
+
+    // Live hot-reload updates counts and coverage with zero restart
+    let h2 = engine.reload(&tmp, &cards_db);
+    assert_eq!(h2.image_index_count, 2);
+    assert_eq!(h2.image_index_backs, 1);
+    assert_eq!(h2.shield_index_count, 1);
+    assert_eq!(h2.missing_from_index, 0);
+    assert!(h2.index_covers_catalog);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn duplicate_guard_capture_retention_and_telemetry_work() {
+    use card_server::collection_db::CollectionDb;
+    use card_server::routes::scan::prune_old_captures;
+    use card_server::state::DuplicateGuard;
+    use card_server::user_store::UserStore;
+
+    // 1. DuplicateGuard catches immediate duplicate of same (card_id, finish)
+    let guard = DuplicateGuard::default();
+    assert!(guard.check_and_record("u1", "c1", "regular", 5).is_none());
+    assert!(guard.check_and_record("u1", "c1", "regular", 5).is_some());
+    // Different finish is allowed
+    assert!(guard.check_and_record("u1", "c1", "foil", 5).is_none());
+    // Window = 0 disables guard
+    assert!(guard.check_and_record("u1", "c1", "foil", 0).is_none());
+
+    // 2. Capture retention protects active review/tray files
+    let tmp = std::env::temp_dir().join(format!(
+        "cs_ret_test_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let store = UserStore::for_user(&tmp, "u1").unwrap();
+    store.ensure_dirs().unwrap();
+    let cdb = CollectionDb::open(&store.collection_db()).unwrap();
+    cdb.add_review_item("cap-keep", "st1", "keep.jpg", "test", "", "", "", "regular", "")
+        .unwrap();
+    std::fs::write(store.captures_dir().join("keep.jpg"), b"jpg").unwrap();
+    std::fs::write(store.captures_dir().join("fresh.jpg"), b"jpg").unwrap();
+    // Fresh files are not deleted with 30-day retention
+    assert_eq!(prune_old_captures(&store, &cdb, 30), 0);
+    assert!(store.captures_dir().join("keep.jpg").is_file());
+    assert!(store.captures_dir().join("fresh.jpg").is_file());
+
+    // 3. Telemetry summarizes reading.jsonl tail
+    let logs_dir = tmp.join("logs");
+    std::fs::create_dir_all(&logs_dir).unwrap();
+    std::fs::write(
+        logs_dir.join("reading.jsonl"),
+        concat!(
+            r#"{"ts":1,"kind":"matched","reader":"picture+strip","elapsed_ms":120,"similarity":0.91,"finish":"regular"}"#, "\n",
+            r#"{"ts":2,"kind":"matched","reader":"picture","elapsed_ms":180,"similarity":0.85,"finish":"foil"}"#, "\n",
+            r#"{"ts":3,"kind":"review","reason":"below_image_floor","elapsed_ms":250}"#, "\n",
+        ),
+    )
+    .unwrap();
+    let engine = ReadingEngine::load(&tmp, &CardsDb::new(tmp.join("cards_database.db")));
+    let tel = engine.recent_telemetry(50);
+    assert_eq!(tel.total_reads, 3);
+    assert_eq!(tel.matched_count, 2);
+    assert_eq!(tel.review_count, 1);
+    assert_eq!(tel.by_reader.get("picture+strip"), Some(&1));
+    assert_eq!(tel.median_ms, 180);
+    assert!(tel.p95_ms >= 180);
+    assert!(tel.last_read.is_some());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

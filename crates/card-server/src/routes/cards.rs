@@ -77,6 +77,8 @@ pub async fn admin_catalog_status(
         "success": true,
         "catalog": st.cards_db.stats(),
         "sync": st.catalog_updater.status(),
+        "index": st.reading.health(),
+        "index_sync": st.index_updater.status(),
     }))
 }
 
@@ -86,11 +88,46 @@ pub async fn admin_catalog_update(
 ) -> Result<impl IntoResponse, ApiError> {
     let started = st
         .catalog_updater
-        .trigger(st.cards_db.path().to_path_buf())
+        .trigger_with_index(
+            st.cards_db.path().to_path_buf(),
+            Some((
+                st.data_dir.clone(),
+                st.cards_db.clone(),
+                st.reading.clone(),
+                st.index_updater.clone(),
+            )),
+        )
         .map_err(ApiError::internal)?;
     Ok(Json(json!({
         "success": true,
         "started": started,
         "sync": st.catalog_updater.status(),
+    })))
+}
+
+pub async fn admin_index_status(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> impl IntoResponse {
+    Json(json!({
+        "success": true,
+        "index": st.reading.health(),
+        "sync": st.index_updater.status(),
+    }))
+}
+
+pub async fn admin_index_update(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> Result<impl IntoResponse, ApiError> {
+    let started = st
+        .index_updater
+        .trigger(st.data_dir.clone(), st.cards_db.clone(), st.reading.clone())
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({
+        "success": true,
+        "started": started,
+        "index": st.reading.health(),
+        "sync": st.index_updater.status(),
     })))
 }

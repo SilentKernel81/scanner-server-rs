@@ -24,9 +24,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const DISAGREE_FROM: f64 = 0.06;
@@ -41,9 +41,22 @@ const LOG_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
 pub struct ReadingHealth {
     pub image_index_count: usize,
     pub image_index_backs: usize,
+    pub missing_from_index: usize,
     pub index_covers_catalog: bool,
     pub shield_index_count: usize,
     pub foil_net_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ReadingTelemetry {
+    pub total_reads: usize,
+    pub matched_count: usize,
+    pub review_count: usize,
+    pub card_back_count: usize,
+    pub by_reader: HashMap<String, usize>,
+    pub median_ms: u64,
+    pub p95_ms: u64,
+    pub last_read: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,22 +111,18 @@ pub enum ReadOutcome {
     },
 }
 
-pub struct ReadingEngine {
+struct IndexSnapshot {
     image_index: Option<ImageIndex>,
     shield_index: Option<ShieldIndex>,
-    foil_net: Option<FoilMarker>,
+    missing_from_index: usize,
     index_covers: bool,
-    log_path: PathBuf,
-    log_lock: Mutex<()>,
 }
 
-impl ReadingEngine {
-    /// Load binary indices (`data/image_index/`) and ONNX foil classifier (`foil_net.onnx`)
-    /// once at startup. Missing indices degrade gracefully rather than blocking server start.
-    pub fn load(data_dir: &Path, cards_db: &CardsDb) -> Self {
+impl IndexSnapshot {
+    fn load(data_dir: &Path, cards_db: &CardsDb) -> Self {
         let index_dir = data_dir.join("image_index");
         let image_index = ImageIndex::load(&index_dir);
-        let index_covers = match &image_index {
+        let (missing_from_index, index_covers) = match &image_index {
             Some(idx) => {
                 let missing = cards_db.missing_from_index(idx);
                 if missing > 0 && missing != usize::MAX {
@@ -122,11 +131,33 @@ impl ReadingEngine {
                         missing
                     );
                 }
-                missing == 0
+                let display_missing = if missing == usize::MAX { 0 } else { missing };
+                (display_missing, missing == 0)
             }
-            None => false,
+            None => (0, false),
         };
         let shield_index = ShieldIndex::load(&index_dir);
+        Self {
+            image_index,
+            shield_index,
+            missing_from_index,
+            index_covers,
+        }
+    }
+}
+
+pub struct ReadingEngine {
+    indices: RwLock<Arc<IndexSnapshot>>,
+    foil_net: Option<FoilMarker>,
+    log_path: PathBuf,
+    log_lock: Mutex<()>,
+}
+
+impl ReadingEngine {
+    /// Load binary indices (`data/image_index/`) and ONNX foil classifier (`foil_net.onnx`)
+    /// once at startup. Missing indices degrade gracefully rather than blocking server start.
+    pub fn load(data_dir: &Path, cards_db: &CardsDb) -> Self {
+        let snap = Arc::new(IndexSnapshot::load(data_dir, cards_db));
         let foil_net = find_foil_model().and_then(|p| match FoilMarker::load(&p) {
             Ok(net) => Some(net),
             Err(e) => {
@@ -136,31 +167,97 @@ impl ReadingEngine {
         });
         let log_path = data_dir.join("logs").join("reading.jsonl");
         Self {
-            image_index,
-            shield_index,
+            indices: RwLock::new(snap),
             foil_net,
-            index_covers,
             log_path,
             log_lock: Mutex::new(()),
         }
     }
 
+    /// Hot-reload `ImageIndex` and `ShieldIndex` from disk and swap atomically with zero downtime.
+    pub fn reload(&self, data_dir: &Path, cards_db: &CardsDb) -> ReadingHealth {
+        let next = Arc::new(IndexSnapshot::load(data_dir, cards_db));
+        {
+            let mut guard = self.indices.write().unwrap();
+            *guard = next;
+        }
+        let h = self.health();
+        tracing::info!(
+            "Hot-reloaded reading indices ({} printings, {} backs, {} shields, missing={})",
+            h.image_index_count,
+            h.image_index_backs,
+            h.shield_index_count,
+            h.missing_from_index
+        );
+        h
+    }
+
+    fn snapshot(&self) -> Arc<IndexSnapshot> {
+        self.indices.read().unwrap().clone()
+    }
+
     pub fn health(&self) -> ReadingHealth {
+        let snap = self.snapshot();
         ReadingHealth {
-            image_index_count: self.image_index.as_ref().map(|i| i.len()).unwrap_or(0),
-            image_index_backs: self.image_index.as_ref().map(|i| i.back_count()).unwrap_or(0),
-            index_covers_catalog: self.index_covers,
-            shield_index_count: self.shield_index.as_ref().map(|s| s.len()).unwrap_or(0),
+            image_index_count: snap.image_index.as_ref().map(|i| i.len()).unwrap_or(0),
+            image_index_backs: snap.image_index.as_ref().map(|i| i.back_count()).unwrap_or(0),
+            missing_from_index: snap.missing_from_index,
+            index_covers_catalog: snap.index_covers,
+            shield_index_count: snap.shield_index.as_ref().map(|s| s.len()).unwrap_or(0),
             foil_net_available: self.foil_net.is_some(),
         }
     }
 
-    pub fn image_index(&self) -> Option<&ImageIndex> {
-        self.image_index.as_ref()
-    }
-
-    pub fn shield_index(&self) -> Option<&ShieldIndex> {
-        self.shield_index.as_ref()
+    /// Summarize the most recent reads from `data/logs/reading.jsonl` for live scanner telemetry.
+    pub fn recent_telemetry(&self, max_records: usize) -> ReadingTelemetry {
+        let mut out = ReadingTelemetry::default();
+        let Ok(mut file) = std::fs::File::open(&self.log_path) else {
+            return out;
+        };
+        // Read at most the last 256 KB so telemetry is always instant even on large logs
+        if let Ok(meta) = file.metadata() {
+            if meta.len() > 262_144 {
+                let _ = file.seek(SeekFrom::End(-262_144));
+            }
+        }
+        let reader = BufReader::new(file);
+        let mut parsed: Vec<Value> = Vec::new();
+        for line in reader.lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                parsed.push(v);
+            }
+        }
+        let start = parsed.len().saturating_sub(max_records);
+        let slice = &parsed[start..];
+        let mut times: Vec<u64> = Vec::with_capacity(slice.len());
+        for v in slice {
+            out.total_reads += 1;
+            if let Some(ms) = v.get("elapsed_ms").and_then(Value::as_u64) {
+                times.push(ms);
+            }
+            match v.get("kind").and_then(Value::as_str).unwrap_or("") {
+                "matched" => {
+                    out.matched_count += 1;
+                    let reader_name = v
+                        .get("reader")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    *out.by_reader.entry(reader_name).or_insert(0) += 1;
+                }
+                "review" => out.review_count += 1,
+                "card_back" => out.card_back_count += 1,
+                _ => {}
+            }
+        }
+        if !times.is_empty() {
+            times.sort_unstable();
+            out.median_ms = times[times.len() / 2];
+            let p95_idx = ((times.len() - 1) as f64 * 0.95).round() as usize;
+            out.p95_ms = times[p95_idx];
+        }
+        out.last_read = slice.last().cloned();
+        out
     }
 
     pub fn foil_net(&self) -> Option<&FoilMarker> {
@@ -173,7 +270,8 @@ impl ReadingEngine {
         rgb: &ImgRgb,
         cards_db: &CardsDb,
     ) -> Vec<VisualCandidate> {
-        let Some(idx) = &self.image_index else {
+        let snap = self.snapshot();
+        let Some(idx) = &snap.image_index else {
             return Vec::new();
         };
         let search = idx.search_both_orientations(rgb, 5);
@@ -188,7 +286,8 @@ impl ReadingEngine {
         card: &CardInfo,
         read_name: &str,
     ) -> Option<f64> {
-        let idx = self.image_index.as_ref()?;
+        let snap = self.snapshot();
+        let idx = snap.image_index.as_ref()?;
         let rgb = decode_rgb(jpeg_bytes).ok()?;
         let search = idx.search_both_orientations(&rgb, 5);
         if is_back_face_read(read_name, card) && !idx.has_back(&card.id) {
@@ -224,8 +323,9 @@ impl ReadingEngine {
         ocr: &InProcessOcr,
         t0: Instant,
     ) -> ReadOutcome {
+        let snap = self.snapshot();
         // 1. Visual fingerprint search (both 0° & 180°) + card-back stop sign
-        let search_opt = self
+        let search_opt = snap
             .image_index
             .as_ref()
             .map(|idx| idx.search_both_orientations(rgb, TIE_MAX_CANDIDATES));
@@ -312,7 +412,7 @@ impl ReadingEngine {
         let mut review_reason = "No card matched".to_string();
         let mut top_visual_candidates: Vec<VisualCandidate> = Vec::new();
 
-        if let (Some(idx), Some(ref search)) = (&self.image_index, &search_opt) {
+        if let (Some(idx), Some(ref search)) = (&snap.image_index, &search_opt) {
             let oriented_matches = if read_turned {
                 &search.candidates_turned
             } else {
@@ -340,7 +440,7 @@ impl ReadingEngine {
             };
 
             let alone = decision.path == "image";
-            let strip_names_val = if alone && self.index_covers && chosen_card.is_some() {
+            let strip_names_val = if alone && snap.index_covers && chosen_card.is_some() {
                 strip_names_status(
                     idx,
                     cards_db,
@@ -353,8 +453,8 @@ impl ReadingEngine {
             let mut verdict = accept_printing(
                 &decision,
                 &AcceptFacts {
-                    accept_image_alone: self.index_covers,
-                    index_covers: Some(self.index_covers),
+                    accept_image_alone: snap.index_covers,
+                    index_covers: Some(snap.index_covers),
                     in_data: chosen_card.is_some(),
                     strip_names: strip_names_val,
                     ocr_on: ocr_available,
@@ -369,12 +469,13 @@ impl ReadingEngine {
                 && orientation_sure
             {
                 if let Some((tie_dec, tie_card)) = self.try_premodern_tiebreak(
+                    snap.shield_index.as_ref(),
                     &work_rgb,
                     oriented_matches,
                     cards_db,
                     if ocr_available { Some(ocr) } else { None },
                 ) {
-                    let tie_strip_names = if self.index_covers {
+                    let tie_strip_names = if snap.index_covers {
                         strip_names_status(
                             idx,
                             cards_db,
@@ -393,8 +494,8 @@ impl ReadingEngine {
                     let tie_verdict = accept_printing(
                         &tie_printing_dec,
                         &AcceptFacts {
-                            accept_image_alone: self.index_covers,
-                            index_covers: Some(self.index_covers),
+                            accept_image_alone: snap.index_covers,
+                            index_covers: Some(snap.index_covers),
                             in_data: true,
                             strip_names: tie_strip_names,
                             ocr_on: ocr_available,
@@ -480,7 +581,7 @@ impl ReadingEngine {
                 let candidate = resolve_ocr_card(parsed, cards_db);
                 if let Some(card) = candidate {
                     let mut rejected_by_picture = false;
-                    if let (Some(idx), Some(ref search)) = (&self.image_index, &search_opt) {
+                    if let (Some(idx), Some(ref search)) = (&snap.image_index, &search_opt) {
                         // Skip picture disagreement on DFC back-face scans when back is not indexed
                         let skip_back =
                             is_back_face_read(&parsed.name, &card) && !idx.has_back(&card.id);
@@ -529,7 +630,7 @@ impl ReadingEngine {
                         } else {
                             (finish_dec.finish, finish_dec.source)
                         };
-                        let sim = self.image_index.as_ref().zip(search_opt.as_ref()).and_then(
+                        let sim = snap.image_index.as_ref().zip(search_opt.as_ref()).and_then(
                             |(idx, s)| idx.similarity_for(&card.id, &s.hash_upright, &s.hash_turned),
                         );
                         return ReadOutcome::Matched {
@@ -649,6 +750,7 @@ impl ReadingEngine {
 
     fn try_premodern_tiebreak(
         &self,
+        shield_index: Option<&ShieldIndex>,
         upright_rgb: &ImgRgb,
         oriented_matches: &[ImageMatch],
         cards_db: &CardsDb,
@@ -707,7 +809,7 @@ impl ReadingEngine {
         }
 
         let (shields, shield_pair_max, no_symbol_in_pool) = if shield_pool.len() >= 2 {
-            if let Some(store) = &self.shield_index {
+            if let Some(store) = shield_index {
                 let res = store.score_candidates(upright_rgb, &shield_pool);
                 (res.shields, res.shield_pair_max, res.no_symbol_in_pool)
             } else {

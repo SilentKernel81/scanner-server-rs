@@ -334,6 +334,14 @@ const APP_HTML: &str = r#"<!doctype html>
             <button class="sm" id="btn-focus-lock">Lock Focus</button>
           </div>
 
+          <div class="scan-telemetry-bar" id="scan-telemetry-bar">
+            <span class="pill muted" id="scan-queue-pill">Queue: 0</span>
+            <span class="t-sep">|</span>
+            <span id="scan-last-read">Last read: —</span>
+            <span class="t-sep">|</span>
+            <span id="scan-perf-stats">Index ready</span>
+          </div>
+
           <div class="video-box" id="video-box"><span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span></div>
 
           <details class="hw-details" id="hw-controls">
@@ -352,6 +360,19 @@ const APP_HTML: &str = r#"<!doctype html>
                 </select>
                 <label class="muted">High-value chime $<input type="number" id="pref-hv" min="0" step="1" value="5" style="width:62px"></label>
                 <button class="sm primary" id="btn-save-prefs">Save</button>
+              </div>
+              <div class="row" style="margin-top:0.45rem">
+                <label class="muted" title="Detect rapid duplicate scans of the exact same card &amp; finish (0 disables)">Double-scan guard
+                  <input type="number" id="pref-dup-secs" min="0" max="60" value="4" style="width:54px">s
+                </label>
+                <select id="pref-dup-action" title="Action when a rapid duplicate scan is detected">
+                  <option value="review">Send to Review</option>
+                  <option value="skip">Skip Duplicate</option>
+                  <option value="pause">Pause Auto-Capture</option>
+                </select>
+                <label class="muted" title="Automatically delete old committed capture photos after N days (0 keeps forever)">Keep photos
+                  <input type="number" id="pref-ret-days" min="0" max="3650" value="30" style="width:62px">d
+                </label>
               </div>
             </div>
 
@@ -454,9 +475,13 @@ const APP_HTML: &str = r#"<!doctype html>
           <div id="admin-users"></div>
         </div>
         <div class="panel">
-          <h2>Scryfall Card Catalog</h2>
+          <h2>Scryfall Card Catalog &amp; Image Index</h2>
           <p class="muted" id="cat-status">Loading catalog status...</p>
-          <button class="primary" id="btn-cat-sync">Update Scryfall Catalog Now</button>
+          <p class="muted" id="idx-status" style="margin-top:-0.3rem">Loading image index status...</p>
+          <div class="row">
+            <button class="primary" id="btn-cat-sync">Update Scryfall Catalog</button>
+            <button id="btn-idx-sync">Sync Missing Image Index</button>
+          </div>
 
           <hr style="border:0;border-top:1px solid var(--border);margin:1.1rem 0">
           <h2>Vision AI Fallback (Optional Stage 3)</h2>

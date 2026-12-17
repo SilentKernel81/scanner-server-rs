@@ -24,6 +24,20 @@ pub const NO_SYMBOL_SETS: &[&str] = &[
     "s00", "30a",
 ];
 
+/// Extract the canonical 32x24 grayscale set-symbol ("shield") patch for a pre-modern card
+/// (`frame` in `1993`, `1997`, `2003`) matching `set_symbol.extract_shield`.
+pub fn extract_shield_patch(rgb: &ImgRgb, frame: &str) -> Option<Vec<u8>> {
+    let box_f = shield_box(frame)?;
+    let norm = if rgb.w == REF_W && rgb.h == REF_H {
+        rgb.clone()
+    } else {
+        resize_area_rgb(rgb, REF_W, REF_H)
+    };
+    let crop = crop_rgb(&norm, box_f)?;
+    let gray = rgb_to_gray(&crop);
+    Some(resize_area_gray(&gray, crop.w, crop.h, PATCH_W, PATCH_H))
+}
+
 fn shield_box(frame: &str) -> Option<(f64, f64, f64, f64)> {
     match frame {
         "1993" | "1997" => Some((0.548, 0.602, 0.822, 0.908)),
@@ -425,6 +439,20 @@ impl ShieldIndex {
         let &row = self.row_by_id.get(id)?;
         let off = row * PATCH_BYTES;
         Some(&self.patches[off..off + PATCH_BYTES])
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.row_by_id.contains_key(id)
+    }
+
+    /// Export raw 32x24 grayscale patches paired with printing IDs (for incremental rebuilds).
+    pub fn export_entries(&self) -> Vec<(String, Vec<u8>)> {
+        let mut out = vec![(String::new(), Vec::new()); self.row_by_id.len()];
+        for (id, &row) in &self.row_by_id {
+            let off = row * PATCH_BYTES;
+            out[row] = (id.clone(), self.patches[off..off + PATCH_BYTES].to_vec());
+        }
+        out
     }
 
     pub fn score_candidates(

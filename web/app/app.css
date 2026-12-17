@@ -547,4 +547,22 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .wc-pill.gems { border-color: rgba(56, 189, 248, 0.5); color: #7dd3fc; }
 .pill.arena { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); }
 
+.scan-telemetry-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 28px;
+  margin-bottom: 0.55rem;
+  padding: 0.28rem 0.55rem;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.scan-telemetry-bar .t-sep { opacity: 0.35; }
+.scan-telemetry-bar .t-strong { color: var(--text-strong); font-weight: 600; }
+
 .empty-state { text-align: center; padding: 2.5rem 1rem; color: var(--muted); font-size: 0.94rem; }

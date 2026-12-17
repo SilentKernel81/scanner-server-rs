@@ -25,6 +25,19 @@ impl CatalogUpdater {
     }
 
     pub fn trigger(&self, target_db: PathBuf) -> Result<bool, String> {
+        self.trigger_with_index(target_db, None)
+    }
+
+    pub fn trigger_with_index(
+        &self,
+        target_db: PathBuf,
+        after_sync: Option<(
+            PathBuf,
+            crate::cards_db::CardsDb,
+            Arc<crate::reading::ReadingEngine>,
+            crate::reading::IndexUpdater,
+        )>,
+    ) -> Result<bool, String> {
         {
             let mut st = self.status.lock().unwrap();
             if st.running {
@@ -38,18 +51,34 @@ impl CatalogUpdater {
         let status_arc = self.status.clone();
         tokio::spawn(async move {
             let res = run_scryfall_sync(target_db, status_arc.clone()).await;
-            let mut st = status_arc.lock().unwrap();
-            st.running = false;
-            match res {
-                Ok(n) => {
-                    st.phase = format!("Complete ({n} cards)");
-                    st.imported_cards = n;
-                    st.last_updated = Some(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string());
-                    st.error = None;
+            {
+                let mut st = status_arc.lock().unwrap();
+                st.running = false;
+                match &res {
+                    Ok(n) => {
+                        st.phase = format!("Complete ({n} cards)");
+                        st.imported_cards = *n;
+                        st.last_updated = Some(
+                            chrono::Utc::now()
+                                .format("%Y-%m-%d %H:%M:%S UTC")
+                                .to_string(),
+                        );
+                        st.error = None;
+                    }
+                    Err(e) => {
+                        st.phase = "Failed".into();
+                        st.error = Some(e.clone());
+                    }
                 }
-                Err(e) => {
-                    st.phase = "Failed".into();
-                    st.error = Some(e);
+            }
+            if res.is_ok() {
+                if let Some((data_dir, cards_db, reading, idx_updater)) = after_sync {
+                    // Refresh coverage immediately, then incrementally sync any newly missing printings
+                    let d = data_dir.clone();
+                    let c = cards_db.clone();
+                    let r = reading.clone();
+                    let _ = tokio::task::spawn_blocking(move || r.reload(&d, &c)).await;
+                    let _ = idx_updater.trigger(data_dir, cards_db, reading);
                 }
             }
         });
@@ -66,6 +95,7 @@ struct BulkMeta {
 #[derive(Debug, Deserialize)]
 pub struct ScryfallCard {
     pub id: String,
+    pub oracle_id: Option<String>,
     pub name: String,
     pub flavor_name: Option<String>,
     pub set: Option<String>,
@@ -79,6 +109,12 @@ pub struct ScryfallCard {
     pub color_identity: Option<Vec<String>>,
     pub cmc: Option<f64>,
     pub released_at: Option<String>,
+    pub frame: Option<String>,
+    pub border_color: Option<String>,
+    pub finishes: Option<Vec<String>>,
+    pub layout: Option<String>,
+    pub arena_id: Option<i64>,
+    pub legalities: Option<serde_json::Value>,
     pub prices: Option<ScryfallPrices>,
     pub image_uris: Option<ScryfallImages>,
     pub card_faces: Option<Vec<ScryfallFace>>,
@@ -134,6 +170,7 @@ pub fn write_cards_db_atomic(
          );
          CREATE TABLE cards (
              id TEXT PRIMARY KEY,
+             oracle_id TEXT,
              name TEXT NOT NULL,
              flavor_name TEXT,
              set_code TEXT,
@@ -149,13 +186,20 @@ pub fn write_cards_db_atomic(
              price_foil REAL,
              price_etched REAL,
              image_uri TEXT,
+             back_image_uri TEXT,
              oracle_text TEXT,
              type_line TEXT,
              colors TEXT,
              mana_cost TEXT,
              color_identity TEXT,
              cmc REAL,
-             released_at TEXT
+             released_at TEXT,
+             frame TEXT,
+             border_color TEXT,
+             finishes TEXT,
+             layout TEXT,
+             arena_id INTEGER,
+             legalities TEXT
          );",
     )
     .map_err(|e| format!("create schema: {e}"))?;
@@ -165,11 +209,12 @@ pub fn write_cards_db_atomic(
         let mut stmt = tx
             .prepare(
                 "INSERT OR REPLACE INTO cards
-                    (id, name, flavor_name, set_code, set_name, collector_number, rarity,
+                    (id, oracle_id, name, flavor_name, set_code, set_name, collector_number, rarity,
                      price_usd, price_usd_foil, price_usd_etched, price_eur, price_eur_foil,
-                     price, price_foil, price_etched, image_uri, oracle_text, type_line,
-                     colors, mana_cost, color_identity, cmc, released_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?8,?9,?10,?13,?14,?15,?16,?17,?18,?19,?20)",
+                     price, price_foil, price_etched, image_uri, back_image_uri, oracle_text, type_line,
+                     colors, mana_cost, color_identity, cmc, released_at,
+                     frame, border_color, finishes, layout, arena_id, legalities)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?9,?10,?11,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)",
             )
             .map_err(|e| format!("prepare insert: {e}"))?;
 
@@ -191,6 +236,13 @@ pub fn write_cards_db_atomic(
                         .and_then(|f| f.image_uris.as_ref())
                         .and_then(|u| u.normal.as_deref().or(u.large.as_deref()))
                 })
+                .unwrap_or("");
+            let back_image_uri = c
+                .card_faces
+                .as_ref()
+                .and_then(|f| f.get(1))
+                .and_then(|f| f.image_uris.as_ref())
+                .and_then(|u| u.normal.as_deref().or(u.large.as_deref()))
                 .unwrap_or("");
             let oracle_text = c
                 .oracle_text
@@ -222,9 +274,20 @@ pub fn write_cards_db_atomic(
                 .as_ref()
                 .map(|v| v.join(","))
                 .unwrap_or_default();
+            let finishes_json = c
+                .finishes
+                .as_ref()
+                .and_then(|f| serde_json::to_string(f).ok())
+                .unwrap_or_default();
+            let legalities_json = c
+                .legalities
+                .as_ref()
+                .and_then(|l| serde_json::to_string(l).ok())
+                .unwrap_or_default();
 
             stmt.execute(params![
                 c.id,
+                c.oracle_id,
                 c.name,
                 c.flavor_name,
                 c.set,
@@ -237,6 +300,7 @@ pub fn write_cards_db_atomic(
                 p_eur,
                 p_efoil,
                 image_uri,
+                back_image_uri,
                 oracle_text,
                 c.type_line,
                 colors,
@@ -244,6 +308,12 @@ pub fn write_cards_db_atomic(
                 color_id,
                 c.cmc,
                 c.released_at,
+                c.frame,
+                c.border_color,
+                finishes_json,
+                c.layout,
+                c.arena_id,
+                legalities_json,
             ])
             .map_err(|e| format!("insert card {}: {e}", c.id))?;
         }

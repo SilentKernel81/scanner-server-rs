@@ -188,6 +188,15 @@ pub struct UserScanPrefs {
     pub sound_enabled: bool,
     #[serde(default = "default_high_val")]
     pub high_value_threshold: f64,
+    /// Double-scan / feeder-jam guard window in seconds (0 = disabled).
+    #[serde(default = "default_dup_guard_secs")]
+    pub duplicate_guard_secs: u64,
+    /// What to do on rapid duplicate scan: "review" | "skip" | "pause".
+    #[serde(default = "default_dup_guard_action")]
+    pub duplicate_guard_action: String,
+    /// Auto-delete committed capture JPEGs older than N days (0 = keep forever).
+    #[serde(default = "default_retention_days")]
+    pub capture_retention_days: u32,
 }
 
 fn default_condition_str() -> String {
@@ -199,6 +208,15 @@ fn default_true() -> bool {
 fn default_high_val() -> f64 {
     5.0
 }
+fn default_dup_guard_secs() -> u64 {
+    4
+}
+fn default_dup_guard_action() -> String {
+    "review".to_string()
+}
+fn default_retention_days() -> u32 {
+    30
+}
 
 impl Default for UserScanPrefs {
     fn default() -> Self {
@@ -208,6 +226,9 @@ impl Default for UserScanPrefs {
             default_condition: default_condition_str(),
             sound_enabled: true,
             high_value_threshold: 5.0,
+            duplicate_guard_secs: default_dup_guard_secs(),
+            duplicate_guard_action: default_dup_guard_action(),
+            capture_retention_days: default_retention_days(),
         }
     }
 }
@@ -2312,6 +2333,24 @@ impl CollectionDb {
             Some(id) => Ok(Some(self.remove_tray_item(id, true)?)),
             None => Ok(None),
         }
+    }
+
+    /// Filenames still referenced by `review_queue` or `scan_tray` (never pruned by capture retention).
+    pub fn active_capture_files(&self) -> std::collections::HashSet<String> {
+        let mut keep = std::collections::HashSet::new();
+        for sql in [
+            "SELECT capture_file FROM review_queue WHERE COALESCE(capture_file,'') != ''",
+            "SELECT capture_file FROM scan_tray WHERE COALESCE(capture_file,'') != ''",
+        ] {
+            if let Ok(mut st) = self.conn.prepare(sql) {
+                if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+                    for f in rows.flatten() {
+                        keep.insert(f);
+                    }
+                }
+            }
+        }
+        keep
     }
 
     pub fn move_tray_item_to_review(&self, id: i64) -> Result<ReviewQueueItem, DbError> {

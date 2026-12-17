@@ -32,6 +32,7 @@ async fn health(State(st): State<AppState>) -> Json<serde_json::Value> {
         "ocr_bundle_available": ocr_bundle,
         "image_index_count": rh.image_index_count,
         "image_index_backs": rh.image_index_backs,
+        "missing_from_index": rh.missing_from_index,
         "index_covers_catalog": rh.index_covers_catalog,
         "shield_index_count": rh.shield_index_count,
         "foil_net_available": rh.foil_net_available,
@@ -78,6 +79,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/admin/catalog/update",
             post(routes::cards::admin_catalog_update),
+        )
+        .route(
+            "/api/admin/index/status",
+            get(routes::cards::admin_index_status),
+        )
+        .route(
+            "/api/admin/index/update",
+            post(routes::cards::admin_index_update),
         )
         // Shared Scryfall card catalog
         .route("/api/cards/search", get(routes::cards::search_cards))
@@ -204,6 +213,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Per-user Scanning: Staging Tray, Undo, Manual Upload, Review Queue & Vision AI
         .route("/api/scan/state", get(routes::scan::get_scan_state))
+        .route("/api/scan/telemetry", get(routes::scan::get_scan_telemetry))
         .route("/api/scan/prefs", patch(routes::scan::update_scan_prefs))
         .route("/api/scan/upload", post(routes::scan::upload_manual_scan))
         .route("/api/scan/tray/commit", post(routes::scan::commit_tray))

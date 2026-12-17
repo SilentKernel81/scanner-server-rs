@@ -1708,7 +1708,16 @@ document.querySelectorAll('#db-group-switch button').forEach((btn) => {
 const SCAN = {
   tray: [],
   review: [],
-  prefs: { staging_mode: false, default_location: '', default_condition: 'Near Mint', sound_enabled: true, high_value_threshold: 5 },
+  prefs: {
+    staging_mode: false,
+    default_location: '',
+    default_condition: 'Near Mint',
+    sound_enabled: true,
+    high_value_threshold: 5,
+    duplicate_guard_secs: 4,
+    duplicate_guard_action: 'review',
+    capture_retention_days: 30,
+  },
   rightPanel: 'tray', // 'tray' | 'review'
   rotation: 0,
   reviewPhotoRot: 0,
@@ -1937,14 +1946,59 @@ $('btn-find-feeders').onclick = async () => {
 };
 
 /* ---- Scan State, Preferences, Staging Tray & Review Queue ---- */
+function updateQueuePill(n) {
+  const pill = $('scan-queue-pill');
+  if (!pill) return;
+  const cnt = Number(n) || 0;
+  pill.textContent = `Queue: ${cnt}`;
+  pill.className = cnt > 0 ? 'pill warn' : 'pill muted';
+}
+
+function renderLastReadTelemetry(rec) {
+  const el = $('scan-last-read');
+  if (!el) return;
+  if (!rec) { el.textContent = 'Last read: —'; return; }
+  if (rec.kind === 'card_back') {
+    el.innerHTML = `Last: <span class="t-strong">Card Back Stop</span> (${Math.round((rec.similarity || 0) * 100)}%) · ${rec.elapsed_ms ?? 0}ms`;
+  } else if (rec.kind === 'matched') {
+    const sim = typeof rec.similarity === 'number' ? ` · ${Math.round(rec.similarity * 100)}%` : '';
+    const fin = rec.finish ? ` · ${esc(rec.finish)}` : '';
+    el.innerHTML = `Last: <span class="t-strong">${esc(rec.reader || 'ocr')}</span>${sim}${fin} · ${rec.elapsed_ms ?? 0}ms`;
+  } else {
+    el.innerHTML = `Last: <span class="t-strong">Review</span> (${esc(rec.reason || 'unmatched')}) · ${rec.elapsed_ms ?? 0}ms`;
+  }
+}
+
+async function loadScanTelemetry() {
+  try {
+    const res = await api('/api/scan/telemetry');
+    updateQueuePill(res.pending_captures);
+    const t = res.telemetry || {};
+    const h = res.health || {};
+    renderLastReadTelemetry(t.last_read);
+    const perf = $('scan-perf-stats');
+    if (perf) {
+      if (t.total_reads > 0) {
+        const autoPct = Math.round(((t.matched_count || 0) / t.total_reads) * 100);
+        perf.textContent = `${autoPct}% auto (${t.total_reads} reads) · p50 ${t.median_ms}ms · p95 ${t.p95_ms}ms`;
+      } else {
+        const idxCnt = (h.image_index_count || 0).toLocaleString();
+        perf.textContent = `Index: ${idxCnt} printings · ${h.foil_net_available ? 'FoilNet on' : 'OCR only'}`;
+      }
+    }
+  } catch { /* ignore */ }
+}
+
 async function loadScanState() {
   try {
     const res = await api('/api/scan/state');
     SCAN.tray = res.tray || [];
     SCAN.review = res.review || [];
     if (res.prefs) SCAN.prefs = res.prefs;
+    updateQueuePill(res.pending_captures);
     syncScanPrefsUi();
     renderScanRightPanel();
+    loadScanTelemetry();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1956,6 +2010,9 @@ function syncScanPrefsUi() {
   $('pref-loc').value = p.default_location || '';
   $('pref-cond').value = p.default_condition || 'Near Mint';
   $('pref-hv').value = p.high_value_threshold ?? 5;
+  if ($('pref-dup-secs')) $('pref-dup-secs').value = p.duplicate_guard_secs ?? 4;
+  if ($('pref-dup-action')) $('pref-dup-action').value = p.duplicate_guard_action || 'review';
+  if ($('pref-ret-days')) $('pref-ret-days').value = p.capture_retention_days ?? 30;
   $('btn-scan-sound').textContent = `Sound: ${p.sound_enabled ? 'On' : 'Off'}`;
   if (!$('tray-commit-loc').value && p.default_location) $('tray-commit-loc').value = p.default_location;
 }
@@ -1973,6 +2030,9 @@ $('btn-save-prefs').onclick = async () => {
   SCAN.prefs.default_location = $('pref-loc').value.trim();
   SCAN.prefs.default_condition = $('pref-cond').value;
   SCAN.prefs.high_value_threshold = Number($('pref-hv').value) || 0;
+  if ($('pref-dup-secs')) SCAN.prefs.duplicate_guard_secs = Math.max(0, Number($('pref-dup-secs').value) || 0);
+  if ($('pref-dup-action')) SCAN.prefs.duplicate_guard_action = $('pref-dup-action').value || 'review';
+  if ($('pref-ret-days')) SCAN.prefs.capture_retention_days = Math.max(0, Number($('pref-ret-days').value) || 0);
   await api('/api/scan/prefs', { method: 'PATCH', body: JSON.stringify(SCAN.prefs) });
   toast('Scan preferences saved');
 };
@@ -2250,7 +2310,9 @@ function connectEvents() {
       }
       if (ev.tray_item) SCAN.tray.unshift(ev.tray_item);
       if (ev.review_item) SCAN.review.push(ev.review_item);
+      updateQueuePill(ev.pending_captures);
       renderScanRightPanel();
+      loadScanTelemetry();
     } catch { /* ignore */ }
   });
   S.sse.addEventListener('card_back_stop', (m) => {
@@ -2259,6 +2321,15 @@ function connectEvents() {
       playTone('review');
       toast(ev.message || 'Card back detected — auto-capture paused', true);
       loadStations();
+      loadScanTelemetry();
+    } catch { /* ignore */ }
+  });
+  S.sse.addEventListener('duplicate_scan', (m) => {
+    try {
+      const ev = JSON.parse(m.data);
+      playTone('review');
+      toast(ev.message || 'Duplicate scan detected', true);
+      if (ev.action === 'pause') loadStations();
     } catch { /* ignore */ }
   });
 }
@@ -2360,17 +2431,39 @@ $('btn-create-user').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
+let adminPollTimer = null;
 async function loadCatalogStatus() {
   const res = await api('/api/admin/catalog/status');
-  const c = res.catalog, s = res.sync;
+  const c = res.catalog, s = res.sync, ix = res.index || {}, is = res.index_sync || {};
   $('cat-status').textContent = `Catalog: ${c.card_count.toLocaleString()} cards across ${c.set_count} sets · Sync: ${s.running ? s.phase : (s.phase || 'Idle')}`;
+  if ($('idx-status')) {
+    const cov = ix.index_covers_catalog
+      ? 'Complete ✓'
+      : `${(ix.missing_from_index || 0).toLocaleString()} missing`;
+    const prog = is.running
+      ? `Syncing ${is.done}/${is.total} (+${is.added_front} fronts, +${is.added_back} backs, +${is.added_shields} shields)`
+      : (is.phase || 'Idle');
+    $('idx-status').textContent = `Image Index: ${(ix.image_index_count || 0).toLocaleString()} fronts · ${(ix.image_index_backs || 0).toLocaleString()} backs · ${(ix.shield_index_count || 0).toLocaleString()} shields · Coverage: ${cov} · ${prog}`;
+  }
+  clearTimeout(adminPollTimer);
+  if ((s.running || is.running) && S.activeTab === 'admin') {
+    adminPollTimer = setTimeout(loadCatalogStatus, 2500);
+  }
 }
 
 $('btn-cat-sync').onclick = async () => {
   await api('/api/admin/catalog/update', { method: 'POST' });
-  toast('Scryfall catalog sync started');
+  toast('Scryfall catalog sync started (image index will sync automatically after)');
   loadCatalogStatus();
 };
+
+if ($('btn-idx-sync')) {
+  $('btn-idx-sync').onclick = async () => {
+    await api('/api/admin/index/update', { method: 'POST' });
+    toast('Incremental image & shield index sync started');
+    loadCatalogStatus();
+  };
+}
 
 async function loadVisionAiConfig() {
   try {

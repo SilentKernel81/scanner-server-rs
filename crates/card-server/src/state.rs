@@ -1,7 +1,7 @@
 use crate::cards_db::CardsDb;
 use crate::db::{DbError, ServerDb};
 use crate::identify::InProcessOcr;
-use crate::reading::ReadingEngine;
+use crate::reading::{IndexUpdater, ReadingEngine};
 use crate::scryfall::CatalogUpdater;
 use crate::station_hub::{EventHub, StationHub};
 use crate::user_store::UserStore;
@@ -23,6 +23,8 @@ pub struct AppState {
     pub reading: Arc<ReadingEngine>,
     pub pending_notify: Arc<Notify>,
     pub catalog_updater: CatalogUpdater,
+    pub index_updater: IndexUpdater,
+    pub duplicate_guard: Arc<DuplicateGuard>,
 }
 
 impl AppState {
@@ -43,6 +45,8 @@ impl AppState {
             reading,
             pending_notify: Arc::new(Notify::new()),
             catalog_updater: CatalogUpdater::default(),
+            index_updater: IndexUpdater::default(),
+            duplicate_guard: Arc::new(DuplicateGuard::default()),
         })
     }
 
@@ -86,5 +90,54 @@ impl AuthThrottle {
 
     pub fn clear(&self, key: &str) {
         self.entries.lock().unwrap().remove(&key.to_ascii_lowercase());
+    }
+}
+
+#[derive(Clone)]
+struct LastScan {
+    card_id: String,
+    finish: String,
+    at: Instant,
+}
+
+/// Per-user short-window duplicate / feeder-jam detector.
+#[derive(Default)]
+pub struct DuplicateGuard {
+    last_by_user: Mutex<HashMap<String, LastScan>>,
+}
+
+impl DuplicateGuard {
+    /// Returns `Some(elapsed_secs)` if the exact same `(card_id, finish)` was scanned by `user_id`
+    /// within `window_secs`. Records the current scan timestamp either way.
+    pub fn check_and_record(
+        &self,
+        user_id: &str,
+        card_id: &str,
+        finish: &str,
+        window_secs: u64,
+    ) -> Option<f64> {
+        let now = Instant::now();
+        let mut map = self.last_by_user.lock().unwrap();
+        let dup = if window_secs > 0 {
+            map.get(user_id).and_then(|prev| {
+                let dt = now.duration_since(prev.at).as_secs_f64();
+                if prev.card_id == card_id && prev.finish == finish && dt < window_secs as f64 {
+                    Some(dt)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        map.insert(
+            user_id.to_string(),
+            LastScan {
+                card_id: card_id.to_string(),
+                finish: finish.to_string(),
+                at: now,
+            },
+        );
+        dup
     }
 }
