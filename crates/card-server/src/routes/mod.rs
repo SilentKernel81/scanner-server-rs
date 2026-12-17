@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod backups;
 pub mod cards;
 pub mod collection;
 pub mod decks;

@@ -1,9 +1,11 @@
 pub mod auth;
+pub mod backups;
 pub mod cards_db;
 pub mod collection_db;
 pub mod db;
 pub mod identify;
 pub mod routes;
+pub mod scryfall;
 pub mod state;
 pub mod station_hub;
 pub mod user_store;
@@ -27,6 +29,7 @@ async fn health() -> Json<serde_json::Value> {
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
+        .route("/", get(web::app_page::index_page))
         .route("/api/health", get(health))
         // Engine.IO / Socket.IO WebSocket for camera stations (/station namespace)
         .route("/socket.io/", get(station_hub::socketio_ws))
@@ -40,7 +43,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/login", post(routes::auth::login))
         .route("/api/auth/logout", post(routes::auth::logout))
         .route("/api/auth/password", post(routes::auth::change_password))
-        // Admin user management
+        // Admin user management & Scryfall catalog sync
         .route(
             "/api/admin/users",
             get(routes::users::list_users).post(routes::users::create_user),
@@ -53,11 +56,19 @@ pub fn build_router(state: AppState) -> Router {
             "/api/admin/users/{id}/reset-password",
             post(routes::users::reset_password),
         )
+        .route(
+            "/api/admin/catalog/status",
+            get(routes::cards::admin_catalog_status),
+        )
+        .route(
+            "/api/admin/catalog/update",
+            post(routes::cards::admin_catalog_update),
+        )
         // Shared Scryfall card catalog
         .route("/api/cards/search", get(routes::cards::search_cards))
         .route("/api/cards/stats", get(routes::cards::catalog_stats))
         .route("/api/cards/{id}", get(routes::cards::get_card))
-        // Per-user Collection (strictly isolated via AuthUser)
+        // Per-user Collection & Backups (strictly isolated via AuthUser)
         .route(
             "/api/collection",
             get(routes::collection::list_collection).post(routes::collection::add_item),
@@ -74,6 +85,15 @@ pub fn build_router(state: AppState) -> Router {
             "/api/collection/captures/{file}",
             get(routes::collection::get_capture_image),
         )
+        .route(
+            "/api/backups",
+            get(routes::backups::list_backups).post(routes::backups::create_backup),
+        )
+        .route(
+            "/api/backups/{id}/restore",
+            post(routes::backups::restore_backup),
+        )
+        .route("/api/backups/{id}", delete(routes::backups::delete_backup))
         // Per-user Decks (strictly isolated via AuthUser)
         .route(
             "/api/decks",

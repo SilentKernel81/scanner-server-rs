@@ -1,6 +1,7 @@
 use crate::cards_db::CardsDb;
 use crate::db::{DbError, ServerDb};
 use crate::identify::InProcessOcr;
+use crate::scryfall::CatalogUpdater;
 use crate::station_hub::{EventHub, StationHub};
 use crate::user_store::UserStore;
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ pub struct AppState {
     pub station_hub: Arc<StationHub>,
     pub event_hub: Arc<EventHub>,
     pub ocr: Arc<InProcessOcr>,
+    pub catalog_updater: CatalogUpdater,
 }
 
 impl AppState {
@@ -33,6 +35,7 @@ impl AppState {
             station_hub: Arc::new(StationHub::default()),
             event_hub: Arc::new(EventHub::default()),
             ocr: Arc::new(InProcessOcr::new(ocr_pref)),
+            catalog_updater: CatalogUpdater::default(),
         })
     }
 

@@ -1,0 +1,220 @@
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use card_server::build_router;
+use card_server::cards_db::CardsDb;
+use card_server::scryfall::{write_cards_db_atomic, ScryfallCard};
+use card_server::state::AppState;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use tower::ServiceExt;
+
+fn temp_data_dir(prefix: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+async fn send(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Option<String>, Vec<u8>) {
+    let mut b = Request::builder().method(method).uri(uri);
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    let req = if let Some(val) = body {
+        b.header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(val.to_string()))
+            .unwrap()
+    } else {
+        b.body(Body::empty()).unwrap()
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let ck = resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or("").to_string());
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap()
+        .to_vec();
+    (status, ck, bytes)
+}
+
+#[tokio::test]
+async fn dashboard_auth_redirect_and_per_user_backups_roundtrip() {
+    let dir = temp_data_dir("card-server-phase4");
+    let state = AppState::open(&dir).unwrap();
+    let app = build_router(state);
+
+    // Unauthenticated GET / redirects to /login
+    let (st, _, _) = send(&app, Method::GET, "/", None, None).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+
+    // Bootstrap admin & create Bob
+    let (st, admin_ck, _) = send(
+        &app,
+        Method::POST,
+        "/api/auth/bootstrap",
+        None,
+        Some(json!({ "username": "admin", "password": "admin-password-1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let admin_ck = admin_ck.unwrap();
+
+    // Authenticated GET / serves dashboard HTML
+    let (st, _, html_bytes) = send(&app, Method::GET, "/", Some(&admin_ck), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let html = String::from_utf8(html_bytes).unwrap();
+    assert!(html.contains("Card Scanner"));
+    assert!(html.contains("EventSource('/api/events')"));
+
+    let (st, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/admin/users",
+        Some(&admin_ck),
+        Some(json!({ "username": "bob", "password": "bob-password-1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (_, bob_ck, _) = send(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        None,
+        Some(json!({ "username": "bob", "password": "bob-password-1" })),
+    )
+    .await;
+    let bob_ck = bob_ck.unwrap();
+
+    // Admin adds a card & creates a deck, then snapshots a backup
+    let (st, _, add_b) = send(
+        &app,
+        Method::POST,
+        "/api/collection",
+        Some(&admin_ck),
+        Some(json!({ "card_name": "Lightning Bolt", "set_name": "Alpha", "set_code": "lea", "card_number": "161", "quantity": 4 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let item_id = serde_json::from_slice::<Value>(&add_b).unwrap()["item"]["id"]
+        .as_i64()
+        .unwrap();
+
+    let (st, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/decks",
+        Some(&admin_ck),
+        Some(json!({ "name": "Red Deck Wins", "format": "modern" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, _, bk_b) = send(
+        &app,
+        Method::POST,
+        "/api/backups",
+        Some(&admin_ck),
+        Some(json!({ "note": "Before edit" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let bk_json: Value = serde_json::from_slice(&bk_b).unwrap();
+    let bk_id = bk_json["backup"]["id"].as_str().unwrap().to_string();
+    assert_eq!(bk_json["backup"]["cards"], 4);
+    assert_eq!(bk_json["backup"]["decks"], 1);
+
+    // Bob cannot see or restore Admin's backup
+    let (_, _, bob_bks) = send(&app, Method::GET, "/api/backups", Some(&bob_ck), None).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bob_bks).unwrap()["backups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let (st, _, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/backups/{bk_id}/restore"),
+        Some(&bob_ck),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Admin deletes the card -> restores backup -> Lightning Bolt x4 is back!
+    let (st, _, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/collection/{item_id}"),
+        Some(&admin_ck),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, _, col_empty) = send(&app, Method::GET, "/api/collection", Some(&admin_ck), None).await;
+    assert_eq!(serde_json::from_slice::<Value>(&col_empty).unwrap()["stats"]["total_cards"], 0);
+
+    let (st, _, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/backups/{bk_id}/restore"),
+        Some(&admin_ck),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, _, col_restored) = send(&app, Method::GET, "/api/collection", Some(&admin_ck), None).await;
+    let col_v: Value = serde_json::from_slice(&col_restored).unwrap();
+    assert_eq!(col_v["stats"]["total_cards"], 4);
+    assert_eq!(col_v["items"][0]["card_name"], "Lightning Bolt");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scryfall_atomic_writer_builds_queryable_cards_db() {
+    let dir = temp_data_dir("card-server-scryfall");
+    let db_path = dir.join("cards_database.db");
+    let sample_json = r#"[
+        {
+            "id": "scry-1",
+            "name": "Black Lotus",
+            "set": "lea",
+            "set_name": "Limited Edition Alpha",
+            "collector_number": "232",
+            "rarity": "rare",
+            "type_line": "Artifact",
+            "mana_cost": "{0}",
+            "oracle_text": "{T}, Sacrifice Black Lotus: Add three mana of any one color.",
+            "colors": [],
+            "color_identity": [],
+            "cmc": 0.0,
+            "released_at": "1993-08-05",
+            "prices": { "usd": "50000.00" },
+            "image_uris": { "normal": "https://cards.scryfall.io/normal/front/b/d/lotus.jpg" }
+        }
+    ]"#;
+    let cards: Vec<ScryfallCard> = serde_json::from_str(sample_json).unwrap();
+    let count = write_cards_db_atomic(&db_path, &cards, Some("2026-12-16T00:00:00Z")).unwrap();
+    assert_eq!(count, 1);
+
+    let cdb = CardsDb::new(db_path);
+    assert_eq!(cdb.stats().card_count, 1);
+    let lotus = cdb.get_by_set_number("LEA", "232").unwrap();
+    assert_eq!(lotus.name, "Black Lotus");
+    assert_eq!(lotus.price_usd, Some(50000.0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

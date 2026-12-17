@@ -1,4 +1,4 @@
-use crate::auth::{ApiError, AuthUser};
+use crate::auth::{AdminUser, ApiError, AuthUser};
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
@@ -46,4 +46,30 @@ pub async fn get_card(
         .get_by_id(&card_id)
         .ok_or_else(|| ApiError::not_found("Card not found"))?;
     Ok(Json(json!({ "success": true, "card": card })))
+}
+
+pub async fn admin_catalog_status(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> impl IntoResponse {
+    Json(json!({
+        "success": true,
+        "catalog": st.cards_db.stats(),
+        "sync": st.catalog_updater.status(),
+    }))
+}
+
+pub async fn admin_catalog_update(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> Result<impl IntoResponse, ApiError> {
+    let started = st
+        .catalog_updater
+        .trigger(st.cards_db.path().to_path_buf())
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({
+        "success": true,
+        "started": started,
+        "sync": st.catalog_updater.status(),
+    })))
 }
