@@ -960,8 +960,13 @@ async function openCardModal(it) {
             </div>
 
             <div style="margin-top:1.1rem">
-              <div class="muted" style="font-weight:700;margin-bottom:0.25rem">Switch Printing</div>
-              <div class="printings-strip" id="m-printings"><span class="muted">Loading printings...</span></div>
+              <div class="row-between" style="margin-bottom:0.25rem">
+                <div class="muted" style="font-weight:700">Switch Printing</div>
+                <span class="muted" id="m-printings-count" style="font-size:0.78rem"></span>
+              </div>
+              <div class="printings-carousel" id="m-printings-wrap">
+                <div class="printings-strip" id="m-printings"><span class="muted">Loading printings...</span></div>
+              </div>
             </div>
           </div>
         </div>
@@ -1029,32 +1034,73 @@ async function openCardModal(it) {
     };
   }
 
-  // Fetch printings
+  // Fetch printings (3-at-a-time carousel; arrows only when > 3 printings)
   try {
     const pr = await api('/api/cards/printings?name=' + encodeURIComponent(it.card_name));
-    const strip = $('m-printings');
-    if (!strip) return;
-    if (!pr.cards || !pr.cards.length) {
-      strip.innerHTML = '<span class="muted">No other printings found in local catalog.</span>';
+    const wrap = $('m-printings-wrap');
+    const countEl = $('m-printings-count');
+    if (!wrap) return;
+    const allPrintings = pr.cards || [];
+    if (!allPrintings.length) {
+      wrap.innerHTML = '<span class="muted">No other printings found in local catalog.</span>';
       return;
     }
-    strip.innerHTML = '';
-    for (const c of pr.cards) {
-      const div = document.createElement('div');
-      div.className = 'printing-opt' + (c.id === chosenCardId ? ' active' : '');
-      div.innerHTML = `
-        ${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : ''}
-        <div class="p-set">${esc(c.set_code.toUpperCase())} #${esc(c.collector_number)}</div>
-        <div class="p-price">${fmtMoney(c.price_usd)}</div>`;
-      div.onclick = () => {
-        chosenCardId = c.id;
-        strip.querySelectorAll('.printing-opt').forEach((x) => x.classList.remove('active'));
-        div.classList.add('active');
-        if (c.image_uri) { $('m-art').src = c.image_uri; $('m-art').hidden = false; }
-        if (c.price_usd != null) $('m-price').value = c.price_usd;
-      };
-      strip.appendChild(div);
-    }
+    const PAGE = 3;
+    const activeIdx = allPrintings.findIndex((c) => c.id === chosenCardId);
+    let offset = activeIdx >= 0 ? Math.floor(activeIdx / PAGE) * PAGE : 0;
+    const maxOffset = Math.max(0, allPrintings.length - PAGE);
+    if (offset > maxOffset) offset = maxOffset;
+
+    const renderPrintingsPage = () => {
+      const showArrows = allPrintings.length > PAGE;
+      const slice = allPrintings.slice(offset, offset + PAGE);
+      if (countEl) {
+        countEl.textContent = showArrows
+          ? `${offset + 1}–${offset + slice.length} of ${allPrintings.length}`
+          : `${allPrintings.length} printing${allPrintings.length === 1 ? '' : 's'}`;
+      }
+      wrap.innerHTML = '';
+      if (showArrows) {
+        const prevBtn = document.createElement('button');
+        prevBtn.type = 'button';
+        prevBtn.className = 'printings-arrow';
+        prevBtn.title = 'Previous printings';
+        prevBtn.textContent = '‹';
+        prevBtn.disabled = offset <= 0;
+        prevBtn.onclick = () => { offset = Math.max(0, offset - PAGE); renderPrintingsPage(); };
+        wrap.appendChild(prevBtn);
+      }
+      const strip = document.createElement('div');
+      strip.className = 'printings-strip';
+      for (const c of slice) {
+        const div = document.createElement('div');
+        div.className = 'printing-opt' + (c.id === chosenCardId ? ' active' : '');
+        div.innerHTML = `
+          ${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : ''}
+          <div class="p-set" title="${esc(c.set_name || c.set_code)}">${esc(c.set_code.toUpperCase())} #${esc(c.collector_number)}</div>
+          <div class="p-price">${fmtMoney(c.price_usd)}</div>`;
+        div.onclick = () => {
+          chosenCardId = c.id;
+          strip.querySelectorAll('.printing-opt').forEach((x) => x.classList.remove('active'));
+          div.classList.add('active');
+          if (c.image_uri) { $('m-art').src = c.image_uri; $('m-art').hidden = false; }
+          if (c.price_usd != null) $('m-price').value = c.price_usd;
+        };
+        strip.appendChild(div);
+      }
+      wrap.appendChild(strip);
+      if (showArrows) {
+        const nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.className = 'printings-arrow';
+        nextBtn.title = 'Next printings';
+        nextBtn.textContent = '›';
+        nextBtn.disabled = offset >= maxOffset;
+        nextBtn.onclick = () => { offset = Math.min(maxOffset, offset + PAGE); renderPrintingsPage(); };
+        wrap.appendChild(nextBtn);
+      }
+    };
+    renderPrintingsPage();
   } catch { /* ignore */ }
 }
 
