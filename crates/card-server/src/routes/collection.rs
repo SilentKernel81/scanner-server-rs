@@ -1,9 +1,10 @@
+use crate::arena;
 use crate::auth::{ApiError, AuthUser};
 use crate::collection_db::{
     AddInventoryInput, BulkInventoryInput, CollectionDb, InventoryFilter, UpdateInventoryInput,
 };
 use crate::state::AppState;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
@@ -12,6 +13,7 @@ use serde_json::json;
 
 #[derive(Debug, Deserialize)]
 pub struct CollectionQuery {
+    pub area: Option<String>,
     pub search: Option<String>,
     pub set: Option<String>,
     pub finish: Option<String>,
@@ -40,15 +42,72 @@ pub async fn list_collection(
     auth: AuthUser,
     Query(query): Query<CollectionQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let area = query.area.clone().unwrap_or_else(|| "paper".to_string());
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
     let filter: InventoryFilter = query.into();
+    if area.eq_ignore_ascii_case("arena") {
+        let arena_path = auth.store.arena_inventory_db();
+        let (items, total) = arena::list_arena_inventory(&arena_path, &cdb, &st.cards_db, &filter)?;
+        let summary = arena::read_arena_summary(&arena_path);
+        return Ok(Json(json!({
+            "success": true,
+            "area": "arena",
+            "total": total,
+            "items": items,
+            "arena": summary,
+        })));
+    }
     let (items, total) = cdb.list_inventory(&filter, &st.cards_db, true, true)?;
     let stats = cdb.inventory_stats(true, true)?;
+    let arena_summary = arena::read_arena_summary(&auth.store.arena_inventory_db());
     Ok(Json(json!({
         "success": true,
+        "area": "paper",
         "total": total,
         "items": items,
         "stats": stats,
+        "arena": arena_summary,
+    })))
+}
+
+pub async fn arena_status(auth: AuthUser) -> impl IntoResponse {
+    let summary = arena::read_arena_summary(&auth.store.arena_inventory_db());
+    Json(json!({ "success": true, "arena": summary }))
+}
+
+pub async fn arena_import(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    mut multipart: Multipart,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut file_texts = Vec::new();
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("Invalid upload: {e}")))?
+    {
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|e| ApiError::bad_request(format!("Read upload failed: {e}")))?;
+        if bytes.len() > 20 * 1024 * 1024 {
+            return Err(ApiError::bad_request("Arena export file exceeds 20 MB limit"));
+        }
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        if !text.trim().is_empty() {
+            file_texts.push(text);
+        }
+    }
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let res = arena::import_arena_files(
+        &auth.store.arena_inventory_db(),
+        &cdb,
+        &st.cards_db,
+        &file_texts,
+    )?;
+    Ok(Json(json!({
+        "success": true,
+        "result": res,
     })))
 }
 

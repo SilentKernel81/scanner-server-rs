@@ -364,3 +364,79 @@ async fn bulk_csv_and_deck_import_export_roundtrip() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn arena_import_and_paper_separation_roundtrip() {
+    let dir = temp_data_dir("card-server-arena");
+    // Seed minimal Scryfall catalog for Arena resolution
+    let sample_json = r#"[
+        {
+            "id": "scry-bolt",
+            "name": "Lightning Bolt",
+            "set": "sta",
+            "set_name": "Strixhaven Mystical Archive",
+            "collector_number": "42",
+            "rarity": "rare",
+            "type_line": "Instant",
+            "mana_cost": "{R}",
+            "colors": ["R"],
+            "color_identity": ["R"],
+            "cmc": 1.0,
+            "prices": { "usd": "2.50" },
+            "image_uris": { "normal": "https://cards.scryfall.io/normal/front/b/o/bolt.jpg" }
+        }
+    ]"#;
+    let cards: Vec<ScryfallCard> = serde_json::from_str(sample_json).unwrap();
+    write_cards_db_atomic(&dir.join("cards_database.db"), &cards, None).unwrap();
+
+    let state = AppState::open(&dir).unwrap();
+    let cdb_path = dir.join("users").join("test");
+    std::fs::create_dir_all(&cdb_path).unwrap();
+    let cdb = card_server::collection_db::CollectionDb::open(&cdb_path.join("collection.db")).unwrap();
+    let arena_db = cdb_path.join("arena_inventory.db");
+
+    let mtga_col = r#"{
+        "export_date": "2026-12-16T10:00:00",
+        "cards": [
+            { "name": "Lightning Bolt", "set": "STA", "collector_number": "42", "count": 4, "rarity": "rare" },
+            { "name": "A-Lightning Bolt", "set": "STA", "collector_number": "42", "count": 4, "rebalanced": true }
+        ],
+        "inventory": { "WildCardCommons": 10, "WildCardUnCommons": 8, "WildCardRares": 5, "WildCardMythics": 2, "Gold": 12500, "Gems": 400 }
+    }"#;
+    let mtga_decks = r#"{
+        "decks": [
+            { "id": "arena-deck-1", "name": "Historic Burn", "format": "Historic", "deck": [
+                { "name": "Lightning Bolt", "set": "STA", "collector_number": "42", "count": 4 }
+            ]}
+        ]
+    }"#;
+
+    let res = card_server::arena::import_arena_files(
+        &arena_db,
+        &cdb,
+        &state.cards_db,
+        &[mtga_col.to_string(), mtga_decks.to_string()],
+    )
+    .unwrap();
+
+    assert!(res.collection_imported);
+    assert_eq!(res.decks_imported, Some(1));
+    assert_eq!(res.rebalanced_skipped, 1);
+    assert_eq!(res.arena.cards, 4);
+    assert_eq!(res.arena.wildcards.mythic, 2);
+    assert_eq!(res.arena.gold, 12500);
+
+    // Paper inventory remains completely untouched (0 cards)
+    assert_eq!(cdb.inventory_stats(true, true).unwrap().total_cards, 0);
+
+    // Arena deck accurately counts owned copies from Arena inventory (4/4 owned, 0 missing)
+    let decks = cdb
+        .list_decks_enriched(Some("arena"), &state.cards_db, Some(&arena_db), true)
+        .unwrap();
+    assert_eq!(decks.len(), 1);
+    assert_eq!(decks[0].owned_count, 4);
+    assert_eq!(decks[0].missing_count, 0);
+    assert_eq!(decks[0].total_value, None); // digital deck has no paper cash value
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

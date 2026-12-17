@@ -70,8 +70,24 @@ const APP_HTML: &str = r#"<!doctype html>
   <main class="shell">
     <!-- ==================== COLLECTION ==================== -->
     <section id="tab-collection">
+      <div class="arena-banner" id="arena-bar" hidden>
+        <div class="row" style="gap:0.7rem">
+          <span class="pill arena">MTG ARENA</span>
+          <span class="muted" id="arena-meta">No Arena export imported yet.</span>
+          <div class="wc-group" id="arena-wildcards"></div>
+        </div>
+        <div class="row">
+          <button class="sm primary" id="btn-arena-import" title="Choose mtga_collection.json and/or mtga_decks.json">Import from Arena</button>
+          <input type="file" id="arena-file-input" accept=".json,application/json" multiple hidden>
+        </div>
+      </div>
+
       <div class="panel filter-panel">
         <div class="filter-row">
+          <div class="segmented" id="col-area-switch" title="Switch between your physical paper collection and MTG Arena digital collection">
+            <button type="button" data-area="paper" class="active">Physical</button>
+            <button type="button" data-area="arena">Arena</button>
+          </div>
           <div class="segmented" id="col-subtabs">
             <button data-sub="inventory" class="active">Inventory</button>
             <button data-sub="stats">Statistics</button>
@@ -93,7 +109,7 @@ const APP_HTML: &str = r#"<!doctype html>
             </div>
           </div>
           <label class="chip-toggle" title="Hide cards used in any deck"><input type="checkbox" id="f-not-in-deck"><span>Not in a deck</span></label>
-          <span class="price-range" title="Price of one copy ($)">
+          <span class="price-range" id="f-price-wrap" title="Price of one copy ($)">
             $<input type="number" id="f-pmin" min="0" step="0.5" placeholder="min">
             –<input type="number" id="f-pmax" min="0" step="0.5" placeholder="max">
           </span>
@@ -136,27 +152,29 @@ const APP_HTML: &str = r#"<!doctype html>
         <div class="summary-bar">
           <div id="col-summary" class="muted">Loading...</div>
           <span class="spacer"></span>
-          <select id="col-sellrate" title="Estimated buylist / store sell percentage">
-            <option value="0">Sell %: Off</option>
-            <option value="50">Sell 50%</option>
-            <option value="60">Sell 60%</option>
-            <option value="65">Sell 65%</option>
-            <option value="70">Sell 70%</option>
-            <option value="75">Sell 75%</option>
-            <option value="80">Sell 80%</option>
-            <option value="85">Sell 85%</option>
-            <option value="90">Sell 90%</option>
-          </select>
-          <button class="sm primary" id="btn-quick-add">+ Quick Add</button>
-          <select id="col-export" title="Export CSV (selected, filtered, or all)">
-            <option value="">Export CSV ▾</option>
-            <option value="standard">Standard CSV</option>
-            <option value="moxfield">Moxfield CSV</option>
-            <option value="archidekt">Archidekt CSV</option>
-          </select>
-          <button class="sm" id="btn-import-csv">Import CSV</button>
-          <input type="file" id="csv-file-input" accept=".csv,text/csv" hidden>
-          <button class="sm" id="btn-backups">Backups</button>
+          <div id="paper-toolbar-actions" class="row">
+            <select id="col-sellrate" title="Estimated buylist / store sell percentage">
+              <option value="0">Sell %: Off</option>
+              <option value="50">Sell 50%</option>
+              <option value="60">Sell 60%</option>
+              <option value="65">Sell 65%</option>
+              <option value="70">Sell 70%</option>
+              <option value="75">Sell 75%</option>
+              <option value="80">Sell 80%</option>
+              <option value="85">Sell 85%</option>
+              <option value="90">Sell 90%</option>
+            </select>
+            <button class="sm primary" id="btn-quick-add">+ Quick Add</button>
+            <select id="col-export" title="Export CSV (selected, filtered, or all)">
+              <option value="">Export CSV ▾</option>
+              <option value="standard">Standard CSV</option>
+              <option value="moxfield">Moxfield CSV</option>
+              <option value="archidekt">Archidekt CSV</option>
+            </select>
+            <button class="sm" id="btn-import-csv">Import CSV</button>
+            <input type="file" id="csv-file-input" accept=".csv,text/csv" hidden>
+            <button class="sm" id="btn-backups">Backups</button>
+          </div>
         </div>
       </div>
 
@@ -194,11 +212,20 @@ const APP_HTML: &str = r#"<!doctype html>
         <div class="panel">
           <div class="row-between">
             <div class="row" style="flex:1">
-              <input type="search" id="deck-search" style="min-width:220px;flex:1;max-width:340px" placeholder="Filter decks or commanders...">
+              <div class="segmented" id="deck-kind-switch" title="Filter Physical paper decks vs MTG Arena decks">
+                <button type="button" data-kind="all" class="active">All</button>
+                <button type="button" data-kind="paper">Physical</button>
+                <button type="button" data-kind="arena">Arena</button>
+              </div>
+              <input type="search" id="deck-search" style="min-width:220px;flex:1;max-width:320px" placeholder="Filter decks or commanders...">
               <select id="deck-filter-fmt">
                 <option value="">All formats</option>
                 <option value="commander">Commander</option>
                 <option value="standard">Standard</option>
+                <option value="historic">Historic</option>
+                <option value="brawl">Brawl</option>
+                <option value="timeless">Timeless</option>
+                <option value="alchemy">Alchemy</option>
                 <option value="modern">Modern</option>
                 <option value="pioneer">Pioneer</option>
                 <option value="pauper">Pauper</option>

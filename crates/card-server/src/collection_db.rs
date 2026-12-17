@@ -486,28 +486,8 @@ impl CollectionDb {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        // Map lowercase card_name -> Vec<deck_name> for the user's decks
-        let decks_by_card: HashMap<String, Vec<String>> = {
-            let mut map: HashMap<String, Vec<String>> = HashMap::new();
-            if let Ok(mut st) = self.conn.prepare(
-                "SELECT LOWER(dc.card_name), d.name
-                 FROM deck_cards dc
-                 JOIN decks d ON d.id = dc.deck_id
-                 ORDER BY d.name ASC",
-            ) {
-                if let Ok(rows) = st.query_map([], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                }) {
-                    for (cname, dname) in rows.flatten() {
-                        let entry = map.entry(cname).or_default();
-                        if !entry.contains(&dname) {
-                            entry.push(dname);
-                        }
-                    }
-                }
-            }
-            map
-        };
+        // Map lowercase card_name -> Vec<deck_name> for the user's paper decks
+        let decks_by_card = self.decks_by_card_name("paper");
 
         // Enrich with live image_uri, back_image_uri, cmc, oracle_text, colors, rarity & price from cards_database.db
         let ids: Vec<String> = items.iter().filter_map(|i| i.card_id.clone()).collect();
@@ -1247,6 +1227,55 @@ impl CollectionDb {
 
     // ---- Decks ----
 
+    pub fn decks_by_card_name(&self, deck_kind: &str) -> HashMap<String, Vec<String>> {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        if let Ok(mut st) = self.conn.prepare(
+            "SELECT LOWER(dc.card_name), d.name
+             FROM deck_cards dc
+             JOIN decks d ON d.id = dc.deck_id
+             WHERE d.kind = ?1
+             ORDER BY d.name ASC",
+        ) {
+            if let Ok(rows) = st.query_map(params![deck_kind], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (cname, dname) in rows.flatten() {
+                    let entry = map.entry(cname).or_default();
+                    if !entry.contains(&dname) {
+                        entry.push(dname);
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    pub fn replace_arena_decks(
+        &self,
+        decks: &[(String, String, String, Vec<(String, Option<String>, i64, String)>)],
+    ) -> Result<usize, DbError> {
+        let now = now_iso();
+        self.conn.execute("DELETE FROM decks WHERE kind = 'arena'", [])?;
+        let mut count = 0usize;
+        for (arena_id, name, format, cards) in decks {
+            self.conn.execute(
+                "INSERT INTO decks (game, name, format, notes, created_at, updated_at, cover, kind, arena_id, exact_set)
+                 VALUES ('mtg', ?1, ?2, '', ?3, ?3, '', 'arena', ?4, 0)",
+                params![name, format, now, arena_id],
+            )?;
+            let did = self.conn.last_insert_rowid();
+            for (cname, cid, qty, board) in cards {
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO deck_cards (deck_id, card_name, card_id, quantity, board)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![did, cname, cid, qty, board],
+                )?;
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+
     pub fn list_decks(&self, kind_filter: Option<&str>) -> Result<Vec<DeckSummary>, DbError> {
         let sql = if kind_filter.is_some() {
             "SELECT d.id, d.game, d.name, d.format, d.notes, d.cover, d.kind, d.exact_set,
@@ -1306,6 +1335,7 @@ impl CollectionDb {
         &self,
         kind_filter: Option<&str>,
         cards_db: &CardsDb,
+        arena_db_path: Option<&Path>,
         include_prices: bool,
     ) -> Result<Vec<DeckSummary>, DbError> {
         let mut decks = self.list_decks(kind_filter)?;
@@ -1313,14 +1343,17 @@ impl CollectionDb {
             return Ok(decks);
         }
 
-        // Owned counts per lowercase card name
-        let owned_by_name: HashMap<String, i64> = {
+        // Owned counts per lowercase card name (paper vs arena)
+        let owned_paper: HashMap<String, i64> = {
             let mut st = self.conn.prepare(
                 "SELECT LOWER(card_name), SUM(quantity) FROM inventory GROUP BY LOWER(card_name)",
             )?;
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
             rows.flatten().collect()
         };
+        let owned_arena: HashMap<String, i64> = arena_db_path
+            .map(crate::arena::owned_by_name_arena)
+            .unwrap_or_default();
 
         // Load all deck_cards in one query
         struct RawDc {
@@ -1367,10 +1400,12 @@ impl CollectionDb {
             let mut ci_flags = [false; 5]; // W U B R G
             let mut cover_art: Option<String> = None;
             let mut best_val_art: Option<(f64, String)> = None;
+            let is_arena = d.kind == "arena";
+            let owned_map = if is_arena { &owned_arena } else { &owned_paper };
 
             if let Some(cards) = by_deck.get(&d.id) {
                 for c in cards {
-                    let owned = owned_by_name
+                    let owned = owned_map
                         .get(&c.card_name.to_ascii_lowercase())
                         .copied()
                         .unwrap_or(0);
@@ -1394,7 +1429,7 @@ impl CollectionDb {
                                 _ => {}
                             }
                         }
-                        if include_prices {
+                        if include_prices && !is_arena {
                             if let Some(p) = info.price_usd {
                                 val_total += p * c.quantity as f64;
                             }
@@ -1423,7 +1458,7 @@ impl CollectionDb {
                 }
             }
             d.color_identity = ci;
-            d.total_value = include_prices.then(|| (val_total * 100.0).round() / 100.0);
+            d.total_value = (include_prices && !is_arena).then(|| (val_total * 100.0).round() / 100.0);
         }
 
         Ok(decks)
@@ -1531,12 +1566,28 @@ impl CollectionDb {
         cards_db: &CardsDb,
         include_prices: bool,
     ) -> Result<Option<DeckDetail>, DbError> {
+        self.get_deck_detail_with_arena(deck_id, cards_db, None, include_prices)
+    }
+
+    pub fn get_deck_detail_with_arena(
+        &self,
+        deck_id: i64,
+        cards_db: &CardsDb,
+        arena_db_path: Option<&Path>,
+        include_prices: bool,
+    ) -> Result<Option<DeckDetail>, DbError> {
         let Some(mut deck) = self.get_deck_summary(deck_id)? else {
             return Ok(None);
         };
+        let is_arena = deck.kind == "arena";
+        let show_prices = include_prices && !is_arena;
 
-        // Owned counts per lowercase card name from this user's own inventory
-        let owned_by_name: HashMap<String, i64> = {
+        // Owned counts per lowercase card name from paper or arena inventory
+        let owned_by_name: HashMap<String, i64> = if is_arena {
+            arena_db_path
+                .map(crate::arena::owned_by_name_arena)
+                .unwrap_or_default()
+        } else {
             let mut st = self.conn.prepare(
                 "SELECT LOWER(card_name), SUM(quantity) FROM inventory WHERE game = ?1 GROUP BY LOWER(card_name)",
             )?;
@@ -1658,7 +1709,7 @@ impl CollectionDb {
                 if !info.oracle_text.is_empty() {
                     c.oracle_text = Some(info.oracle_text.clone());
                 }
-                if include_prices {
+                if show_prices {
                     c.price_usd = info.price_usd;
                     if let Some(p) = info.price_usd {
                         total_val += p * c.quantity as f64;
@@ -1677,7 +1728,7 @@ impl CollectionDb {
             }
         }
         deck.color_identity = ci;
-        let rounded_val = include_prices.then(|| (total_val * 100.0).round() / 100.0);
+        let rounded_val = show_prices.then(|| (total_val * 100.0).round() / 100.0);
         deck.total_value = rounded_val;
 
         Ok(Some(DeckDetail {

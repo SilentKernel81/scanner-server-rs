@@ -1,3 +1,4 @@
+pub mod arena;
 pub mod auth;
 pub mod backups;
 pub mod cards_db;
@@ -93,6 +94,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/collection/import",
             post(routes::collection::import_collection),
         )
+        .route("/api/arena", get(routes::collection::arena_status))
+        .route("/api/arena/import", post(routes::collection::arena_import))
         .route(
             "/api/collection/{id}",
             patch(routes::collection::update_item).delete(routes::collection::delete_item),

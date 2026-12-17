@@ -21,7 +21,13 @@ pub async fn list_decks(
     Query(query): Query<DecksQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
-    let decks = cdb.list_decks_enriched(query.kind.as_deref(), &st.cards_db, true)?;
+    let arena_path = auth.store.arena_inventory_db();
+    let decks = cdb.list_decks_enriched(
+        query.kind.as_deref(),
+        &st.cards_db,
+        Some(&arena_path),
+        true,
+    )?;
     Ok(Json(json!({ "success": true, "decks": decks })))
 }
 
@@ -43,8 +49,9 @@ pub async fn get_deck(
     Path(deck_id): Path<i64>,
 ) -> Result<impl IntoResponse, ApiError> {
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let arena_path = auth.store.arena_inventory_db();
     let detail = cdb
-        .get_deck_detail(deck_id, &st.cards_db, true)?
+        .get_deck_detail_with_arena(deck_id, &st.cards_db, Some(&arena_path), true)?
         .ok_or_else(|| ApiError::not_found("Deck not found"))?;
     Ok(Json(json!({ "success": true, "detail": detail })))
 }

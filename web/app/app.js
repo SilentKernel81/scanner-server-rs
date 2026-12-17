@@ -112,6 +112,8 @@ const S = {
   user: null,
   activeTab: 'collection',
   // Collection
+  area: localStorage.getItem('cs_area') || 'paper', // 'paper' | 'arena'
+  arenaSummary: null,
   colLoaded: false,
   colSubTab: 'inventory', // 'inventory' | 'stats'
   allItems: [],
@@ -140,6 +142,7 @@ const S = {
   },
   // Decks
   decks: [],
+  deckKind: localStorage.getItem('cs_deckkind') || 'all', // 'all' | 'paper' | 'arena'
   activeDeckId: null,
   activeDeckDetail: null,
   deckView: localStorage.getItem('cs_deckview') || 'columns',
@@ -183,17 +186,50 @@ $('btn-logout').onclick = async () => {
 /* ============================================================================
    COLLECTION: LOAD, FILTER, SORT, RENDER GRID / LIST, STATS, BULK, MODAL
    ============================================================================ */
+function renderArenaBar() {
+  const isArena = S.area === 'arena';
+  $('arena-bar').hidden = !isArena;
+  $('f-price-wrap').hidden = isArena;
+  $('paper-toolbar-actions').hidden = isArena;
+  $('mf-finish').hidden = isArena;
+  $('mf-location').hidden = isArena;
+  $('mf-tags').hidden = isArena;
+  if (!isArena) return;
+
+  const a = S.arenaSummary || {};
+  if (!a.cards && !a.imported) {
+    $('arena-meta').textContent = 'No Arena export imported yet — choose mtga_collection.json and/or mtga_decks.json.';
+    $('arena-wildcards').innerHTML = '';
+    return;
+  }
+  const dateTxt = a.exported ? a.exported.slice(0, 10) : (a.imported || '').slice(0, 10);
+  $('arena-meta').textContent = `${(a.cards || 0).toLocaleString()} cards (${(a.entries || 0).toLocaleString()} printings)${dateTxt ? ' · Exported ' + dateTxt : ''}`;
+  const wc = a.wildcards || {};
+  $('arena-wildcards').innerHTML = [
+    `<span class="wc-pill mythic" title="Mythic Wildcards">M: ${wc.mythic || 0}</span>`,
+    `<span class="wc-pill rare" title="Rare Wildcards">R: ${wc.rare || 0}</span>`,
+    `<span class="wc-pill uncommon" title="Uncommon Wildcards">U: ${wc.uncommon || 0}</span>`,
+    `<span class="wc-pill common" title="Common Wildcards">C: ${wc.common || 0}</span>`,
+    `<span class="wc-pill gold" title="Gold">Gold: ${(a.gold || 0).toLocaleString()}</span>`,
+    `<span class="wc-pill gems" title="Gems">Gems: ${(a.gems || 0).toLocaleString()}</span>`,
+  ].join('');
+}
+
 async function loadCollection(force = false) {
-  if (S.colLoaded && !force) { renderCollection(); return; }
-  $('col-content').innerHTML = '<div class="empty-state">Loading your collection...</div>';
+  if (S.colLoaded && !force) { renderArenaBar(); renderCollection(); return; }
+  renderArenaBar();
+  $('col-content').innerHTML = `<div class="empty-state">Loading ${S.area === 'arena' ? 'MTG Arena' : 'physical'} collection...</div>`;
   try {
-    const res = await api('/api/collection?limit=0');
+    const res = await api(`/api/collection?area=${encodeURIComponent(S.area)}&limit=0`);
     S.allItems = res.items || [];
+    if (res.arena) S.arenaSummary = res.arena;
     S.colLoaded = true;
+    S.selectedIds.clear();
     // Also ensure decks list is cached for "Add to deck" controls
     if (!S.decks.length) {
       api('/api/decks').then((d) => { S.decks = d.decks || []; }).catch(() => {});
     }
+    renderArenaBar();
     rebuildFilterDropdowns();
     applyFiltersAndRender();
   } catch (e) {
@@ -483,14 +519,20 @@ function renderActiveChips() {
 }
 
 function renderCollectionSummary() {
+  const isArena = S.area === 'arena';
   const totalCopies = S.filteredItems.reduce((a, i) => a + (i.quantity || 0), 0);
-  const totalVal = S.filteredItems.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 0), 0);
   const allCopies = S.allItems.reduce((a, i) => a + (i.quantity || 0), 0);
-  const sellHtml = S.sellRate > 0
-    ? ` &middot; <span class="summary-metric">Sell (${S.sellRate}%): <span class="val">${fmtMoney(totalVal * S.sellRate / 100)}</span></span>`
-    : '';
   const showingNote = S.filteredItems.length !== S.allItems.length
     ? ` (filtered from ${allCopies.toLocaleString()} total copies)`
+    : '';
+  if (isArena) {
+    $('col-summary').innerHTML =
+      `<span class="summary-metric"><strong>${totalCopies.toLocaleString()}</strong> Arena cards across <strong>${S.filteredItems.length.toLocaleString()}</strong> printings${showingNote}</span>`;
+    return;
+  }
+  const totalVal = S.filteredItems.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 0), 0);
+  const sellHtml = S.sellRate > 0
+    ? ` &middot; <span class="summary-metric">Sell (${S.sellRate}%): <span class="val">${fmtMoney(totalVal * S.sellRate / 100)}</span></span>`
     : '';
   $('col-summary').innerHTML =
     `<span class="summary-metric"><strong>${totalCopies.toLocaleString()}</strong> cards across <strong>${S.filteredItems.length.toLocaleString()}</strong> entries${showingNote}</span>` +
@@ -536,33 +578,34 @@ function renderCollection() {
   const start = (S.page - 1) * S.pageSize;
   const slice = items.slice(start, start + S.pageSize);
 
+  const isArena = S.area === 'arena';
   if (S.view === 'grid') {
     const grid = document.createElement('div');
     grid.className = 'card-grid';
     slice.forEach((it, localIdx) => {
       const absIdx = start + localIdx;
-      const sel = S.selectedIds.has(it.id);
+      const sel = !isArena && S.selectedIds.has(it.id);
       const tile = document.createElement('div');
       tile.className = 'card-tile' + (sel ? ' selected' : '');
       const rar = (it.rarity || 'common').toLowerCase();
-      const finBadge = it.finish && it.finish !== 'regular'
+      const finBadge = !isArena && it.finish && it.finish !== 'regular'
         ? `<span class="pill foil">${esc(it.finish.toUpperCase())}</span>`
         : '<span></span>';
-      const priceBadge = it.price_usd != null ? `<span class="card-tile-price">${fmtMoney(it.price_usd)}</span>` : '';
+      const priceBadge = !isArena && it.price_usd != null ? `<span class="card-tile-price">${fmtMoney(it.price_usd)}</span>` : '';
       const artHtml = it.image_uri
         ? `<img src="${esc(it.image_uri)}" alt="${esc(it.card_name)}" loading="lazy">`
         : `<div class="art-fallback">${esc(it.card_name)}</div>`;
       const extraTags = [];
-      if (it.location) extraTags.push(`<span class="mini-tag">${esc(it.location)}</span>`);
+      if (!isArena && it.location) extraTags.push(`<span class="mini-tag">${esc(it.location)}</span>`);
       for (const dn of (it.decks || []).slice(0, 2)) extraTags.push(`<span class="mini-tag deck">${esc(dn)}</span>`);
-      if (it.tags) {
+      if (!isArena && it.tags) {
         for (const tg of it.tags.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 2)) {
           extraTags.push(`<span class="mini-tag">#${esc(tg)}</span>`);
         }
       }
       tile.innerHTML = `
         <div class="card-tile-art">
-          <div class="card-tile-check"><input type="checkbox" ${sel ? 'checked' : ''}></div>
+          ${isArena ? '' : `<div class="card-tile-check"><input type="checkbox" ${sel ? 'checked' : ''}></div>`}
           <div class="card-tile-qty">&times;${it.quantity}</div>
           ${artHtml}
           <div class="card-tile-badges">${finBadge}${priceBadge}</div>
@@ -571,17 +614,19 @@ function renderCollection() {
           <div class="card-tile-name" title="${esc(it.card_name)}">${esc(it.card_name)}</div>
           <div class="card-tile-sub">
             <span><span class="rarity-dot rarity-${esc(rar)}"></span>${esc((it.set_code || '').toUpperCase())} #${esc(it.card_number || '')}</span>
-            <span>${esc(it.condition || '')}</span>
+            <span>${isArena ? 'Arena' : esc(it.condition || '')}</span>
           </div>
           ${extraTags.length ? `<div class="card-tile-tags">${extraTags.join('')}</div>` : ''}
         </div>`;
-      const cb = tile.querySelector('input[type="checkbox"]');
-      tile.querySelector('.card-tile-check').onclick = (ev) => ev.stopPropagation();
-      cb.onclick = (ev) => {
-        ev.stopPropagation();
-        toggleSelect(it.id, absIdx, ev.shiftKey, cb.checked);
-        tile.classList.toggle('selected', S.selectedIds.has(it.id));
-      };
+      if (!isArena) {
+        const cb = tile.querySelector('input[type="checkbox"]');
+        tile.querySelector('.card-tile-check').onclick = (ev) => ev.stopPropagation();
+        cb.onclick = (ev) => {
+          ev.stopPropagation();
+          toggleSelect(it.id, absIdx, ev.shiftKey, cb.checked);
+          tile.classList.toggle('selected', S.selectedIds.has(it.id));
+        };
+      }
       tile.onclick = () => openCardModal(it);
       grid.appendChild(tile);
     });
@@ -592,33 +637,32 @@ function renderCollection() {
     tblWrap.className = 'panel table-wrap';
     tblWrap.style.padding = '0.35rem 0.65rem';
     tblWrap.innerHTML = `<table class="data-table"><thead><tr>
-      <th style="width:28px"></th>
+      ${isArena ? '' : '<th style="width:28px"></th>'}
       <th style="width:42px"></th>
       <th>Card</th>
       <th>Mana</th>
       <th>Set</th>
-      <th>Finish</th>
-      <th>Location / Decks</th>
+      ${isArena ? '' : '<th>Finish</th>'}
+      <th>${isArena ? 'Arena Decks' : 'Location / Decks'}</th>
       <th class="num">Qty</th>
-      <th class="num">Price</th>
-      <th class="num">Total</th>
+      ${isArena ? '' : '<th class="num">Price</th><th class="num">Total</th>'}
     </tr></thead><tbody></tbody></table>`;
     const tbody = tblWrap.querySelector('tbody');
     slice.forEach((it, localIdx) => {
       const absIdx = start + localIdx;
-      const sel = S.selectedIds.has(it.id);
+      const sel = !isArena && S.selectedIds.has(it.id);
       const tr = document.createElement('tr');
       if (sel) tr.className = 'selected';
       const rar = (it.rarity || 'common').toLowerCase();
       const thumb = it.image_uri ? `<img class="thumb" src="${esc(it.image_uri)}" loading="lazy">` : `<div class="thumb"></div>`;
       const fin = it.finish && it.finish !== 'regular' ? `<span class="pill foil">${esc(it.finish)}</span>` : `<span class="muted">regular</span>`;
       const locDecks = [
-        it.location ? `<span class="mini-tag">${esc(it.location)}</span>` : '',
+        (!isArena && it.location) ? `<span class="mini-tag">${esc(it.location)}</span>` : '',
         ...(it.decks || []).slice(0, 2).map((d) => `<span class="mini-tag deck">${esc(d)}</span>`),
       ].filter(Boolean).join(' ');
       const total = it.price_usd != null ? fmtMoney(it.price_usd * it.quantity) : '—';
       tr.innerHTML = `
-        <td><input type="checkbox" ${sel ? 'checked' : ''} style="accent-color:var(--accent)"></td>
+        ${isArena ? '' : `<td><input type="checkbox" ${sel ? 'checked' : ''} style="accent-color:var(--accent)"></td>`}
         <td>${thumb}</td>
         <td>
           <div style="font-weight:700;color:var(--text-strong)">${esc(it.card_name)}</div>
@@ -626,26 +670,27 @@ function renderCollection() {
         </td>
         <td style="white-space:nowrap">${renderManaCost(it.mana_cost)}</td>
         <td style="white-space:nowrap"><span class="rarity-dot rarity-${esc(rar)}"></span><strong>${esc((it.set_code || '').toUpperCase())}</strong> <span class="muted">#${esc(it.card_number || '')}</span></td>
-        <td>${fin}</td>
+        ${isArena ? '' : `<td>${fin}</td>`}
         <td>${locDecks || '<span class="muted">—</span>'}</td>
-        <td class="num">
+        <td class="num">${isArena ? `<strong>${it.quantity}</strong>` : `
           <div class="qty-stepper">
             <button class="q-dec" title="Decrease">−</button>
             <span>${it.quantity}</span>
             <button class="q-inc" title="Increase">+</button>
-          </div>
+          </div>`}
         </td>
-        <td class="num">${fmtMoney(it.price_usd)}</td>
-        <td class="num" style="color:var(--accent-ink);font-weight:700">${total}</td>`;
+        ${isArena ? '' : `<td class="num">${fmtMoney(it.price_usd)}</td><td class="num" style="color:var(--accent-ink);font-weight:700">${total}</td>`}`;
 
-      const cb = tr.querySelector('input[type="checkbox"]');
-      cb.onclick = (ev) => {
-        ev.stopPropagation();
-        toggleSelect(it.id, absIdx, ev.shiftKey, cb.checked);
-        tr.classList.toggle('selected', S.selectedIds.has(it.id));
-      };
-      tr.querySelector('.q-dec').onclick = (ev) => { ev.stopPropagation(); stepQty(it, -1); };
-      tr.querySelector('.q-inc').onclick = (ev) => { ev.stopPropagation(); stepQty(it, +1); };
+      if (!isArena) {
+        const cb = tr.querySelector('input[type="checkbox"]');
+        cb.onclick = (ev) => {
+          ev.stopPropagation();
+          toggleSelect(it.id, absIdx, ev.shiftKey, cb.checked);
+          tr.classList.toggle('selected', S.selectedIds.has(it.id));
+        };
+        tr.querySelector('.q-dec').onclick = (ev) => { ev.stopPropagation(); stepQty(it, -1); };
+        tr.querySelector('.q-inc').onclick = (ev) => { ev.stopPropagation(); stepQty(it, +1); };
+      }
       if (it.image_uri) {
         tr.onmouseenter = (ev) => showHoverPreview(it.image_uri, ev);
         tr.onmouseleave = hideHoverPreview;
@@ -726,20 +771,30 @@ function renderCollectionStats() {
     .sort((a, b) => (b.price_usd || 0) - (a.price_usd || 0))
     .slice(0, 12);
 
+  const isArena = S.area === 'arena';
+  const wc = (S.arenaSummary && S.arenaSummary.wildcards) || {};
+  const wcTotal = (wc.common || 0) + (wc.uncommon || 0) + (wc.rare || 0) + (wc.mythic || 0);
+
   $('col-stats-view').innerHTML = `
     <div class="kpi-grid">
-      <div class="kpi-card"><div class="kpi-label">Total Copies</div><div class="kpi-val">${totalCopies.toLocaleString()}</div><div class="kpi-sub">${items.length.toLocaleString()} unique entries</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Copies</div><div class="kpi-val">${totalCopies.toLocaleString()}</div><div class="kpi-sub">${items.length.toLocaleString()} unique printings</div></div>
+      ${isArena ? `
+      <div class="kpi-card"><div class="kpi-label">Wildcards</div><div class="kpi-val accent">${wcTotal}</div><div class="kpi-sub">M:${wc.mythic || 0} · R:${wc.rare || 0} · U:${wc.uncommon || 0} · C:${wc.common || 0}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Gold</div><div class="kpi-val">${(S.arenaSummary?.gold || 0).toLocaleString()}</div><div class="kpi-sub">MTG Arena currency</div></div>
+      <div class="kpi-card"><div class="kpi-label">Gems</div><div class="kpi-val">${(S.arenaSummary?.gems || 0).toLocaleString()}</div><div class="kpi-sub">MTG Arena currency</div></div>
+      ` : `
       <div class="kpi-card"><div class="kpi-label">Market Value</div><div class="kpi-val accent">${fmtMoney(totalVal)}</div><div class="kpi-sub">Avg ${fmtMoney(avgVal)} / card</div></div>
       <div class="kpi-card"><div class="kpi-label">Sell Estimate (${S.sellRate || 70}%)</div><div class="kpi-val">${fmtMoney(S.sellRate ? sellVal : totalVal * 0.7)}</div><div class="kpi-sub">Adjustable in toolbar</div></div>
       <div class="kpi-card"><div class="kpi-label">Foils &amp; Etched</div><div class="kpi-val">${foilCopies.toLocaleString()}</div><div class="kpi-sub">${totalCopies ? ((foilCopies / totalCopies) * 100).toFixed(1) : 0}% of cards</div></div>
+      `}
     </div>
-    ${top12.length ? `<div class="panel"><h3>Top Most Valuable Cards</h3><div class="top-cards-strip" id="stats-top12"></div></div>` : ''}
+    ${!isArena && top12.length ? `<div class="panel"><h3>Top Most Valuable Cards</h3><div class="top-cards-strip" id="stats-top12"></div></div>` : ''}
     <div class="grid2-even">
       ${barBlock('By Color Identity', byColor, 8)}
       ${barBlock('By Rarity', byRarity, 6)}
       ${barBlock('By Card Type', byType, 10)}
       ${barBlock('Top Sets', bySet, 12)}
-      ${barBlock('Top Locations', byLoc, 12)}
+      ${isArena ? '' : barBlock('Top Locations', byLoc, 12)}
     </div>`;
 
   const topWrap = $('stats-top12');
@@ -771,8 +826,54 @@ async function openCardModal(it) {
   hideHoverPreview();
   modalItem = it;
   modalShowingBack = false;
+  const isArena = S.area === 'arena';
   const root = $('modal-root');
-  const deckOpts = S.decks.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
+  if (isArena) {
+    const arenaDecks = S.decks.filter((d) => d.kind === 'arena');
+    const deckOpts = arenaDecks.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
+    root.innerHTML = `
+      <div class="modal-backdrop" id="modal-bg">
+        <div class="modal">
+          <div class="modal-hdr">
+            <h2>${esc(it.card_name)} ${renderManaCost(it.mana_cost)} <span class="pill arena">ARENA</span></h2>
+            <button class="ghost" id="m-close">&times; Close</button>
+          </div>
+          <div class="card-modal-grid">
+            <div class="card-modal-art">
+              <img id="m-art" src="${esc(it.image_uri || '')}" alt="${esc(it.card_name)}" ${it.image_uri ? '' : 'hidden'}>
+              ${it.back_image_uri ? `<button class="sm" id="m-flip" style="width:100%;margin-top:0.5rem">Flip Card Face</button>` : ''}
+            </div>
+            <div>
+              <div style="font-weight:700;color:var(--text-strong)">${esc(it.type_line || '')}</div>
+              ${it.oracle_text ? `<div class="oracle-box">${esc(it.oracle_text)}</div>` : ''}
+              <div class="row" style="margin:0.6rem 0">
+                <span class="pill">${esc((it.set_code || '').toUpperCase())} #${esc(it.card_number || '')}</span>
+                <span class="pill muted">${esc(it.set_name || '')}</span>
+                <span class="pill arena">Owned in Arena: &times;${it.quantity}</span>
+              </div>
+              ${it.decks && it.decks.length ? `<div class="row" style="margin:0.5rem 0"><span class="muted">In Arena decks:</span> ${it.decks.map((d) => `<span class="mini-tag deck">${esc(d)}</span>`).join('')}</div>` : ''}
+              ${arenaDecks.length ? `<div class="row" style="margin-top:0.9rem"><select id="m-deck">${deckOpts}</select><button class="sm primary" id="m-add-deck">+ Add to Arena Deck</button></div>` : ''}
+              <p class="muted" style="margin-top:0.9rem">MTG Arena cards are read-only here — re-import from Arena to update counts.</p>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    const close = () => { root.innerHTML = ''; modalItem = null; };
+    $('m-close').onclick = close;
+    $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
+    if ($('m-flip')) $('m-flip').onclick = () => { modalShowingBack = !modalShowingBack; $('m-art').src = modalShowingBack ? it.back_image_uri : it.image_uri; };
+    if ($('m-add-deck')) {
+      $('m-add-deck').onclick = async () => {
+        const did = Number($('m-deck').value);
+        try {
+          await api(`/api/decks/${did}/cards`, { method: 'POST', body: JSON.stringify({ card_name: it.card_name, card_id: it.card_id, quantity: 1, board: 'main' }) });
+          toast('Added to Arena deck');
+        } catch (e) { toast(e.message, true); }
+      };
+    }
+    return;
+  }
+  const deckOpts = S.decks.filter((d) => d.kind !== 'arena').map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
   root.innerHTML = `
     <div class="modal-backdrop" id="modal-bg">
       <div class="modal">
@@ -1146,6 +1247,45 @@ document.querySelectorAll('#col-view-switch button').forEach((btn) => {
   };
 });
 
+document.querySelectorAll('#col-area-switch button').forEach((btn) => {
+  btn.classList.toggle('active', btn.dataset.area === S.area);
+  btn.onclick = () => {
+    if (S.area === btn.dataset.area) return;
+    S.area = btn.dataset.area;
+    localStorage.setItem('cs_area', S.area);
+    document.querySelectorAll('#col-area-switch button').forEach((b) => b.classList.toggle('active', b === btn));
+    S.colLoaded = false;
+    S.page = 1;
+    S.filters.sets.clear();
+    S.filters.locations.clear();
+    S.filters.tags.clear();
+    S.filters.finishes.clear();
+    loadCollection(true);
+  };
+});
+
+$('btn-arena-import').onclick = () => $('arena-file-input').click();
+$('arena-file-input').onchange = async (ev) => {
+  const files = [...ev.target.files];
+  ev.target.value = '';
+  if (!files.length) return;
+  const fd = new FormData();
+  for (const f of files) fd.append('files', f, f.name);
+  try {
+    toast('Importing MTG Arena export...');
+    const res = await api('/api/arena/import', { method: 'POST', body: fd });
+    const r = res.result;
+    const parts = [];
+    if (r.collection_imported) parts.push(`${r.arena.cards.toLocaleString()} Arena cards`);
+    if (r.decks_imported != null) parts.push(`${r.decks_imported} Arena decks`);
+    toast(`Imported ${parts.join(' & ')}`);
+    S.arenaSummary = r.arena;
+    S.colLoaded = false;
+    S.decks = [];
+    loadCollection(true);
+  } catch (e) { toast(e.message, true); }
+};
+
 document.querySelectorAll('#col-subtabs button').forEach((btn) => {
   btn.onclick = () => {
     S.colSubTab = btn.dataset.sub;
@@ -1247,6 +1387,7 @@ function renderDeckGallery() {
   const sort = $('deck-sort').value;
 
   let list = S.decks.filter((d) => {
+    if (S.deckKind !== 'all' && d.kind !== S.deckKind) return false;
     if (fmt && d.format !== fmt) return false;
     if (q) {
       const hay = `${d.name} ${(d.commanders || []).join(' ')} ${d.format}`.toLowerCase();
@@ -1284,13 +1425,16 @@ function renderDeckGallery() {
       </div>
       <div class="deck-card-body">
         <div class="row-between">
-          <span class="pill muted">${esc(d.format)}</span>
+          <div class="row" style="gap:0.35rem">
+            <span class="pill muted">${esc(d.format)}</span>
+            ${d.kind === 'arena' ? '<span class="pill arena">ARENA</span>' : ''}
+          </div>
           <span>${renderColorPips(d.color_identity)}</span>
         </div>
         <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
         <div class="row-between muted" style="font-size:0.8rem">
           <span><strong>${d.owned_count}</strong> / ${d.card_count} owned (${pct}%)</span>
-          <strong style="color:var(--accent-ink)">${fmtMoney(d.total_value)}</strong>
+          <strong style="color:var(--accent-ink)">${d.kind === 'arena' ? 'Digital' : fmtMoney(d.total_value)}</strong>
         </div>
         ${d.missing_count > 0 ? `<div class="owned-miss">Missing ${d.missing_count} cards</div>` : `<div class="owned-ok">Complete in collection!</div>`}
       </div>`;
@@ -1299,6 +1443,16 @@ function renderDeckGallery() {
   }
 }
 
+document.querySelectorAll('#deck-kind-switch button').forEach((btn) => {
+  btn.classList.toggle('active', btn.dataset.kind === S.deckKind);
+  btn.onclick = () => {
+    S.deckKind = btn.dataset.kind;
+    localStorage.setItem('cs_deckkind', S.deckKind);
+    document.querySelectorAll('#deck-kind-switch button').forEach((b) => b.classList.toggle('active', b === btn));
+    renderDeckGallery();
+  };
+});
+
 $('deck-search').oninput = renderDeckGallery;
 $('deck-filter-fmt').onchange = renderDeckGallery;
 $('deck-sort').onchange = renderDeckGallery;
@@ -1306,9 +1460,11 @@ $('deck-sort').onchange = renderDeckGallery;
 $('btn-new-deck').onclick = async () => {
   const name = prompt('New deck name:');
   if (!name || !name.trim()) return;
-  const format = prompt('Format (commander, standard, modern, pioneer, pauper, legacy, casual):', 'commander') || 'commander';
+  const kindDefault = S.deckKind === 'arena' ? 'arena' : 'paper';
+  const kind = (prompt('Collection kind (paper or arena):', kindDefault) || kindDefault).trim().toLowerCase() === 'arena' ? 'arena' : 'paper';
+  const format = prompt('Format (commander, standard, historic, brawl, modern, pioneer, pauper, legacy, casual):', kind === 'arena' ? 'standard' : 'commander') || 'commander';
   try {
-    const r = await api('/api/decks', { method: 'POST', body: JSON.stringify({ name: name.trim(), format: format.trim().toLowerCase() }) });
+    const r = await api('/api/decks', { method: 'POST', body: JSON.stringify({ name: name.trim(), format: format.trim().toLowerCase(), kind }) });
     toast(`Created "${r.deck.name}"`);
     await loadDecks();
     openDeck(r.deck.id);

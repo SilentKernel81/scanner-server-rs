@@ -472,4 +472,25 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 }
 .toast.err { border-color: var(--danger); color: #fecaca; }
 
+/* ---- Arena Account Banner ---- */
+.arena-banner {
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.95), rgba(30, 41, 59, 0.95));
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: var(--radius); padding: 0.75rem 1.05rem; margin-bottom: 0.85rem;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; justify-content: space-between;
+}
+.wc-group { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.wc-pill {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  font-size: 0.78rem; font-weight: 700; padding: 0.18rem 0.55rem; border-radius: 999px;
+  background: var(--bg-deep); border: 1px solid var(--border); color: var(--text);
+}
+.wc-pill.mythic { border-color: rgba(249, 115, 22, 0.55); color: #fdba74; }
+.wc-pill.rare { border-color: rgba(234, 179, 8, 0.55); color: #fde047; }
+.wc-pill.uncommon { border-color: rgba(148, 163, 184, 0.55); color: #cbd5e1; }
+.wc-pill.common { border-color: rgba(100, 116, 139, 0.55); color: #94a3b8; }
+.wc-pill.gold { border-color: rgba(250, 204, 21, 0.45); color: #fef08a; }
+.wc-pill.gems { border-color: rgba(56, 189, 248, 0.5); color: #7dd3fc; }
+.pill.arena { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); }
+
 .empty-state { text-align: center; padding: 2.5rem 1rem; color: var(--muted); font-size: 0.94rem; }

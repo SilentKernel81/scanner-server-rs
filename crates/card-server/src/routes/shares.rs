@@ -112,8 +112,24 @@ pub async fn share_collection(
             "This share link does not include the collection",
         ));
     }
+    let area = query.area.clone().unwrap_or_else(|| "paper".to_string());
     let cdb = CollectionDb::open(&share.owner_store.collection_db())?;
     let filter: InventoryFilter = query.into();
+    if area.eq_ignore_ascii_case("arena") {
+        let arena_path = share.owner_store.arena_inventory_db();
+        let (items, total) =
+            crate::arena::list_arena_inventory(&arena_path, &cdb, &st.cards_db, &filter)?;
+        let summary = crate::arena::read_arena_summary(&arena_path);
+        return Ok(Json(json!({
+            "success": true,
+            "read_only": true,
+            "area": "arena",
+            "owner": share.owner.display_name,
+            "total": total,
+            "items": items,
+            "arena": summary,
+        })));
+    }
     let (items, total) = cdb.list_inventory(
         &filter,
         &st.cards_db,
@@ -124,6 +140,7 @@ pub async fn share_collection(
     Ok(Json(json!({
         "success": true,
         "read_only": true,
+        "area": "paper",
         "owner": share.owner.display_name,
         "total": total,
         "items": items,
@@ -142,7 +159,13 @@ pub async fn share_decks(
         ));
     }
     let cdb = CollectionDb::open(&share.owner_store.collection_db())?;
-    let decks = cdb.list_decks_enriched(None, &st.cards_db, share.share.show_prices)?;
+    let arena_path = share.owner_store.arena_inventory_db();
+    let decks = cdb.list_decks_enriched(
+        None,
+        &st.cards_db,
+        Some(&arena_path),
+        share.share.show_prices,
+    )?;
     Ok(Json(json!({
         "success": true,
         "read_only": true,
@@ -163,8 +186,14 @@ pub async fn share_deck_detail(
         ));
     }
     let cdb = CollectionDb::open(&share.owner_store.collection_db())?;
+    let arena_path = share.owner_store.arena_inventory_db();
     let detail = cdb
-        .get_deck_detail(deck_id, &st.cards_db, share.share.show_prices)?
+        .get_deck_detail_with_arena(
+            deck_id,
+            &st.cards_db,
+            Some(&arena_path),
+            share.share.show_prices,
+        )?
         .ok_or_else(|| ApiError::not_found("Deck not found"))?;
     Ok(Json(json!({
         "success": true,
