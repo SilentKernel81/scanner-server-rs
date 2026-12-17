@@ -100,7 +100,7 @@ const APP_HTML: &str = r#"<!doctype html>
           <button class="sm ghost" id="f-clear">Clear</button>
         </div>
 
-        <div class="filter-row">
+        <div class="filter-row nowrap-desktop">
           <details class="multi-filter" id="mf-type"><summary>Type ▾</summary><div class="multi-panel"></div></details>
           <details class="multi-filter" id="mf-rarity"><summary>Rarity ▾</summary><div class="multi-panel"></div></details>
           <details class="multi-filter" id="mf-set"><summary>Set ▾</summary><div class="multi-panel"></div></details>
@@ -112,32 +112,33 @@ const APP_HTML: &str = r#"<!doctype html>
             –<input type="number" id="f-pmax" min="0" step="0.5" placeholder="max">
           </span>
           <span class="spacer"></span>
-          <select id="col-sort" title="Sort cards">
-            <option value="added">Last added</option>
-            <option value="price_desc">Price: high to low</option>
-            <option value="price_asc">Price: low to high</option>
-            <option value="value_desc">Total value (price × qty)</option>
-            <option value="name">Name A–Z</option>
-            <option value="qty_desc">Quantity: most first</option>
-            <option value="rarity">Rarity: mythic first</option>
-            <option value="set">Set &amp; number</option>
-            <option value="cmc">Mana value (CMC)</option>
-          </select>
-          <select id="col-pagesize" title="Cards per page">
-            <option value="48">48 / page</option>
-            <option value="100">100 / page</option>
-            <option value="250">250 / page</option>
-            <option value="500">500 / page</option>
-          </select>
-          <div class="segmented" id="col-view-switch" title="Switch card image grid / list view">
-            <button type="button" data-view="grid" class="active">Grid</button>
-            <button type="button" data-view="list">List</button>
+          <div class="row" style="flex:0 0 auto;flex-wrap:nowrap;gap:0.4rem">
+            <select id="col-sort" title="Sort cards">
+              <option value="added">Last added</option>
+              <option value="price_desc">Price: high to low</option>
+              <option value="price_asc">Price: low to high</option>
+              <option value="value_desc">Total value (price × qty)</option>
+              <option value="name">Name A–Z</option>
+              <option value="qty_desc">Quantity: most first</option>
+              <option value="rarity">Rarity: mythic first</option>
+              <option value="set">Set &amp; number</option>
+              <option value="cmc">Mana value (CMC)</option>
+            </select>
+            <select id="col-pagesize" title="Cards per page">
+              <option value="48">48 / pg</option>
+              <option value="100">100 / pg</option>
+              <option value="250">250 / pg</option>
+              <option value="500">500 / pg</option>
+            </select>
+            <div class="segmented" id="col-view-switch" title="Switch card image grid / list view">
+              <button type="button" data-view="grid" class="active">Grid</button>
+              <button type="button" data-view="list">List</button>
+            </div>
           </div>
         </div>
 
         <div class="summary-bar">
           <div id="col-summary" class="muted">Loading...</div>
-          <span class="spacer"></span>
           <div id="paper-toolbar-actions" class="row">
             <select id="col-sellrate" title="Estimated buylist / store sell percentage">
               <option value="0">Sell %: Off</option>

@@ -526,21 +526,21 @@ function renderCollectionSummary() {
   const isArena = S.area === 'arena';
   const totalCopies = S.filteredItems.reduce((a, i) => a + (i.quantity || 0), 0);
   const allCopies = S.allItems.reduce((a, i) => a + (i.quantity || 0), 0);
-  const showingNote = S.filteredItems.length !== S.allItems.length
-    ? ` (filtered from ${allCopies.toLocaleString()} total copies)`
-    : '';
+  const filtered = S.filteredItems.length !== S.allItems.length;
+  const countTxt = filtered
+    ? `<strong>${totalCopies.toLocaleString()}</strong> / ${allCopies.toLocaleString()} cards`
+    : `<strong>${totalCopies.toLocaleString()}</strong> cards (${S.allItems.length.toLocaleString()} unique)`;
   if (isArena) {
-    $('col-summary').innerHTML =
-      `<span class="summary-metric"><strong>${totalCopies.toLocaleString()}</strong> Arena cards across <strong>${S.filteredItems.length.toLocaleString()}</strong> printings${showingNote}</span>`;
+    $('col-summary').innerHTML = `<span class="summary-metric">${countTxt} (Arena)</span>`;
     return;
   }
   const totalVal = S.filteredItems.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 0), 0);
   const sellHtml = S.sellRate > 0
-    ? ` &middot; <span class="summary-metric">Sell (${S.sellRate}%): <span class="val">${fmtMoney(totalVal * S.sellRate / 100)}</span></span>`
+    ? ` &middot; <span class="summary-metric">${S.sellRate}%: <span class="val">${fmtMoney(totalVal * S.sellRate / 100)}</span></span>`
     : '';
   $('col-summary').innerHTML =
-    `<span class="summary-metric"><strong>${totalCopies.toLocaleString()}</strong> cards across <strong>${S.filteredItems.length.toLocaleString()}</strong> entries${showingNote}</span>` +
-    ` &middot; <span class="summary-metric">Market Value: <span class="val">${fmtMoney(totalVal)}</span></span>` + sellHtml;
+    `<span class="summary-metric">${countTxt}</span>` +
+    ` &middot; <span class="summary-metric">Market: <span class="val">${fmtMoney(totalVal)}</span></span>` + sellHtml;
 }
 
 function updateBulkBar() {
