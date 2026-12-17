@@ -1029,4 +1029,27 @@ impl ServerDb {
         tx.commit()?;
         Ok(updated)
     }
+
+    pub fn get_server_setting(&self, key: &str) -> Result<Option<serde_json::Value>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM server_settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn set_server_setting(&self, key: &str, value: &serde_json::Value) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        let encoded = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+        conn.execute(
+            "INSERT INTO server_settings (key, value_json) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![key, encoded],
+        )?;
+        Ok(())
+    }
 }

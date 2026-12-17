@@ -138,6 +138,42 @@ impl StationHub {
         Ok(())
     }
 
+    pub fn send_set(
+        &self,
+        station_id: &str,
+        mut updates: serde_json::Map<String, Value>,
+    ) -> Result<(), String> {
+        let mut map = self.stations.lock().unwrap();
+        let Some(st) = map.get_mut(station_id) else {
+            return Err("Station is not connected".into());
+        };
+        if let Some(en) = updates.get("auto_capture_enabled").and_then(Value::as_bool) {
+            st.auto_capture_enabled = en;
+        }
+        st.revision += 1;
+        updates.insert("_revision".into(), json!([self.server_start, st.revision]));
+        let pkt = format!("42{NAMESPACE},{}", json!(["set", Value::Object(updates)]));
+        st.tx
+            .send(pkt)
+            .map_err(|_| "Station channel closed".to_string())?;
+        Ok(())
+    }
+
+    /// Notify a connected station that review finished for `capture_id` (advances card dropper).
+    pub fn send_review_done(&self, station_id: &str, capture_id: &str) {
+        if station_id.is_empty() || capture_id.is_empty() {
+            return;
+        }
+        let map = self.stations.lock().unwrap();
+        if let Some(st) = map.get(station_id) {
+            let pkt = format!(
+                "42{NAMESPACE},{}",
+                json!(["review_done", { "capture_id": capture_id }])
+            );
+            let _ = st.tx.send(pkt);
+        }
+    }
+
     pub async fn send_command(
         &self,
         station_id: &str,

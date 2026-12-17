@@ -440,3 +440,138 @@ async fn arena_import_and_paper_separation_roundtrip() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn scan_staging_tray_review_queue_undo_and_vision_ai_config() {
+    let dir = temp_data_dir("card-server-scan-flow");
+    let sample_json = r#"[
+        {
+            "id": "scry-sol",
+            "name": "Sol Ring",
+            "set": "cmm",
+            "set_name": "Commander Masters",
+            "collector_number": "410",
+            "rarity": "uncommon",
+            "type_line": "Artifact",
+            "mana_cost": "{1}",
+            "colors": [],
+            "color_identity": [],
+            "cmc": 1.0,
+            "prices": { "usd": "1.99" },
+            "image_uris": { "normal": "https://cards.scryfall.io/normal/front/s/r/sol.jpg" }
+        }
+    ]"#;
+    let cards: Vec<ScryfallCard> = serde_json::from_str(sample_json).unwrap();
+    write_cards_db_atomic(&dir.join("cards_database.db"), &cards, None).unwrap();
+
+    let state = AppState::open(&dir).unwrap();
+    let app = build_router(state.clone());
+
+    let (st, admin_ck, _) = send(
+        &app,
+        Method::POST,
+        "/api/auth/bootstrap",
+        None,
+        Some(json!({ "username": "admin", "password": "admin-password-1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ck = admin_ck.unwrap();
+
+    // Update scan prefs to staging_mode = true
+    let (st, _, pb) = send(
+        &app,
+        Method::PATCH,
+        "/api/scan/prefs",
+        Some(&ck),
+        Some(json!({
+            "staging_mode": true,
+            "default_location": "Scan Box",
+            "default_condition": "Near Mint",
+            "sound_enabled": true,
+            "high_value_threshold": 10.0
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&pb).unwrap()["prefs"]["staging_mode"], true);
+
+    // Seed an unidentified capture into review queue directly via CollectionDb, then approve to tray -> commit to collection
+    let admin_user = state.db.find_user_by_username("admin").unwrap().unwrap().user;
+    let store = state.user_store(&admin_user.id).unwrap();
+    let cdb = card_server::collection_db::CollectionDb::open(&store.collection_db()).unwrap();
+    let rev = cdb
+        .add_review_item("cap-r1", "", "cap-r1.jpg", "Glare", "Sol Rng", "CMM", "410", "regular", "cpu")
+        .unwrap();
+
+    // Approve review into staging tray
+    let (st, _, ab) = send(
+        &app,
+        Method::POST,
+        &format!("/api/review/{}/approve", rev.id),
+        Some(&ck),
+        Some(json!({ "card_id": "scry-sol", "finish": "foil", "destination": "tray" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let av: Value = serde_json::from_slice(&ab).unwrap();
+    assert_eq!(av["tray_count"], 1);
+    assert_eq!(av["review_count"], 0);
+    let tray_id = av["tray_item"]["id"].as_i64().unwrap();
+
+    // Bounce tray item back to review -> re-approve directly to collection
+    let (st, _, trb) = send(
+        &app,
+        Method::POST,
+        &format!("/api/scan/tray/{tray_id}/to-review"),
+        Some(&ck),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rev2_id = serde_json::from_slice::<Value>(&trb).unwrap()["review"]["id"]
+        .as_i64()
+        .unwrap();
+
+    let (st, _, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/review/{rev2_id}/approve"),
+        Some(&ck),
+        Some(json!({ "card_id": "scry-sol", "location": "Binder 2", "destination": "collection" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Verify Sol Ring is now in Binder 2
+    let (_, _, cb) = send(&app, Method::GET, "/api/collection", Some(&ck), None).await;
+    let cv: Value = serde_json::from_slice(&cb).unwrap();
+    assert_eq!(cv["stats"]["total_cards"], 1);
+    assert_eq!(cv["items"][0]["location"], "Binder 2");
+
+    // Admin Vision AI config persists and never leaks plaintext API key
+    let (st, _, vb) = send(
+        &app,
+        Method::PATCH,
+        "/api/admin/vision-ai",
+        Some(&ck),
+        Some(json!({ "enabled": true, "provider": "gemini", "model": "gemini-2.5-flash", "api_key": "secret-test-key" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let vv: Value = serde_json::from_slice(&vb).unwrap();
+    assert_eq!(vv["vision_ai"]["enabled"], true);
+    assert_eq!(vv["vision_ai"]["has_api_key"], true);
+    assert!(vv["vision_ai"].get("api_key").is_none());
+
+    // Vision AI JSON parser extracts wrapped markdown JSON cleanly
+    let parsed = card_server::vision_ai::parse_guess_json(
+        "```json\n{\"name\":\"Sol Ring\",\"set_code\":\"cmm\",\"collector_number\":\"410\",\"foil\":true}\n```",
+    )
+    .unwrap();
+    assert_eq!(parsed.name, "Sol Ring");
+    assert_eq!(parsed.set_code, "CMM");
+    assert!(parsed.foil);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

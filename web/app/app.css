@@ -413,17 +413,49 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
   color: #fff; font-size: 0.74rem; font-weight: 800; padding: 0.1rem 0.42rem; border-radius: 999px;
 }
 
-/* ---- Scanner Video & Recent Scans ---- */
+/* ---- Scanner Video, Tray & Review Workspace ---- */
 .video-box {
   background: #020617; border-radius: 10px; overflow: hidden; min-height: 320px;
-  display: grid; place-items: center; border: 1px solid var(--border);
+  display: grid; place-items: center; border: 1px solid var(--border); position: relative;
 }
 .video-box img { width: 100%; height: auto; display: block; }
 .scan-card-row {
-  display: flex; gap: 0.7rem; align-items: center;
-  padding: 0.55rem 0; border-bottom: 1px solid rgba(51, 65, 85, 0.75);
+  display: flex; gap: 0.65rem; align-items: center;
+  padding: 0.55rem 0.25rem; border-bottom: 1px solid rgba(51, 65, 85, 0.75);
 }
-.scan-card-row img { width: 48px; height: 67px; object-fit: cover; border-radius: 5px; border: 1px solid var(--border); flex-shrink: 0; }
+.scan-card-row img { width: 46px; height: 64px; object-fit: cover; border-radius: 5px; border: 1px solid var(--border); flex-shrink: 0; background: var(--bg-deep); }
+.scan-card-row img.cap-thumb { width: 42px; height: 58px; opacity: 0.9; border-style: dashed; }
+.hw-details {
+  margin-top: 0.75rem; background: var(--bg-deep); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 0.55rem 0.75rem;
+}
+.hw-details summary { cursor: pointer; font-weight: 700; font-size: 0.86rem; color: var(--text-strong); user-select: none; }
+.hw-section { margin-top: 0.7rem; padding-top: 0.65rem; border-top: 1px solid rgba(51, 65, 85, 0.6); }
+.hw-section h4 { margin: 0 0 0.45rem; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.review-workspace { display: flex; flex-direction: column; gap: 0.75rem; }
+.review-photo-box {
+  background: var(--bg-deep); border: 1px solid var(--border); border-radius: 10px;
+  padding: 0.5rem; display: flex; flex-direction: column; align-items: center; gap: 0.4rem;
+}
+.review-photo-box img { max-width: 100%; max-height: 300px; border-radius: 8px; object-fit: contain; transition: transform 0.15s; }
+.review-candidates {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 0.5rem; max-height: 280px; overflow-y: auto; padding-right: 0.2rem;
+}
+.review-cand {
+  background: var(--bg-deep); border: 2px solid var(--border); border-radius: 8px;
+  padding: 0.28rem; cursor: pointer; text-align: center; transition: border-color 0.12s;
+}
+.review-cand:hover, .review-cand.active { border-color: var(--accent); background: var(--accent-soft); }
+.review-cand img { width: 100%; aspect-ratio: 488/680; object-fit: cover; border-radius: 5px; display: block; margin-bottom: 0.2rem; }
+.review-cand .rc-name { font-size: 0.74rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.review-cand .rc-sub { font-size: 0.7rem; color: var(--muted); }
+.badge-cnt {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
+  padding: 0 5px; border-radius: 999px; font-size: 0.72rem; font-weight: 800;
+  background: rgba(15, 23, 42, 0.4); color: inherit; margin-left: 0.25rem;
+}
+.badge-cnt.warn { background: var(--warn); color: #451a03; }
 
 /* ---- Modals ---- */
 .modal-backdrop {

@@ -166,12 +166,12 @@ function switchTab(tab) {
     const el = $('tab-' + t);
     if (el) el.hidden = (t !== tab);
   });
-  if (tab === 'scanner') { loadStations(); }
+  if (tab === 'scanner') { loadStations(); loadScanState(); }
   else { stopStream(); }
   if (tab === 'collection') { if (!S.colLoaded) loadCollection(); else renderCollection(); }
   if (tab === 'decks') { loadDecks(); }
   if (tab === 'sharing') { loadShares(); loadStationTokens(); }
-  if (tab === 'admin') { loadAdminUsers(); loadCatalogStatus(); }
+  if (tab === 'admin') { loadAdminUsers(); loadCatalogStatus(); loadVisionAiConfig(); }
 }
 
 document.querySelectorAll('nav.main-nav button[data-tab]').forEach((btn) => {
@@ -1703,12 +1703,61 @@ document.querySelectorAll('#db-group-switch button').forEach((btn) => {
 });
 
 /* ============================================================================
-   SCANNER TAB: STATIONS, MJPEG STREAM, COMMANDS, LIVE SSE FEED
+   SCANNER TAB: STATIONS, HARDWARE/DROPPER, STAGING TRAY, REVIEW QUEUE, AUDIO
    ============================================================================ */
+const SCAN = {
+  tray: [],
+  review: [],
+  prefs: { staging_mode: false, default_location: '', default_condition: 'Near Mint', sound_enabled: true, high_value_threshold: 5 },
+  rightPanel: 'tray', // 'tray' | 'review'
+  rotation: 0,
+  reviewPhotoRot: 0,
+  selectedCandidate: null,
+};
+
+/* Web Audio API scan chimes (zero external files needed) */
+let audioCtx = null;
+function playTone(kind) {
+  if (!SCAN.prefs.sound_enabled) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const now = audioCtx.currentTime;
+    const beep = (freq, start, dur, type = 'sine', gain = 0.14) => {
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now + start);
+      g.gain.setValueAtTime(gain, now + start);
+      g.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+      osc.connect(g);
+      g.connect(audioCtx.destination);
+      osc.start(now + start);
+      osc.stop(now + start + dur);
+    };
+    if (kind === 'high') {
+      beep(880, 0, 0.12, 'triangle', 0.18);
+      beep(1174.66, 0.11, 0.16, 'triangle', 0.18);
+      beep(1567.98, 0.22, 0.24, 'triangle', 0.18);
+    } else if (kind === 'ok') {
+      beep(660, 0, 0.1, 'sine', 0.14);
+      beep(990, 0.09, 0.15, 'sine', 0.14);
+    } else {
+      beep(240, 0, 0.18, 'sawtooth', 0.1);
+      beep(185, 0.16, 0.22, 'sawtooth', 0.1);
+    }
+  } catch { /* audio blocked */ }
+}
+
 function stopStream() { $('video-box').innerHTML = '<span class="muted">Stream paused</span>'; }
 
 function startStream(id) {
-  if (!id) { stopStream(); return; }
+  if (!id) { $('video-box').innerHTML = '<span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span>'; return; }
+  const st = S.stations.find((s) => s.id === id);
+  if (!st || !st.live?.connected) {
+    $('video-box').innerHTML = '<span class="muted">Station is offline — waiting for connection (or click <b>Upload Photo</b>)</span>';
+    return;
+  }
   $('video-box').innerHTML = `<img src="/api/stations/${encodeURIComponent(id)}/video_feed?t=${Date.now()}" alt="Live camera preview">`;
 }
 
@@ -1718,75 +1767,474 @@ async function loadStations() {
     S.stations = res.stations || [];
     const sel = $('station-select');
     sel.innerHTML = S.stations.map((s) => {
-      const tag = s.owner_user_id ? 'Personal' : (s.claimed_by ? 'Shared · Claimed' : 'Shared · Available');
-      return `<option value="${esc(s.id)}">${esc(s.name)} (${tag}) ${s.online ? '●' : '○'}</option>`;
-    }).join('') || '<option value="">No stations registered</option>';
+      const online = !!s.live?.connected;
+      const tag = s.owner_user_id ? 'Personal' : (s.active_user_id ? `Shared · ${s.active_display_name || 'Claimed'}` : 'Shared · Available');
+      return `<option value="${esc(s.id)}">${esc(s.name)} (${tag}) ${online ? '●' : '○'}</option>`;
+    }).join('') || '<option value="">No stations paired</option>';
     if (S.stations.length) {
       if (!S.activeStationId || !S.stations.find((s) => s.id === S.activeStationId)) S.activeStationId = S.stations[0].id;
       sel.value = S.activeStationId;
       updateStationControls();
       if (S.activeTab === 'scanner') startStream(S.activeStationId);
+    } else {
+      $('st-status-pill').textContent = 'No station';
+      $('st-status-pill').className = 'pill muted';
     }
   } catch (e) { toast(e.message, true); }
 }
 
 function updateStationControls() {
   const st = S.stations.find((s) => s.id === S.activeStationId);
-  const shared = st && !st.owner_user_id;
-  $('btn-claim').hidden = !(shared && st.claimed_by !== S.user?.id);
-  $('btn-release').hidden = !(shared && st.claimed_by === S.user?.id);
+  const pill = $('st-status-pill');
+  if (!st) {
+    pill.textContent = 'No station'; pill.className = 'pill muted';
+    $('btn-claim').hidden = true; $('btn-release').hidden = true;
+    return;
+  }
+  const online = !!st.live?.connected;
+  pill.textContent = online ? 'Online' : 'Offline';
+  pill.className = online ? 'pill' : 'pill muted';
+  const shared = !st.owner_user_id;
+  $('btn-claim').hidden = !(shared && st.active_user_id !== S.user?.id);
+  $('btn-release').hidden = !(shared && st.active_user_id === S.user?.id);
+
+  // Sync hardware state from live snapshot if present
+  const liveState = st.live?.state || {};
+  if (typeof liveState.rotation === 'number') SCAN.rotation = liveState.rotation;
+  if (typeof liveState.auto_capture_enabled === 'boolean') {
+    S.autoCapture = liveState.auto_capture_enabled;
+    $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
+    $('btn-autocap').classList.toggle('primary', S.autoCapture);
+  }
+  const drop = liveState.dropper || st.settings?.dropper || {};
+  $('chk-dropper-en').checked = !!drop.enabled;
+  const parts = [];
+  if (drop.feeder?.name || drop.feeder?.ip) parts.push(`Feeder: ${drop.feeder.name || drop.feeder.ip}`);
+  if (typeof drop.pulses === 'number') parts.push(`Drops: ${drop.pulses}`);
+  if (drop.error) parts.push(`Error: ${drop.error}`);
+  $('dropper-status').textContent = parts.join(' · ');
 }
 
 $('station-select').onchange = () => { S.activeStationId = $('station-select').value; updateStationControls(); startStream(S.activeStationId); };
-$('btn-claim').onclick = async () => { await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/claim`, { method: 'POST' }); toast('Station claimed'); loadStations(); };
+$('btn-claim').onclick = async () => { await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/claim`, { method: 'POST', body: JSON.stringify({}) }); toast('Station claimed'); loadStations(); };
 $('btn-release').onclick = async () => { await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/release`, { method: 'POST' }); toast('Station released'); loadStations(); };
 
-async function sendCmd(command, payload = {}) {
-  if (!S.activeStationId) return;
+async function sendStationCmd(method, args = [], kwargs = {}) {
+  if (!S.activeStationId) { toast('No station selected', true); return null; }
   try {
-    await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/command`, { method: 'POST', body: JSON.stringify({ command, payload }) });
-  } catch (e) { toast(e.message, true); }
+    const res = await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/command`, {
+      method: 'POST',
+      body: JSON.stringify({ method, args, kwargs }),
+    });
+    if (res.reply && res.reply.ok === false) {
+      toast(res.reply.error || `Command ${method} failed`, true);
+    }
+    return res.reply;
+  } catch (e) { toast(e.message, true); return null; }
 }
-$('btn-capture').onclick = () => sendCmd('capture');
-$('btn-autocap').onclick = () => {
+
+async function sendStationSet(updates) {
+  if (!S.activeStationId) { toast('No station selected', true); return false; }
+  try {
+    await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/set`, {
+      method: 'POST',
+      body: JSON.stringify(updates),
+    });
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+
+$('btn-capture').onclick = () => sendStationCmd('capture');
+$('btn-autocap').onclick = async () => {
+  if (!S.activeStationId) { toast('No station selected', true); return; }
   S.autoCapture = !S.autoCapture;
-  $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
-  $('btn-autocap').classList.toggle('primary', S.autoCapture);
-  sendCmd('auto_capture', { enabled: S.autoCapture });
+  try {
+    await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/auto-capture`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled: S.autoCapture }),
+    });
+    $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
+    $('btn-autocap').classList.toggle('primary', S.autoCapture);
+  } catch (e) { S.autoCapture = !S.autoCapture; toast(e.message, true); }
 };
-$('btn-rotate').onclick = () => sendCmd('rotate');
-$('btn-focus-lock').onclick = () => {
+$('btn-rotate').onclick = async () => {
+  SCAN.rotation = (SCAN.rotation + 90) % 360;
+  const r = await sendStationCmd('set_rotation', [SCAN.rotation]);
+  if (r?.ok) toast(`Rotation: ${SCAN.rotation}°`);
+};
+$('btn-focus-lock').onclick = async () => {
   S.focusLocked = !S.focusLocked;
   $('btn-focus-lock').textContent = S.focusLocked ? 'Unlock Focus' : 'Lock Focus';
-  sendCmd('lock_focus', { locked: S.focusLocked });
+  $('btn-focus-lock').classList.toggle('primary', S.focusLocked);
+  await sendStationCmd('set_continuous_autofocus', [!S.focusLocked]);
+};
+$('btn-focus-reset').onclick = async () => {
+  S.focusLocked = false;
+  $('btn-focus-lock').textContent = 'Lock Focus';
+  $('btn-focus-lock').classList.remove('primary');
+  await sendStationCmd('reset_focus');
+  toast('Autofocus reset');
+};
+$('btn-lock-area').onclick = async () => {
+  const r = await sendStationCmd('detected_area');
+  if (r?.ok && Array.isArray(r.result)) {
+    await sendStationCmd('set_fixed_area', [], { enabled: true, area: r.result });
+    toast('Detection area locked to current card');
+  } else {
+    toast('No card currently detected to lock onto', true);
+  }
+};
+$('btn-unlock-area').onclick = async () => {
+  await sendStationCmd('set_fixed_area', [], { enabled: false });
+  toast('Detection area unlocked');
+};
+$('btn-set-refocus').onclick = async () => {
+  const n = Math.max(0, Number($('inp-refocus-n').value) || 0);
+  await sendStationCmd('set_refocus_every', [n]);
+  toast(n ? `Will refocus every ${n} cards` : 'Periodic refocus disabled');
+};
+$('chk-dropper-en').onchange = async () => {
+  const st = S.stations.find((s) => s.id === S.activeStationId);
+  const cur = (st?.settings?.dropper && typeof st.settings.dropper === 'object') ? { ...st.settings.dropper } : {};
+  cur.enabled = $('chk-dropper-en').checked;
+  if (await sendStationSet({ dropper: cur })) {
+    toast(`Card dropper ${cur.enabled ? 'enabled' : 'disabled'}`);
+    loadStations();
+  }
+};
+$('btn-drop-test').onclick = async () => {
+  const r = await sendStationCmd('drop_card');
+  if (r?.ok) toast(`Dropped card (pulse #${r.result})`);
+};
+$('btn-find-feeders').onclick = async () => {
+  $('feeders-list').innerHTML = '<div class="muted">Searching LAN for feeders...</div>';
+  const r = await sendStationCmd('find_feeders');
+  const list = Array.isArray(r?.result) ? r.result : [];
+  if (!list.length) { $('feeders-list').innerHTML = '<div class="muted">No network card feeders found on LAN.</div>'; return; }
+  $('feeders-list').innerHTML = list.map((f) => `
+    <div class="row-between" style="padding:0.35rem 0;border-bottom:1px solid var(--border)">
+      <span><strong>${esc(f.name || f.ip)}</strong> <span class="muted mono">${esc(f.ip)}</span> ${f.paired ? '<span class="pill">Paired</span>' : ''}</span>
+      <button class="sm primary" data-pair-ip="${esc(f.ip)}" data-pair-name="${esc(f.name || f.ip)}" data-pair-mac="${esc(f.mac || '')}">Pair &amp; Use</button>
+    </div>`).join('');
+  $('feeders-list').querySelectorAll('[data-pair-ip]').forEach((btn) => {
+    btn.onclick = async () => {
+      const ip = btn.dataset.pairIp;
+      const key = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+      const pr = await sendStationCmd('pair_feeder', [ip, key]);
+      if (pr?.ok) {
+        await sendStationSet({
+          dropper: {
+            enabled: true,
+            feeder: { ip, name: btn.dataset.pairName, mac: btn.dataset.pairMac || null },
+            pair_key: key,
+          },
+        });
+        toast(`Paired feeder ${btn.dataset.pairName}`);
+        loadStations();
+      }
+    };
+  });
 };
 
-function prependScan(ev) {
-  const feed = $('scan-feed');
-  if (feed.querySelector('.muted')) feed.innerHTML = '';
-  const row = document.createElement('div');
-  row.className = 'scan-card-row';
-  const card = ev.card;
-  const imgUrl = card?.image_uri || (ev.capture_file ? `/api/collection/captures/${encodeURIComponent(ev.capture_file)}` : '');
-  row.innerHTML = `
-    ${imgUrl ? `<img src="${esc(imgUrl)}">` : ''}
-    <div style="flex:1;min-width:0">
-      <div style="font-weight:700;color:var(--text-strong)">${esc(card ? card.name : (ev.ocr?.name || 'Unidentified card'))}</div>
-      <div class="muted">${card ? `${esc(card.set_code.toUpperCase())} #${esc(card.collector_number)} · ${fmtMoney(card.price_usd)}` : 'No catalog match'} · ${ev.elapsed_ms}ms (${esc(ev.provider)})</div>
-    </div>`;
-  if (card?.image_uri) {
-    row.onmouseenter = (e) => showHoverPreview(card.image_uri, e);
-    row.onmouseleave = hideHoverPreview;
+/* ---- Scan State, Preferences, Staging Tray & Review Queue ---- */
+async function loadScanState() {
+  try {
+    const res = await api('/api/scan/state');
+    SCAN.tray = res.tray || [];
+    SCAN.review = res.review || [];
+    if (res.prefs) SCAN.prefs = res.prefs;
+    syncScanPrefsUi();
+    renderScanRightPanel();
+  } catch (e) { toast(e.message, true); }
+}
+
+function syncScanPrefsUi() {
+  const p = SCAN.prefs;
+  document.querySelectorAll('#scan-mode-switch button').forEach((b) => {
+    b.classList.toggle('active', String(p.staging_mode) === b.dataset.staging);
+  });
+  $('pref-loc').value = p.default_location || '';
+  $('pref-cond').value = p.default_condition || 'Near Mint';
+  $('pref-hv').value = p.high_value_threshold ?? 5;
+  $('btn-scan-sound').textContent = `Sound: ${p.sound_enabled ? 'On' : 'Off'}`;
+  if (!$('tray-commit-loc').value && p.default_location) $('tray-commit-loc').value = p.default_location;
+}
+
+document.querySelectorAll('#scan-mode-switch button').forEach((btn) => {
+  btn.onclick = async () => {
+    SCAN.prefs.staging_mode = (btn.dataset.staging === 'true');
+    syncScanPrefsUi();
+    await api('/api/scan/prefs', { method: 'PATCH', body: JSON.stringify(SCAN.prefs) });
+    toast(SCAN.prefs.staging_mode ? 'Scans will stage in tray until moved' : 'Scans will add directly to collection');
+  };
+});
+
+$('btn-save-prefs').onclick = async () => {
+  SCAN.prefs.default_location = $('pref-loc').value.trim();
+  SCAN.prefs.default_condition = $('pref-cond').value;
+  SCAN.prefs.high_value_threshold = Number($('pref-hv').value) || 0;
+  await api('/api/scan/prefs', { method: 'PATCH', body: JSON.stringify(SCAN.prefs) });
+  toast('Scan preferences saved');
+};
+
+$('btn-scan-sound').onclick = async () => {
+  SCAN.prefs.sound_enabled = !SCAN.prefs.sound_enabled;
+  syncScanPrefsUi();
+  await api('/api/scan/prefs', { method: 'PATCH', body: JSON.stringify(SCAN.prefs) });
+  if (SCAN.prefs.sound_enabled) playTone('ok');
+};
+
+$('btn-scan-upload').onclick = () => $('scan-upload-input').click();
+$('scan-upload-input').onchange = async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('image', file, file.name);
+  try {
+    toast('Scanning uploaded photo...');
+    const res = await api('/api/scan/upload', { method: 'POST', body: fd });
+    if (res.status === 'review') toast('No exact match — added to Review Queue', true);
+    else toast(`Matched ${res.tray_item?.card_name || res.added?.card_name || 'card'} (${res.status})`);
+    loadScanState();
+    S.colLoaded = false;
+  } catch (e) { toast(e.message, true); }
+};
+
+async function undoLastScan() {
+  try {
+    const res = await api('/api/scan/tray/undo', { method: 'POST' });
+    if (res.undone) {
+      toast(`Undid ${res.undone.card_name}`);
+      S.colLoaded = false;
+      loadScanState();
+    } else {
+      toast('Nothing to undo');
+    }
+  } catch (e) { toast(e.message, true); }
+}
+$('btn-scan-undo').onclick = undoLastScan;
+document.addEventListener('keydown', (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && S.activeTab === 'scanner' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+    ev.preventDefault();
+    undoLastScan();
   }
-  feed.prepend(row);
-  if (card) { S.colLoaded = false; } // refresh collection next visit
+});
+
+document.querySelectorAll('#scan-right-tabs button').forEach((btn) => {
+  btn.onclick = () => {
+    SCAN.rightPanel = btn.dataset.panel;
+    document.querySelectorAll('#scan-right-tabs button').forEach((b) => b.classList.toggle('active', b === btn));
+    $('panel-scan-tray').hidden = SCAN.rightPanel !== 'tray';
+    $('panel-scan-review').hidden = SCAN.rightPanel !== 'review';
+    renderScanRightPanel();
+  };
+});
+
+function renderScanRightPanel() {
+  const trayCnt = SCAN.tray.reduce((a, i) => a + (i.quantity || 1), 0);
+  const revCnt = SCAN.review.length;
+  $('tray-badge').textContent = String(trayCnt);
+  const rb = $('review-badge');
+  rb.textContent = String(revCnt);
+  rb.classList.toggle('warn', revCnt > 0);
+
+  const trayVal = SCAN.tray.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 1), 0);
+  $('tray-val-summary').textContent = trayCnt ? `Session: ${fmtMoney(trayVal)}` : '';
+
+  // Tray panel
+  const hasUncommitted = SCAN.tray.some((i) => !i.committed_inventory_id);
+  $('tray-commit-bar').hidden = SCAN.tray.length === 0;
+  $('btn-tray-commit').hidden = !hasUncommitted;
+  $('tray-commit-loc').hidden = !hasUncommitted;
+
+  const feed = $('scan-feed');
+  if (!SCAN.tray.length) {
+    feed.innerHTML = '<div class="muted">Waiting for live captures...</div>';
+  } else {
+    feed.innerHTML = '';
+    for (const it of SCAN.tray) {
+      const row = document.createElement('div');
+      row.className = 'scan-card-row';
+      const capImg = it.capture_file ? `<img class="cap-thumb" src="/api/collection/captures/${encodeURIComponent(it.capture_file)}" title="Camera capture" loading="lazy">` : '';
+      const artImg = it.image_uri ? `<img src="${esc(it.image_uri)}" loading="lazy">` : '';
+      const badge = it.committed_inventory_id
+        ? '<span class="pill">In Collection</span>'
+        : '<span class="pill warn">Staged</span>';
+      row.innerHTML = `
+        ${capImg}${artImg}
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:700;color:var(--text-strong)">${esc(it.card_name)} ${badge}</div>
+          <div class="muted">${esc((it.set_code || '').toUpperCase())} #${esc(it.card_number)} · ${esc(it.finish)} · <strong style="color:var(--accent-ink)">${fmtMoney(it.price_usd)}</strong> · ${esc(it.match_source)}</div>
+        </div>
+        <div class="row" style="gap:0.25rem">
+          <button class="sm" data-torev="${it.id}" title="Wrong card? Send to Review Queue">Review</button>
+          <button class="sm danger" data-undo="${it.id}" title="Remove / Undo">&times;</button>
+        </div>`;
+      if (it.image_uri) {
+        row.onmouseenter = (e) => showHoverPreview(it.image_uri, e);
+        row.onmouseleave = hideHoverPreview;
+      }
+      row.querySelector('[data-torev]').onclick = async () => {
+        await api(`/api/scan/tray/${it.id}/to-review`, { method: 'POST' });
+        toast(`Sent ${it.card_name} to Review Queue`);
+        S.colLoaded = false;
+        SCAN.rightPanel = 'review';
+        document.querySelectorAll('#scan-right-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.panel === 'review'));
+        $('panel-scan-tray').hidden = true;
+        $('panel-scan-review').hidden = false;
+        loadScanState();
+      };
+      row.querySelector('[data-undo]').onclick = async () => {
+        await api(`/api/scan/tray/${it.id}`, { method: 'DELETE' });
+        toast(`Removed ${it.card_name}`);
+        S.colLoaded = false;
+        loadScanState();
+      };
+      feed.appendChild(row);
+    }
+  }
+
+  // Review Queue panel
+  if (SCAN.rightPanel === 'review') renderReviewWorkspace();
+}
+
+$('btn-tray-commit').onclick = async () => {
+  const loc = $('tray-commit-loc').value.trim() || SCAN.prefs.default_location;
+  const res = await api('/api/scan/tray/commit', {
+    method: 'POST',
+    body: JSON.stringify({ location: loc, condition: SCAN.prefs.default_condition }),
+  });
+  toast(`Moved ${res.committed} staged cards to collection`);
+  S.colLoaded = false;
+  loadScanState();
+};
+$('btn-tray-clear').onclick = async () => {
+  if (!confirm('Clear the session tray list? (Cards already in Collection stay in Collection.)')) return;
+  await api('/api/scan/tray/clear', { method: 'POST' });
+  loadScanState();
+};
+
+function renderReviewWorkspace() {
+  const ws = $('review-workspace');
+  if (!SCAN.review.length) {
+    ws.innerHTML = '<div class="empty-state">Review queue is empty — all scans matched!</div>';
+    return;
+  }
+  const cur = SCAN.review[0];
+  SCAN.reviewPhotoRot = 0;
+  SCAN.selectedCandidate = null;
+  const initialQuery = cur.ocr_name || '';
+
+  ws.innerHTML = `
+    <div class="review-workspace">
+      <div class="row-between">
+        <span class="pill warn">1 of ${SCAN.review.length} pending</span>
+        <span class="muted">${esc(cur.reason)}${cur.ocr_set ? ` · OCR: ${esc(cur.ocr_set)} #${esc(cur.ocr_number)}` : ''}</span>
+      </div>
+      <div class="review-photo-box">
+        <img id="rev-photo" src="/api/collection/captures/${encodeURIComponent(cur.capture_file)}" alt="Captured card">
+        <div class="row">
+          <button class="sm" id="rev-rot">Rotate Photo 90&deg;</button>
+          <button class="sm danger" id="rev-discard">Discard &amp; Next</button>
+        </div>
+      </div>
+      <div class="row">
+        <input id="rev-q" value="${esc(initialQuery)}" placeholder="Search Scryfall card name..." style="flex:1">
+        <input id="rev-set" value="${esc(cur.ocr_set || '')}" placeholder="Set" style="width:76px">
+        <button class="sm primary" id="rev-search-go">Search</button>
+      </div>
+      <div class="review-candidates" id="rev-cands"><div class="muted">Searching Scryfall...</div></div>
+      <div class="row">
+        <select id="rev-finish">
+          <option value="regular" ${cur.ocr_foil !== 'foil' ? 'selected' : ''}>Regular</option>
+          <option value="foil" ${cur.ocr_foil === 'foil' ? 'selected' : ''}>Foil</option>
+          <option value="etched">Etched</option>
+        </select>
+        <select id="rev-cond"><option>Near Mint</option><option>Lightly Played</option><option>Moderately Played</option><option>Heavily Played</option></select>
+        <input id="rev-loc" value="${esc(SCAN.prefs.default_location || '')}" placeholder="Location" style="width:130px">
+        <button class="primary" id="rev-approve" disabled>Approve &amp; Next</button>
+      </div>
+    </div>`;
+
+  $('rev-rot').onclick = () => {
+    SCAN.reviewPhotoRot = (SCAN.reviewPhotoRot + 90) % 360;
+    $('rev-photo').style.transform = `rotate(${SCAN.reviewPhotoRot}deg)`;
+  };
+  $('rev-discard').onclick = async () => {
+    await api('/api/review/' + cur.id, { method: 'DELETE' });
+    toast('Discarded capture');
+    loadScanState();
+  };
+
+  const runRevSearch = async () => {
+    const q = $('rev-q').value.trim();
+    const set = $('rev-set').value.trim();
+    if (!q && !set) { $('rev-cands').innerHTML = '<div class="muted">Type a card name or set code to search.</div>'; return; }
+    $('rev-cands').innerHTML = '<div class="muted">Searching...</div>';
+    const res = await api(`/api/cards/search?q=${encodeURIComponent(q)}&set=${encodeURIComponent(set)}&limit=24`);
+    const box = $('rev-cands');
+    if (!res.cards.length) { box.innerHTML = '<div class="muted">No matching cards found — try clearing the Set box.</div>'; return; }
+    box.innerHTML = '';
+    res.cards.forEach((c, idx) => {
+      const d = document.createElement('div');
+      d.className = 'review-cand' + (idx === 0 ? ' active' : '');
+      if (idx === 0) { SCAN.selectedCandidate = c; $('rev-approve').disabled = false; }
+      d.innerHTML = `${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : ''}
+        <div class="rc-name" title="${esc(c.name)}">${esc(c.name)}</div>
+        <div class="rc-sub">${esc(c.set_code.toUpperCase())} #${esc(c.collector_number)} · ${fmtMoney(c.price_usd)}</div>`;
+      d.onclick = () => {
+        SCAN.selectedCandidate = c;
+        $('rev-approve').disabled = false;
+        box.querySelectorAll('.review-cand').forEach((x) => x.classList.remove('active'));
+        d.classList.add('active');
+      };
+      box.appendChild(d);
+    });
+  };
+  $('rev-search-go').onclick = runRevSearch;
+  $('rev-q').onkeydown = (e) => { if (e.key === 'Enter') runRevSearch(); };
+  $('rev-set').onkeydown = (e) => { if (e.key === 'Enter') runRevSearch(); };
+
+  $('rev-approve').onclick = async () => {
+    if (!SCAN.selectedCandidate) return;
+    await api(`/api/review/${cur.id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({
+        card_id: SCAN.selectedCandidate.id,
+        quantity: 1,
+        finish: $('rev-finish').value,
+        condition: $('rev-cond').value,
+        location: $('rev-loc').value.trim(),
+        destination: SCAN.prefs.staging_mode ? 'tray' : 'collection',
+      }),
+    });
+    playTone('ok');
+    toast(`Approved ${SCAN.selectedCandidate.name}`);
+    S.colLoaded = false;
+    loadScanState();
+  };
+
+  if (initialQuery || cur.ocr_set) runRevSearch();
 }
 
 function connectEvents() {
   if (S.sse) S.sse.close();
   S.sse = new EventSource('/api/events');
-  S.sse.addEventListener('card_scanned', (m) => {
-    try { prependScan(JSON.parse(m.data)); } catch { /* ignore */ }
+  S.sse.addEventListener('card_captured', (m) => {
+    try {
+      const ev = JSON.parse(m.data);
+      if (ev.status === 'review') {
+        playTone('review');
+      } else {
+        const price = ev.tray_item?.price_usd ?? ev.added?.price_usd ?? ev.identify?.matched?.price_usd ?? 0;
+        playTone(price >= (SCAN.prefs.high_value_threshold || 5) ? 'high' : 'ok');
+        S.colLoaded = false;
+      }
+      if (ev.tray_item) SCAN.tray.unshift(ev.tray_item);
+      if (ev.review_item) SCAN.review.push(ev.review_item);
+      renderScanRightPanel();
+    } catch { /* ignore */ }
   });
 }
 
@@ -1840,7 +2288,7 @@ async function loadStationTokens() {
   if (!res.tokens.length) { el.innerHTML = '<div class="muted">No station tokens created yet.</div>'; return; }
   el.innerHTML = res.tokens.map((t) => `
     <div class="row-between" style="padding:0.5rem 0;border-bottom:1px solid var(--border)">
-      <div><strong>${esc(t.name)}</strong> <span class="pill muted">${t.owner_user_id ? 'Personal' : 'Shared'}</span></div>
+      <div><strong>${esc(t.label || 'Station Token')}</strong> <span class="pill muted">${t.owner_user_id ? 'Personal' : 'Shared'}</span></div>
       <button class="sm danger" data-tok="${esc(t.id)}">Revoke</button>
     </div>`).join('');
   el.querySelectorAll('[data-tok]').forEach((b) => {
@@ -1849,9 +2297,9 @@ async function loadStationTokens() {
 }
 
 $('btn-create-token').onclick = async () => {
-  const name = $('tok-name').value.trim() || 'My Camera Station';
-  const shared = $('tok-shared') && !$('tok-shared').hidden && $('tok-shared').checked;
-  const res = await api('/api/station-tokens', { method: 'POST', body: JSON.stringify({ name, shared }) });
+  const label = $('tok-name').value.trim() || 'My Camera Station';
+  const shared = $('tok-shared') && !$('tok-shared-wrap').hidden && $('tok-shared').checked;
+  const res = await api('/api/station-tokens', { method: 'POST', body: JSON.stringify({ label, shared }) });
   $('tok-name').value = '';
   const box = $('tok-created');
   box.hidden = false;
@@ -1866,7 +2314,7 @@ async function loadAdminUsers() {
   el.innerHTML = res.users.map((u) => `
     <div class="row-between" style="padding:0.5rem 0;border-bottom:1px solid var(--border)">
       <div><strong>${esc(u.username)}</strong> <span class="muted">(${esc(u.display_name)})</span> <span class="pill muted">${esc(u.role)}</span></div>
-      <span class="muted">${u.is_active ? 'Active' : 'Disabled'}</span>
+      <span class="muted">${u.disabled ? 'Disabled' : 'Active'}</span>
     </div>`).join('');
 }
 
@@ -1878,7 +2326,7 @@ $('btn-create-user').onclick = async () => {
         username: $('nu-user').value.trim(),
         display_name: $('nu-name').value.trim(),
         password: $('nu-pass').value,
-        role: $('nu-role').value,
+        role: $('nu-role').value === 'admin' ? 'admin' : 'member',
       }),
     });
     $('nu-user').value = ''; $('nu-name').value = ''; $('nu-pass').value = '';
@@ -1897,6 +2345,35 @@ $('btn-cat-sync').onclick = async () => {
   await api('/api/admin/catalog/update', { method: 'POST' });
   toast('Scryfall catalog sync started');
   loadCatalogStatus();
+};
+
+async function loadVisionAiConfig() {
+  try {
+    const res = await api('/api/admin/vision-ai');
+    const v = res.vision_ai || {};
+    $('ai-provider').value = v.provider || 'none';
+    $('ai-model').value = v.model || '';
+    $('ai-url').value = v.base_url || '';
+    $('ai-enabled').checked = !!v.enabled;
+    $('ai-key-status').textContent = v.has_api_key ? '(saved ✓)' : '(not set)';
+    $('ai-key').value = '';
+  } catch { /* ignore */ }
+}
+
+$('btn-save-ai').onclick = async () => {
+  try {
+    const body = {
+      enabled: $('ai-enabled').checked,
+      provider: $('ai-provider').value,
+      model: $('ai-model').value.trim(),
+      base_url: $('ai-url').value.trim(),
+    };
+    const key = $('ai-key').value.trim();
+    if (key) body.api_key = key;
+    await api('/api/admin/vision-ai', { method: 'PATCH', body: JSON.stringify(body) });
+    toast('Vision AI settings saved');
+    loadVisionAiConfig();
+  } catch (e) { toast(e.message, true); }
 };
 
 /* ---- Boot ---- */

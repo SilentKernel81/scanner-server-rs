@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 argon2.workspace = true
 axum.workspace = true
+base64.workspace = true
 card-cv = { path = "../card-cv" }
 card-ocr = { path = "../card-ocr" }
 chrono.workspace = true

@@ -313,21 +313,94 @@ const APP_HTML: &str = r#"<!doctype html>
     <section id="tab-scanner" hidden>
       <div class="grid2">
         <div class="panel">
-          <h2>Live Camera Station</h2>
-          <div class="row" style="margin-bottom:0.75rem">
-            <select id="station-select"></select>
+          <div class="row-between" style="margin-bottom:0.65rem">
+            <h2 style="margin:0">Live Camera Station <span class="pill muted" id="st-status-pill">No station</span></h2>
+            <div class="row">
+              <button class="sm" id="btn-scan-sound" title="Toggle scan chime sounds">Sound: On</button>
+              <button class="sm" id="btn-scan-upload" title="Scan a card image file through Rust PP-OCRv6">Upload Photo</button>
+              <input type="file" id="scan-upload-input" accept="image/*" hidden>
+              <button class="sm" id="btn-scan-undo" title="Undo the last scanned card (Ctrl+Z)">Undo Last</button>
+            </div>
+          </div>
+
+          <div class="row" style="margin-bottom:0.65rem">
+            <select id="station-select" style="min-width:190px"></select>
             <button id="btn-claim" hidden>Use Station</button>
             <button id="btn-release" hidden>Release</button>
             <button class="primary" id="btn-capture">Capture</button>
             <button id="btn-autocap">Auto-Capture: Off</button>
-            <button id="btn-rotate">Rotate 90&deg;</button>
-            <button id="btn-focus-lock">Lock Focus</button>
+            <button class="sm" id="btn-rotate">Rotate 90&deg;</button>
+            <button class="sm" id="btn-focus-lock">Lock Focus</button>
           </div>
-          <div class="video-box" id="video-box"><span class="muted">Select a connected station</span></div>
+
+          <div class="video-box" id="video-box"><span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span></div>
+
+          <details class="hw-details" id="hw-controls">
+            <summary>Camera, Focus, Dropper &amp; Scan Settings</summary>
+
+            <div class="hw-section">
+              <h4>Scan Destination &amp; Defaults</h4>
+              <div class="row">
+                <div class="segmented" id="scan-mode-switch" title="Stage scanned cards in the tray first, or add directly to your collection">
+                  <button type="button" data-staging="false" class="active">Direct to Collection</button>
+                  <button type="button" data-staging="true">Stage in Tray</button>
+                </div>
+                <input id="pref-loc" placeholder="Default binder / box" style="width:160px">
+                <select id="pref-cond">
+                  <option>Near Mint</option><option>Lightly Played</option><option>Moderately Played</option><option>Heavily Played</option>
+                </select>
+                <label class="muted">High-value chime $<input type="number" id="pref-hv" min="0" step="1" value="5" style="width:62px"></label>
+                <button class="sm primary" id="btn-save-prefs">Save</button>
+              </div>
+            </div>
+
+            <div class="hw-section">
+              <h4>Camera Focus &amp; Detection Area</h4>
+              <div class="row">
+                <button class="sm" id="btn-focus-reset">Reset Autofocus</button>
+                <button class="sm" id="btn-lock-area" title="Lock detection box to the currently detected card">Lock Card Area</button>
+                <button class="sm" id="btn-unlock-area">Unlock Area</button>
+                <label class="muted">Refocus every <input type="number" id="inp-refocus-n" min="0" max="500" value="0" style="width:60px"> cards</label>
+                <button class="sm" id="btn-set-refocus">Apply</button>
+              </div>
+            </div>
+
+            <div class="hw-section">
+              <h4>Card Dropper (Feeder)</h4>
+              <div class="row" style="margin-bottom:0.45rem">
+                <label class="chip-toggle"><input type="checkbox" id="chk-dropper-en"><span>Dropper Enabled</span></label>
+                <button class="sm primary" id="btn-drop-test">Test Drop Card</button>
+                <button class="sm" id="btn-find-feeders">Find Feeders on LAN</button>
+                <span class="muted" id="dropper-status"></span>
+              </div>
+              <div id="feeders-list"></div>
+            </div>
+          </details>
         </div>
+
         <div class="panel">
-          <h2>Recent Scans (Your Account Only)</h2>
-          <div id="scan-feed"><div class="muted">Waiting for live captures...</div></div>
+          <div class="row-between" style="margin-bottom:0.65rem">
+            <div class="segmented" id="scan-right-tabs">
+              <button type="button" data-panel="tray" class="active">Scanned <span class="badge-cnt" id="tray-badge">0</span></button>
+              <button type="button" data-panel="review">Review Queue <span class="badge-cnt" id="review-badge">0</span></button>
+            </div>
+            <span class="muted" id="tray-val-summary"></span>
+          </div>
+
+          <!-- Scanned Tray Panel -->
+          <div id="panel-scan-tray">
+            <div class="row" id="tray-commit-bar" style="margin-bottom:0.65rem" hidden>
+              <input id="tray-commit-loc" placeholder="Move staged cards to binder/location..." style="flex:1">
+              <button class="sm primary" id="btn-tray-commit">Move to Collection</button>
+              <button class="sm ghost" id="btn-tray-clear">Clear</button>
+            </div>
+            <div id="scan-feed"><div class="muted">Waiting for live captures...</div></div>
+          </div>
+
+          <!-- Visual Review Queue Panel -->
+          <div id="panel-scan-review" hidden>
+            <div id="review-workspace"><div class="empty-state">Review queue is empty — all scans matched!</div></div>
+          </div>
         </div>
       </div>
     </section>
@@ -383,6 +456,28 @@ const APP_HTML: &str = r#"<!doctype html>
           <h2>Scryfall Card Catalog</h2>
           <p class="muted" id="cat-status">Loading catalog status...</p>
           <button class="primary" id="btn-cat-sync">Update Scryfall Catalog Now</button>
+
+          <hr style="border:0;border-top:1px solid var(--border);margin:1.1rem 0">
+          <h2>Vision AI Fallback (Optional Stage 3)</h2>
+          <p class="muted" style="margin-top:0">Used only when local PP-OCRv6 cannot identify a card (e.g. textless / full-art / glare).</p>
+          <div class="form-grid" style="margin-bottom:0.75rem">
+            <div class="field"><label>Provider</label>
+              <select id="ai-provider">
+                <option value="none">Disabled (Local OCR Only)</option>
+                <option value="openai">OpenAI (GPT-4o-mini)</option>
+                <option value="gemini">Google Gemini (2.5 Flash)</option>
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="ollama">Local Ollama</option>
+              </select>
+            </div>
+            <div class="field"><label>Model (optional default)</label><input id="ai-model" placeholder="e.g. gemini-2.5-flash"></div>
+            <div class="field"><label>Base URL (Ollama / custom)</label><input id="ai-url" placeholder="http://127.0.0.1:11434"></div>
+            <div class="field"><label>API Key <span id="ai-key-status" class="muted"></span></label><input id="ai-key" type="password" placeholder="Leave blank to keep saved key"></div>
+          </div>
+          <div class="row">
+            <label class="chip-toggle"><input type="checkbox" id="ai-enabled"><span>Enable Fallback</span></label>
+            <button class="primary" id="btn-save-ai">Save Vision AI Settings</button>
+          </div>
         </div>
       </div>
     </section>

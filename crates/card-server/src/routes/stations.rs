@@ -1,6 +1,6 @@
 use crate::auth::{generate_token, hash_token, AdminUser, ApiError, AuthUser};
-use crate::collection_db::{AddInventoryInput, CollectionDb};
 use crate::db::{Role, StationRecord};
+use crate::routes::scan::process_capture_for_user;
 use crate::state::AppState;
 use axum::body::Body;
 use axum::extract::{Multipart, Path, State};
@@ -237,6 +237,34 @@ pub async fn set_auto_capture(
     Ok(Json(json!({ "success": true, "auto_capture_enabled": req.enabled })))
 }
 
+/// Push `set` updates (dropper config, auto_capture_delay, required_stable_frames, etc.) to a station.
+pub async fn station_set(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(station_id): Path<String>,
+    Json(updates): Json<serde_json::Map<String, Value>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let rec = st
+        .db
+        .get_station(&station_id)?
+        .ok_or_else(|| ApiError::not_found("Station not found"))?;
+    if !can_control_station(&rec, &auth.user.id, auth.user.role == Role::Admin) {
+        return Err(ApiError::forbidden(
+            "You do not have control of this station (claim it first if shared)",
+        ));
+    }
+    // Persist dropper / timing settings on the station record so reconnects restore them
+    for key in ["dropper", "auto_capture_delay", "required_stable_frames"] {
+        if let Some(val) = updates.get(key) {
+            let _ = st.db.update_station_setting(&station_id, key, val);
+        }
+    }
+    st.station_hub
+        .send_set(&station_id, updates)
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(json!({ "success": true })))
+}
+
 /// Live MJPEG video stream (`/api/stations/{id}/video_feed`).
 /// Keeps `last_watched` fresh while connected so `card-station` wakes from idle and returns to idle on close.
 pub async fn video_feed(
@@ -390,93 +418,30 @@ pub async fn upload_capture(
     };
 
     let user_store = st.user_store(&target_user_id).map_err(ApiError::internal)?;
-    user_store
-        .ensure_dirs()
-        .map_err(|e| ApiError::internal(format!("failed preparing user dirs: {e}")))?;
-
-    let filename = format!("{capture_id}.jpg");
-    let dest = user_store.captures_dir().join(&filename);
-    std::fs::write(&dest, &bytes)
-        .map_err(|e| ApiError::internal(format!("failed saving capture: {e}")))?;
-
-    // Run in-process Rust PP-OCRv6 identification off the async executor
-    let ocr = st.ocr.clone();
-    let cards_db = st.cards_db.clone();
-    let bytes_for_ocr = bytes;
-    let id_res = tokio::task::spawn_blocking(move || ocr.identify_jpeg(&bytes_for_ocr, &cards_db))
-        .await
-        .map_err(|e| ApiError::internal(format!("OCR worker panicked: {e}")))?;
-
-    let mut added_item = None;
-    let mut identify_json = Value::Null;
-    let mut status_label = "received";
-
-    match id_res {
-        Ok(res) => {
-            if mode == "auto" {
-                if let Some(ref card) = res.matched {
-                    let finish = res
-                        .ocr
-                        .as_ref()
-                        .map(|o| if o.foil == "foil" { "foil" } else { "regular" })
-                        .unwrap_or("regular")
-                        .to_string();
-                    let cdb = CollectionDb::open(&user_store.collection_db())?;
-                    let input = AddInventoryInput {
-                        game: Some("mtg".into()),
-                        card_id: Some(card.id.clone()),
-                        card_name: Some(card.name.clone()),
-                        set_name: Some(card.set_name.clone()),
-                        set_code: Some(card.set_code.clone()),
-                        card_number: Some(card.collector_number.clone()),
-                        rarity: Some(card.rarity.clone()),
-                        type_line: Some(card.type_line.clone()),
-                        mana_cost: Some(card.mana_cost.clone()),
-                        colors: Some(card.colors.clone()),
-                        color_identity: Some(card.color_identity.clone()),
-                        price_usd: None,
-                        quantity: Some(1),
-                        condition: Some("Near Mint".into()),
-                        finish: Some(finish),
-                        location: None,
-                        tags: None,
-                    };
-                    if let Ok(item) = cdb.add_inventory(&input, &st.cards_db) {
-                        added_item = Some(item);
-                        status_label = "added";
-                    }
-                }
-            }
-            identify_json = serde_json::to_value(&res).unwrap_or(Value::Null);
-        }
-        Err(e) => {
-            tracing::warn!("OCR failed for capture {capture_id}: {e}");
-        }
-    }
-
-    st.event_hub.emit_to_user(
+    let out = process_capture_for_user(
+        &st,
         &target_user_id,
-        "card_captured",
-        json!({
-            "station": station_id,
-            "capture_id": capture_id,
-            "file": filename,
-            "mode": mode,
-            "status": status_label,
-            "identify": identify_json,
-            "added": added_item,
-        }),
-    );
+        &user_store,
+        &station_id,
+        capture_id,
+        &mode,
+        bytes,
+    )
+    .await?;
 
     Ok((
         StatusCode::OK,
         Json(json!({
             "success": true,
-            "status": status_label,
-            "capture_id": capture_id,
-            "file": filename,
-            "identify": identify_json,
-            "added": added_item,
+            "status": out.status,
+            "capture_id": out.capture_id,
+            "file": out.file,
+            "identify": out.identify_json,
+            "added": out.added,
+            "tray_item": out.tray_item,
+            "review_item": out.review_item,
+            "tray_count": out.tray_count,
+            "review_count": out.review_count,
         })),
     ))
 }

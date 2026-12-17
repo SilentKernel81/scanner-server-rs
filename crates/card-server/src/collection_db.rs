@@ -174,6 +174,95 @@ pub struct UpsertDeckCardInput {
     pub board: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserScanPrefs {
+    /// When true, matched scans stage in `scan_tray` until "Move to Collection";
+    /// when false, matched scans add directly to `inventory` (with Undo & Send to Review still available).
+    #[serde(default)]
+    pub staging_mode: bool,
+    #[serde(default)]
+    pub default_location: String,
+    #[serde(default = "default_condition_str")]
+    pub default_condition: String,
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+    #[serde(default = "default_high_val")]
+    pub high_value_threshold: f64,
+}
+
+fn default_condition_str() -> String {
+    "Near Mint".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_high_val() -> f64 {
+    5.0
+}
+
+impl Default for UserScanPrefs {
+    fn default() -> Self {
+        Self {
+            staging_mode: false,
+            default_location: String::new(),
+            default_condition: default_condition_str(),
+            sound_enabled: true,
+            high_value_threshold: 5.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanTrayItem {
+    pub id: i64,
+    pub capture_id: String,
+    pub station_id: String,
+    pub capture_file: String,
+    pub card_id: Option<String>,
+    pub card_name: String,
+    pub set_name: String,
+    pub set_code: String,
+    pub card_number: String,
+    pub rarity: String,
+    pub type_line: String,
+    pub mana_cost: String,
+    pub price_usd: Option<f64>,
+    pub quantity: i64,
+    pub condition: String,
+    pub finish: String,
+    pub match_source: String,
+    pub committed_inventory_id: Option<i64>,
+    pub image_uri: Option<String>,
+    pub scanned_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewQueueItem {
+    pub id: i64,
+    pub capture_id: String,
+    pub station_id: String,
+    pub capture_file: String,
+    pub reason: String,
+    pub ocr_name: String,
+    pub ocr_set: String,
+    pub ocr_number: String,
+    pub ocr_foil: String,
+    pub provider: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ApproveReviewInput {
+    pub card_id: String,
+    pub quantity: Option<i64>,
+    pub condition: Option<String>,
+    pub finish: Option<String>,
+    pub location: Option<String>,
+    pub tags: Option<String>,
+    /// "collection" (default) or "tray"
+    pub destination: Option<String>,
+}
+
 fn now_iso() -> String {
     chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
@@ -258,6 +347,47 @@ impl CollectionDb {
                 quantity INTEGER NOT NULL DEFAULT 1 CHECK (typeof(quantity) = 'integer' AND quantity > 0),
                 board TEXT NOT NULL DEFAULT 'main' CHECK (board IN ('commander', 'main', 'side')),
                 UNIQUE(deck_id, card_name, board)
+            );
+
+            CREATE TABLE IF NOT EXISTS scan_tray (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                capture_id TEXT NOT NULL,
+                station_id TEXT NOT NULL DEFAULT '',
+                capture_file TEXT NOT NULL DEFAULT '',
+                card_id TEXT,
+                card_name TEXT NOT NULL,
+                set_name TEXT NOT NULL DEFAULT '',
+                set_code TEXT NOT NULL DEFAULT '',
+                card_number TEXT NOT NULL DEFAULT '',
+                rarity TEXT NOT NULL DEFAULT '',
+                type_line TEXT NOT NULL DEFAULT '',
+                mana_cost TEXT NOT NULL DEFAULT '',
+                price_usd REAL,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                condition TEXT NOT NULL DEFAULT 'Near Mint',
+                finish TEXT NOT NULL DEFAULT 'regular',
+                match_source TEXT NOT NULL DEFAULT 'ocr',
+                committed_inventory_id INTEGER,
+                scanned_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS review_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                capture_id TEXT NOT NULL,
+                station_id TEXT NOT NULL DEFAULT '',
+                capture_file TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT 'Unidentified',
+                ocr_name TEXT NOT NULL DEFAULT '',
+                ocr_set TEXT NOT NULL DEFAULT '',
+                ocr_number TEXT NOT NULL DEFAULT '',
+                ocr_foil TEXT NOT NULL DEFAULT 'regular',
+                provider TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS user_scan_prefs (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
             );",
         )?;
         Ok(())
@@ -1963,6 +2093,477 @@ impl CollectionDb {
             }
         }
         Ok((format!("{}.txt", sanitize_filename(&detail.deck.name)), out))
+    }
+
+    // ---- Scanning: Preferences, Staging Tray, Undo & Review Queue ----
+
+    pub fn get_scan_prefs(&self) -> UserScanPrefs {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value_json FROM user_scan_prefs WHERE key = 'prefs'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|s| serde_json::from_str::<UserScanPrefs>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_scan_prefs(&self, prefs: &UserScanPrefs) -> Result<UserScanPrefs, DbError> {
+        let encoded = serde_json::to_string(prefs).unwrap_or_else(|_| "{}".to_string());
+        self.conn.execute(
+            "INSERT INTO user_scan_prefs (key, value_json) VALUES ('prefs', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![encoded],
+        )?;
+        Ok(prefs.clone())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_scan_tray(
+        &self,
+        capture_id: &str,
+        station_id: &str,
+        capture_file: &str,
+        card: &crate::cards_db::CardInfo,
+        condition: &str,
+        finish: &str,
+        match_source: &str,
+        committed_inventory_id: Option<i64>,
+    ) -> Result<ScanTrayItem, DbError> {
+        let price = CardsDb::price_for_finish(card, finish);
+        let ts = now_iso();
+        self.conn.execute(
+            "INSERT INTO scan_tray
+                (capture_id, station_id, capture_file, card_id, card_name, set_name, set_code,
+                 card_number, rarity, type_line, mana_cost, price_usd, quantity, condition,
+                 finish, match_source, committed_inventory_id, scanned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                capture_id,
+                station_id,
+                capture_file,
+                &card.id,
+                &card.name,
+                &card.set_name,
+                &card.set_code,
+                &card.collector_number,
+                &card.rarity,
+                &card.type_line,
+                &card.mana_cost,
+                price,
+                condition,
+                finish,
+                match_source,
+                committed_inventory_id,
+                ts,
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        Ok(ScanTrayItem {
+            id,
+            capture_id: capture_id.to_string(),
+            station_id: station_id.to_string(),
+            capture_file: capture_file.to_string(),
+            card_id: Some(card.id.clone()),
+            card_name: card.name.clone(),
+            set_name: card.set_name.clone(),
+            set_code: card.set_code.clone(),
+            card_number: card.collector_number.clone(),
+            rarity: card.rarity.clone(),
+            type_line: card.type_line.clone(),
+            mana_cost: card.mana_cost.clone(),
+            price_usd: price,
+            quantity: 1,
+            condition: condition.to_string(),
+            finish: finish.to_string(),
+            match_source: match_source.to_string(),
+            committed_inventory_id,
+            image_uri: (!card.image_uri.is_empty()).then(|| card.image_uri.clone()),
+            scanned_at: ts,
+        })
+    }
+
+    pub fn list_scan_tray(&self, cards_db: &CardsDb) -> Result<Vec<ScanTrayItem>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, capture_id, station_id, capture_file, card_id, card_name, set_name,
+                    set_code, card_number, rarity, type_line, mana_cost, price_usd, quantity,
+                    condition, finish, match_source, committed_inventory_id, scanned_at
+             FROM scan_tray
+             ORDER BY id DESC
+             LIMIT 200",
+        )?;
+        let mut items: Vec<ScanTrayItem> = stmt
+            .query_map([], |r| {
+                Ok(ScanTrayItem {
+                    id: r.get(0)?,
+                    capture_id: r.get(1)?,
+                    station_id: r.get(2)?,
+                    capture_file: r.get(3)?,
+                    card_id: r.get(4)?,
+                    card_name: r.get(5)?,
+                    set_name: r.get(6)?,
+                    set_code: r.get(7)?,
+                    card_number: r.get(8)?,
+                    rarity: r.get(9)?,
+                    type_line: r.get(10)?,
+                    mana_cost: r.get(11)?,
+                    price_usd: r.get(12)?,
+                    quantity: r.get(13)?,
+                    condition: r.get(14)?,
+                    finish: r.get(15)?,
+                    match_source: r.get(16)?,
+                    committed_inventory_id: r.get(17)?,
+                    image_uri: None,
+                    scanned_at: r.get(18)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let ids: Vec<String> = items.iter().filter_map(|i| i.card_id.clone()).collect();
+        let catalog = cards_db.lookup_many(&ids);
+        for it in &mut items {
+            if let Some(c) = it.card_id.as_ref().and_then(|id| catalog.get(id)) {
+                if !c.image_uri.is_empty() {
+                    it.image_uri = Some(c.image_uri.clone());
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn remove_tray_item(&self, id: i64, undo_inventory: bool) -> Result<ScanTrayItem, DbError> {
+        let item = self
+            .conn
+            .query_row(
+                "SELECT id, capture_id, station_id, capture_file, card_id, card_name, set_name,
+                        set_code, card_number, rarity, type_line, mana_cost, price_usd, quantity,
+                        condition, finish, match_source, committed_inventory_id, scanned_at
+                 FROM scan_tray WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(ScanTrayItem {
+                        id: r.get(0)?,
+                        capture_id: r.get(1)?,
+                        station_id: r.get(2)?,
+                        capture_file: r.get(3)?,
+                        card_id: r.get(4)?,
+                        card_name: r.get(5)?,
+                        set_name: r.get(6)?,
+                        set_code: r.get(7)?,
+                        card_number: r.get(8)?,
+                        rarity: r.get(9)?,
+                        type_line: r.get(10)?,
+                        mana_cost: r.get(11)?,
+                        price_usd: r.get(12)?,
+                        quantity: r.get(13)?,
+                        condition: r.get(14)?,
+                        finish: r.get(15)?,
+                        match_source: r.get(16)?,
+                        committed_inventory_id: r.get(17)?,
+                        image_uri: None,
+                        scanned_at: r.get(18)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(DbError::NotFound)?;
+
+        if undo_inventory {
+            if let Some(inv_id) = item.committed_inventory_id {
+                let cur_qty: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT quantity FROM inventory WHERE id = ?1",
+                        params![inv_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(q) = cur_qty {
+                    if q <= item.quantity {
+                        let _ = self
+                            .conn
+                            .execute("DELETE FROM inventory WHERE id = ?1", params![inv_id]);
+                    } else {
+                        let _ = self.conn.execute(
+                            "UPDATE inventory SET quantity = quantity - ?1 WHERE id = ?2",
+                            params![item.quantity, inv_id],
+                        );
+                    }
+                }
+            }
+        }
+        self.conn
+            .execute("DELETE FROM scan_tray WHERE id = ?1", params![id])?;
+        Ok(item)
+    }
+
+    pub fn undo_last_scan(&self) -> Result<Option<ScanTrayItem>, DbError> {
+        let last_id: Option<i64> = self
+            .conn
+            .query_row("SELECT id FROM scan_tray ORDER BY id DESC LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        match last_id {
+            Some(id) => Ok(Some(self.remove_tray_item(id, true)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn move_tray_item_to_review(&self, id: i64) -> Result<ReviewQueueItem, DbError> {
+        let item = self.remove_tray_item(id, true)?;
+        self.add_review_item(
+            &item.capture_id,
+            &item.station_id,
+            &item.capture_file,
+            "Sent back from scanner",
+            &item.card_name,
+            &item.set_code,
+            &item.card_number,
+            &item.finish,
+            &item.match_source,
+        )
+    }
+
+    /// Commit all unstaged (not yet in `inventory`) tray entries into `inventory`, and clear the tray.
+    pub fn commit_scan_tray(
+        &self,
+        location: Option<&str>,
+        condition: Option<&str>,
+        cards_db: &CardsDb,
+    ) -> Result<usize, DbError> {
+        let items = self.list_scan_tray(cards_db)?;
+        let loc = location.unwrap_or("").trim();
+        let mut committed = 0usize;
+        for it in &items {
+            if it.committed_inventory_id.is_none() {
+                let cond = condition
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&it.condition);
+                let input = AddInventoryInput {
+                    game: Some("mtg".into()),
+                    card_id: it.card_id.clone(),
+                    card_name: Some(it.card_name.clone()),
+                    set_name: Some(it.set_name.clone()),
+                    set_code: Some(it.set_code.clone()),
+                    card_number: Some(it.card_number.clone()),
+                    rarity: Some(it.rarity.clone()),
+                    type_line: Some(it.type_line.clone()),
+                    mana_cost: Some(it.mana_cost.clone()),
+                    colors: None,
+                    color_identity: None,
+                    price_usd: it.price_usd,
+                    quantity: Some(it.quantity),
+                    condition: Some(cond.to_string()),
+                    finish: Some(it.finish.clone()),
+                    location: if loc.is_empty() {
+                        None
+                    } else {
+                        Some(loc.to_string())
+                    },
+                    tags: None,
+                };
+                self.add_inventory(&input, cards_db)?;
+                committed += 1;
+            }
+        }
+        self.conn.execute("DELETE FROM scan_tray", [])?;
+        Ok(committed)
+    }
+
+    pub fn clear_scan_tray(&self) -> Result<usize, DbError> {
+        let n = self.conn.execute("DELETE FROM scan_tray", [])?;
+        Ok(n)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_review_item(
+        &self,
+        capture_id: &str,
+        station_id: &str,
+        capture_file: &str,
+        reason: &str,
+        ocr_name: &str,
+        ocr_set: &str,
+        ocr_number: &str,
+        ocr_foil: &str,
+        provider: &str,
+    ) -> Result<ReviewQueueItem, DbError> {
+        let ts = now_iso();
+        self.conn.execute(
+            "INSERT INTO review_queue
+                (capture_id, station_id, capture_file, reason, ocr_name, ocr_set, ocr_number, ocr_foil, provider, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                capture_id,
+                station_id,
+                capture_file,
+                reason,
+                ocr_name,
+                ocr_set,
+                ocr_number,
+                ocr_foil,
+                provider,
+                ts,
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        Ok(ReviewQueueItem {
+            id,
+            capture_id: capture_id.to_string(),
+            station_id: station_id.to_string(),
+            capture_file: capture_file.to_string(),
+            reason: reason.to_string(),
+            ocr_name: ocr_name.to_string(),
+            ocr_set: ocr_set.to_string(),
+            ocr_number: ocr_number.to_string(),
+            ocr_foil: ocr_foil.to_string(),
+            provider: provider.to_string(),
+            created_at: ts,
+        })
+    }
+
+    pub fn list_review_queue(&self) -> Result<Vec<ReviewQueueItem>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, capture_id, station_id, capture_file, reason, ocr_name, ocr_set, ocr_number, ocr_foil, provider, created_at
+             FROM review_queue
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ReviewQueueItem {
+                id: r.get(0)?,
+                capture_id: r.get(1)?,
+                station_id: r.get(2)?,
+                capture_file: r.get(3)?,
+                reason: r.get(4)?,
+                ocr_name: r.get(5)?,
+                ocr_set: r.get(6)?,
+                ocr_number: r.get(7)?,
+                ocr_foil: r.get(8)?,
+                provider: r.get(9)?,
+                created_at: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_review_item(&self, id: i64) -> Result<Option<ReviewQueueItem>, DbError> {
+        self.conn
+            .query_row(
+                "SELECT id, capture_id, station_id, capture_file, reason, ocr_name, ocr_set, ocr_number, ocr_foil, provider, created_at
+                 FROM review_queue WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(ReviewQueueItem {
+                        id: r.get(0)?,
+                        capture_id: r.get(1)?,
+                        station_id: r.get(2)?,
+                        capture_file: r.get(3)?,
+                        reason: r.get(4)?,
+                        ocr_name: r.get(5)?,
+                        ocr_set: r.get(6)?,
+                        ocr_number: r.get(7)?,
+                        ocr_foil: r.get(8)?,
+                        provider: r.get(9)?,
+                        created_at: r.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(DbError::Sql)
+    }
+
+    pub fn approve_review_item(
+        &self,
+        id: i64,
+        input: &ApproveReviewInput,
+        cards_db: &CardsDb,
+    ) -> Result<(ReviewQueueItem, Option<InventoryItem>, Option<ScanTrayItem>), DbError> {
+        let rev = self.get_review_item(id)?.ok_or(DbError::NotFound)?;
+        let card = cards_db
+            .get_by_id(&input.card_id)
+            .ok_or_else(|| DbError::BadRequest("Invalid card_id".into()))?;
+        let qty = input.quantity.unwrap_or(1).max(1);
+        let cond = input
+            .condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Near Mint");
+        let finish = input
+            .finish
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("regular")
+            .to_ascii_lowercase();
+        let dest = input.destination.as_deref().unwrap_or("collection");
+
+        let (inv_item, tray_item) = if dest == "tray" {
+            let t = self.record_scan_tray(
+                &rev.capture_id,
+                &rev.station_id,
+                &rev.capture_file,
+                &card,
+                cond,
+                &finish,
+                "review",
+                None,
+            )?;
+            (None, Some(t))
+        } else {
+            let add = AddInventoryInput {
+                game: Some("mtg".into()),
+                card_id: Some(card.id.clone()),
+                card_name: Some(card.name.clone()),
+                set_name: Some(card.set_name.clone()),
+                set_code: Some(card.set_code.clone()),
+                card_number: Some(card.collector_number.clone()),
+                rarity: Some(card.rarity.clone()),
+                type_line: Some(card.type_line.clone()),
+                mana_cost: Some(card.mana_cost.clone()),
+                colors: Some(card.colors.clone()),
+                color_identity: Some(card.color_identity.clone()),
+                price_usd: None,
+                quantity: Some(qty),
+                condition: Some(cond.to_string()),
+                finish: Some(finish),
+                location: input.location.clone(),
+                tags: input.tags.clone(),
+            };
+            let inv = self.add_inventory(&add, cards_db)?;
+            (Some(inv), None)
+        };
+
+        self.conn
+            .execute("DELETE FROM review_queue WHERE id = ?1", params![id])?;
+        Ok((rev, inv_item, tray_item))
+    }
+
+    pub fn discard_review_item(&self, id: i64) -> Result<ReviewQueueItem, DbError> {
+        let rev = self.get_review_item(id)?.ok_or(DbError::NotFound)?;
+        self.conn
+            .execute("DELETE FROM review_queue WHERE id = ?1", params![id])?;
+        Ok(rev)
+    }
+
+    pub fn tray_and_review_counts(&self) -> (i64, i64) {
+        let tray: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(SUM(quantity), 0) FROM scan_tray", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
+        let rev: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM review_queue", [], |r| r.get(0))
+            .unwrap_or(0);
+        (tray, rev)
     }
 }
 

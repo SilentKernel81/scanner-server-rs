@@ -10,6 +10,7 @@ pub mod scryfall;
 pub mod state;
 pub mod station_hub;
 pub mod user_store;
+pub mod vision_ai;
 pub mod web;
 
 use axum::routing::{delete, get, patch, post};
@@ -184,8 +185,36 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::stations::station_command),
         )
         .route(
+            "/api/stations/{id}/set",
+            post(routes::stations::station_set),
+        )
+        .route(
             "/api/stations/{id}/auto-capture",
             post(routes::stations::set_auto_capture),
+        )
+        // Per-user Scanning: Staging Tray, Undo, Manual Upload, Review Queue & Vision AI
+        .route("/api/scan/state", get(routes::scan::get_scan_state))
+        .route("/api/scan/prefs", patch(routes::scan::update_scan_prefs))
+        .route("/api/scan/upload", post(routes::scan::upload_manual_scan))
+        .route("/api/scan/tray/commit", post(routes::scan::commit_tray))
+        .route("/api/scan/tray/undo", post(routes::scan::undo_last_scan))
+        .route("/api/scan/tray/clear", post(routes::scan::clear_tray))
+        .route(
+            "/api/scan/tray/{id}",
+            delete(routes::scan::delete_tray_item),
+        )
+        .route(
+            "/api/scan/tray/{id}/to-review",
+            post(routes::scan::tray_item_to_review),
+        )
+        .route(
+            "/api/review/{id}/approve",
+            post(routes::scan::approve_review),
+        )
+        .route("/api/review/{id}", delete(routes::scan::discard_review))
+        .route(
+            "/api/admin/vision-ai",
+            get(routes::scan::admin_get_vision_ai).patch(routes::scan::admin_update_vision_ai),
         )
         .route(
             "/api/stations/{id}/video_feed",
