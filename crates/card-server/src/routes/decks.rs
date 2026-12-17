@@ -4,7 +4,7 @@ use crate::collection_db::{
 };
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
@@ -16,11 +16,12 @@ pub struct DecksQuery {
 }
 
 pub async fn list_decks(
+    State(st): State<AppState>,
     auth: AuthUser,
     Query(query): Query<DecksQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
-    let decks = cdb.list_decks(query.kind.as_deref())?;
+    let decks = cdb.list_decks_enriched(query.kind.as_deref(), &st.cards_db, true)?;
     Ok(Json(json!({ "success": true, "decks": decks })))
 }
 
@@ -85,4 +86,58 @@ pub async fn remove_deck_card(
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
     cdb.remove_deck_card(deck_id, entry_id)?;
     Ok(Json(json!({ "success": true })))
+}
+
+pub async fn duplicate_deck(
+    auth: AuthUser,
+    Path(deck_id): Path<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let deck = cdb.duplicate_deck(deck_id)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "success": true, "deck": deck })),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportDeckReq {
+    pub text: String,
+}
+
+pub async fn import_deck_cards(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(deck_id): Path<i64>,
+    Json(req): Json<ImportDeckReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let (added, detail) = cdb.import_decklist_text(deck_id, &req.text, &st.cards_db)?;
+    Ok(Json(json!({ "success": true, "added": added, "detail": detail })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeckExportQuery {
+    pub kind: Option<String>,
+}
+
+pub async fn export_deck(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(deck_id): Path<i64>,
+    Query(query): Query<DeckExportQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let kind = query.kind.as_deref().unwrap_or("text");
+    let (filename, text) = cdb.export_deck_text(deck_id, kind, &st.cards_db)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+        ],
+        text,
+    ))
 }

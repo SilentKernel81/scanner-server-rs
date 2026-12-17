@@ -19,14 +19,19 @@ pub struct InventoryItem {
     pub mana_cost: Option<String>,
     pub colors: Option<String>,
     pub color_identity: Option<String>,
+    pub cmc: Option<f64>,
+    pub oracle_text: Option<String>,
     pub price_usd: Option<f64>,
     pub quantity: i64,
     pub condition: String,
     pub finish: String,
     pub timestamp: String,
+    pub added_at: Option<String>,
     pub location: String,
     pub tags: String,
     pub image_uri: Option<String>,
+    pub back_image_uri: Option<String>,
+    pub decks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,12 +77,23 @@ pub struct AddInventoryInput {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateInventoryInput {
+    pub card_id: Option<String>,
     pub quantity: Option<i64>,
     pub condition: Option<String>,
     pub finish: Option<String>,
     pub location: Option<String>,
     pub tags: Option<String>,
     pub price_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BulkInventoryInput {
+    pub ids: Vec<i64>,
+    /// One of: "location", "add_tag", "remove_tag", "condition", "finish", "add_to_deck", "delete"
+    pub action: String,
+    pub value: Option<String>,
+    pub deck_id: Option<i64>,
+    pub board: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,9 +104,14 @@ pub struct DeckSummary {
     pub format: String,
     pub notes: String,
     pub cover: String,
+    pub cover_image: Option<String>,
     pub kind: String,
     pub exact_set: bool,
     pub card_count: i64,
+    pub owned_count: i64,
+    pub missing_count: i64,
+    pub color_identity: String,
+    pub total_value: Option<f64>,
     pub commanders: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -106,8 +127,16 @@ pub struct DeckCardItem {
     pub board: String,
     pub owned_quantity: i64,
     pub image_uri: Option<String>,
+    pub back_image_uri: Option<String>,
     pub mana_cost: Option<String>,
+    pub cmc: Option<f64>,
+    pub colors: Option<String>,
+    pub color_identity: Option<String>,
+    pub rarity: Option<String>,
+    pub set_code: Option<String>,
+    pub card_number: Option<String>,
     pub type_line: Option<String>,
+    pub oracle_text: Option<String>,
     pub price_usd: Option<f64>,
 }
 
@@ -406,7 +435,11 @@ impl CollectionDb {
             stmt.query_row(rusqlite::params_from_iter(vals.iter()), |r| r.get(0))?
         };
 
-        let lim = filter.limit.clamp(1, 500) as i64;
+        let lim = if filter.limit == 0 {
+            50_000i64
+        } else {
+            filter.limit.clamp(1, 50_000) as i64
+        };
         let off = filter.offset as i64;
         let mut page_vals = vals;
         page_vals.push(lim.into());
@@ -415,9 +448,9 @@ impl CollectionDb {
         let sql = format!(
             "SELECT id, game, card_id, card_name, set_name, set_code, card_number, rarity,
                     type_line, mana_cost, colors, color_identity, price_usd, quantity,
-                    condition, finish, timestamp, location, tags
+                    condition, finish, timestamp, added_at, location, tags
              FROM inventory {where_sql}
-             ORDER BY timestamp DESC, id DESC
+             ORDER BY COALESCE(added_at, timestamp) DESC, id DESC
              LIMIT ? OFFSET ?"
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -436,31 +469,106 @@ impl CollectionDb {
                     mana_cost: r.get(9)?,
                     colors: r.get(10)?,
                     color_identity: r.get(11)?,
+                    cmc: None,
+                    oracle_text: None,
                     price_usd: r.get(12)?,
                     quantity: r.get(13)?,
                     condition: r.get(14)?,
                     finish: r.get(15)?,
                     timestamp: r.get(16)?,
-                    location: r.get(17)?,
-                    tags: r.get(18)?,
+                    added_at: r.get(17)?,
+                    location: r.get(18)?,
+                    tags: r.get(19)?,
                     image_uri: None,
+                    back_image_uri: None,
+                    decks: Vec::new(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        // Enrich with live image_uri & catalog price from shared cards_database.db
+        // Map lowercase card_name -> Vec<deck_name> for the user's decks
+        let decks_by_card: HashMap<String, Vec<String>> = {
+            let mut map: HashMap<String, Vec<String>> = HashMap::new();
+            if let Ok(mut st) = self.conn.prepare(
+                "SELECT LOWER(dc.card_name), d.name
+                 FROM deck_cards dc
+                 JOIN decks d ON d.id = dc.deck_id
+                 ORDER BY d.name ASC",
+            ) {
+                if let Ok(rows) = st.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for (cname, dname) in rows.flatten() {
+                        let entry = map.entry(cname).or_default();
+                        if !entry.contains(&dname) {
+                            entry.push(dname);
+                        }
+                    }
+                }
+            }
+            map
+        };
+
+        // Enrich with live image_uri, back_image_uri, cmc, oracle_text, colors, rarity & price from cards_database.db
         let ids: Vec<String> = items.iter().filter_map(|i| i.card_id.clone()).collect();
         let catalog = cards_db.lookup_many(&ids);
+        let missing_names: Vec<String> = items
+            .iter()
+            .filter(|i| {
+                i.card_id
+                    .as_ref()
+                    .and_then(|id| catalog.get(id))
+                    .is_none()
+            })
+            .map(|i| i.card_name.clone())
+            .collect();
+        let by_name = cards_db.lookup_by_names(&missing_names);
+
         for item in &mut items {
-            if let Some(card) = item.card_id.as_ref().and_then(|id| catalog.get(id)) {
+            let info = item
+                .card_id
+                .as_ref()
+                .and_then(|id| catalog.get(id))
+                .or_else(|| by_name.get(&item.card_name.to_ascii_lowercase()));
+
+            if let Some(card) = info {
                 if !card.image_uri.is_empty() {
                     item.image_uri = Some(card.image_uri.clone());
+                }
+                if !card.back_image_uri.is_empty() {
+                    item.back_image_uri = Some(card.back_image_uri.clone());
+                }
+                item.cmc = card.cmc;
+                if !card.oracle_text.is_empty() {
+                    item.oracle_text = Some(card.oracle_text.clone());
+                }
+                if item.colors.as_deref().unwrap_or("").is_empty() && !card.colors.is_empty() {
+                    item.colors = Some(card.colors.clone());
+                }
+                if item.color_identity.as_deref().unwrap_or("").is_empty()
+                    && !card.color_identity.is_empty()
+                {
+                    item.color_identity = Some(card.color_identity.clone());
+                }
+                if item.mana_cost.as_deref().unwrap_or("").is_empty() && !card.mana_cost.is_empty()
+                {
+                    item.mana_cost = Some(card.mana_cost.clone());
+                }
+                if item.type_line.as_deref().unwrap_or("").is_empty() && !card.type_line.is_empty()
+                {
+                    item.type_line = Some(card.type_line.clone());
+                }
+                if item.rarity.as_deref().unwrap_or("").is_empty() && !card.rarity.is_empty() {
+                    item.rarity = Some(card.rarity.clone());
                 }
                 if include_prices {
                     if let Some(p) = CardsDb::price_for_finish(card, &item.finish) {
                         item.price_usd = Some(p);
                     }
                 }
+            }
+            if let Some(ds) = decks_by_card.get(&item.card_name.to_ascii_lowercase()) {
+                item.decks = ds.clone();
             }
             if !include_prices {
                 item.price_usd = None;
@@ -655,7 +763,7 @@ impl CollectionDb {
             .query_row(
                 "SELECT id, game, card_id, card_name, set_name, set_code, card_number, rarity,
                         type_line, mana_cost, colors, color_identity, price_usd, quantity,
-                        condition, finish, timestamp, location, tags
+                        condition, finish, timestamp, added_at, location, tags
                  FROM inventory WHERE id = ?1",
                 params![id],
                 |r| {
@@ -672,14 +780,19 @@ impl CollectionDb {
                         mana_cost: r.get(9)?,
                         colors: r.get(10)?,
                         color_identity: r.get(11)?,
+                        cmc: None,
+                        oracle_text: None,
                         price_usd: r.get(12)?,
                         quantity: r.get(13)?,
                         condition: r.get(14)?,
                         finish: r.get(15)?,
                         timestamp: r.get(16)?,
-                        location: r.get(17)?,
-                        tags: r.get(18)?,
+                        added_at: r.get(17)?,
+                        location: r.get(18)?,
+                        tags: r.get(19)?,
                         image_uri: None,
+                        back_image_uri: None,
+                        decks: Vec::new(),
                     })
                 },
             )
@@ -688,6 +801,20 @@ impl CollectionDb {
             if let Some(card) = i.card_id.as_deref().and_then(|cid| cards_db.get_by_id(cid)) {
                 if !card.image_uri.is_empty() {
                     i.image_uri = Some(card.image_uri);
+                }
+                if !card.back_image_uri.is_empty() {
+                    i.back_image_uri = Some(card.back_image_uri);
+                }
+                i.cmc = card.cmc;
+                if !card.oracle_text.is_empty() {
+                    i.oracle_text = Some(card.oracle_text);
+                }
+            }
+            if let Ok(mut st) = self.conn.prepare(
+                "SELECT DISTINCT d.name FROM deck_cards dc JOIN decks d ON d.id = dc.deck_id WHERE LOWER(dc.card_name) = LOWER(?1) ORDER BY d.name ASC",
+            ) {
+                if let Ok(rows) = st.query_map(params![&i.card_name], |r| r.get::<_, String>(0)) {
+                    i.decks = rows.flatten().collect();
                 }
             }
             i
@@ -716,13 +843,50 @@ impl CollectionDb {
             .to_ascii_lowercase();
         let loc = input.location.as_deref().unwrap_or(&cur.location).trim();
         let tags = input.tags.as_deref().unwrap_or(&cur.tags).trim();
-        let price = input.price_usd.or(cur.price_usd);
+
+        // Optional printing switch via card_id
+        let switched = input
+            .card_id
+            .as_deref()
+            .filter(|cid| Some(*cid) != cur.card_id.as_deref())
+            .and_then(|cid| cards_db.get_by_id(cid));
+
+        let card_id = switched
+            .as_ref()
+            .map(|c| Some(c.id.clone()))
+            .unwrap_or(cur.card_id.clone());
+        let set_name = switched
+            .as_ref()
+            .map(|c| c.set_name.clone())
+            .unwrap_or(cur.set_name.clone());
+        let set_code = switched
+            .as_ref()
+            .map(|c| Some(c.set_code.clone()))
+            .unwrap_or(cur.set_code.clone());
+        let card_number = switched
+            .as_ref()
+            .map(|c| c.collector_number.clone())
+            .unwrap_or(cur.card_number.clone());
+        let rarity = switched
+            .as_ref()
+            .map(|c| Some(c.rarity.clone()))
+            .unwrap_or(cur.rarity.clone());
+        let price = input.price_usd.or_else(|| {
+            switched
+                .as_ref()
+                .and_then(|c| CardsDb::price_for_finish(c, &finish))
+                .or(cur.price_usd)
+        });
 
         let res = self.conn.execute(
             "UPDATE inventory
-             SET quantity = ?1, condition = ?2, finish = ?3, location = ?4, tags = ?5, price_usd = ?6
-             WHERE id = ?7",
-            params![qty, cond, finish, loc, tags, price, id],
+             SET card_id = ?1, set_name = ?2, set_code = ?3, card_number = ?4, rarity = ?5,
+                 quantity = ?6, condition = ?7, finish = ?8, location = ?9, tags = ?10, price_usd = ?11
+             WHERE id = ?12",
+            params![
+                card_id, set_name, set_code, card_number, rarity,
+                qty, cond, finish, loc, tags, price, id
+            ],
         );
         match res {
             Ok(_) => self.get_inventory_item(id, cards_db)?.ok_or(DbError::NotFound),
@@ -745,6 +909,340 @@ impl CollectionDb {
             return Err(DbError::NotFound);
         }
         Ok(())
+    }
+
+    pub fn bulk_inventory(
+        &self,
+        input: &BulkInventoryInput,
+        cards_db: &CardsDb,
+    ) -> Result<usize, DbError> {
+        if input.ids.is_empty() {
+            return Err(DbError::BadRequest("no items selected".into()));
+        }
+        let mut affected = 0usize;
+        match input.action.as_str() {
+            "delete" => {
+                for &id in &input.ids {
+                    affected += self
+                        .conn
+                        .execute("DELETE FROM inventory WHERE id = ?1", params![id])?;
+                }
+            }
+            "location" | "condition" | "finish" => {
+                let val = input.value.as_deref().unwrap_or("").trim();
+                for &id in &input.ids {
+                    let Some(cur) = self.get_inventory_item(id, cards_db)? else {
+                        continue;
+                    };
+                    let new_loc = if input.action == "location" { val } else { &cur.location };
+                    let new_cond = if input.action == "condition" {
+                        if val.is_empty() { &cur.condition } else { val }
+                    } else {
+                        &cur.condition
+                    };
+                    let new_fin = if input.action == "finish" {
+                        val.to_ascii_lowercase()
+                    } else {
+                        cur.finish.clone()
+                    };
+                    // Check if target UNIQUE key already exists on a different row; if so, merge quantities
+                    let existing: Option<i64> = self
+                        .conn
+                        .query_row(
+                            "SELECT id FROM inventory
+                             WHERE id != ?1 AND game = ?2 AND card_name = ?3 AND set_name = ?4
+                               AND card_number = ?5 AND condition = ?6 AND finish = ?7 AND location = ?8",
+                            params![
+                                id,
+                                &cur.game,
+                                &cur.card_name,
+                                &cur.set_name,
+                                &cur.card_number,
+                                new_cond,
+                                &new_fin,
+                                new_loc
+                            ],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(target_id) = existing {
+                        self.conn.execute(
+                            "UPDATE inventory SET quantity = quantity + ?1 WHERE id = ?2",
+                            params![cur.quantity, target_id],
+                        )?;
+                        self.conn
+                            .execute("DELETE FROM inventory WHERE id = ?1", params![id])?;
+                    } else {
+                        self.conn.execute(
+                            "UPDATE inventory SET location = ?1, condition = ?2, finish = ?3 WHERE id = ?4",
+                            params![new_loc, new_cond, &new_fin, id],
+                        )?;
+                    }
+                    affected += 1;
+                }
+            }
+            "add_tag" | "remove_tag" => {
+                let tag = input.value.as_deref().unwrap_or("").trim();
+                if tag.is_empty() {
+                    return Err(DbError::BadRequest("tag value is required".into()));
+                }
+                let tag_low = tag.to_ascii_lowercase();
+                for &id in &input.ids {
+                    let cur_tags: Option<String> = self
+                        .conn
+                        .query_row(
+                            "SELECT COALESCE(tags, '') FROM inventory WHERE id = ?1",
+                            params![id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    let Some(cur_tags) = cur_tags else {
+                        continue;
+                    };
+                    let mut list: Vec<String> = cur_tags
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if input.action == "add_tag" {
+                        if !list.iter().any(|t| t.eq_ignore_ascii_case(&tag_low)) {
+                            list.push(tag.to_string());
+                        }
+                    } else {
+                        list.retain(|t| !t.eq_ignore_ascii_case(&tag_low));
+                    }
+                    let joined = list.join(", ");
+                    self.conn.execute(
+                        "UPDATE inventory SET tags = ?1 WHERE id = ?2",
+                        params![joined, id],
+                    )?;
+                    affected += 1;
+                }
+            }
+            "add_to_deck" => {
+                let deck_id = input
+                    .deck_id
+                    .ok_or_else(|| DbError::BadRequest("deck_id is required".into()))?;
+                let board = input.board.as_deref().unwrap_or("main");
+                for &id in &input.ids {
+                    if let Some(cur) = self.get_inventory_item(id, cards_db)? {
+                        let _ = self.upsert_deck_card(
+                            deck_id,
+                            &UpsertDeckCardInput {
+                                card_name: cur.card_name,
+                                card_id: cur.card_id,
+                                quantity: Some(1),
+                                board: Some(board.to_string()),
+                            },
+                            cards_db,
+                        )?;
+                        affected += 1;
+                    }
+                }
+            }
+            other => {
+                return Err(DbError::BadRequest(format!("unsupported bulk action: {other}")));
+            }
+        }
+        Ok(affected)
+    }
+
+    pub fn export_csv(
+        &self,
+        format: &str,
+        ids_filter: Option<&[i64]>,
+        cards_db: &CardsDb,
+    ) -> Result<String, DbError> {
+        let (mut items, _) = self.list_inventory(
+            &InventoryFilter {
+                limit: 0,
+                ..Default::default()
+            },
+            cards_db,
+            true,
+            true,
+        )?;
+        if let Some(ids) = ids_filter {
+            let set: std::collections::HashSet<i64> = ids.iter().copied().collect();
+            items.retain(|i| set.contains(&i.id));
+        }
+        let esc = |s: &str| -> String {
+            if s.contains(',') || s.contains('"') || s.contains('\n') {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s.to_string()
+            }
+        };
+        let mut out = String::new();
+        match format.to_ascii_lowercase().as_str() {
+            "moxfield" => {
+                out.push_str("Count,Tradelist Count,Name,Edition,Condition,Language,Foil,Tags,Last Modified,Collector Number,Alter,Proxy,Purchase Price\n");
+                for i in items {
+                    let foil = if i.finish == "foil" {
+                        "foil"
+                    } else if i.finish == "etched" {
+                        "etched"
+                    } else {
+                        ""
+                    };
+                    let set = i.set_code.as_deref().unwrap_or("").to_ascii_lowercase();
+                    let price = i.price_usd.map(|p| format!("{p:.2}")).unwrap_or_default();
+                    out.push_str(&format!(
+                        "{},0,{},{},{},English,{},{},{},{},False,False,{}\n",
+                        i.quantity,
+                        esc(&i.card_name),
+                        esc(&set),
+                        esc(&i.condition),
+                        foil,
+                        esc(&i.tags),
+                        esc(&i.timestamp),
+                        esc(&i.card_number),
+                        price
+                    ));
+                }
+            }
+            "archidekt" => {
+                out.push_str("Quantity,Name,Finish,Condition,Date Added,Language,Purchase Price,Tags,Edition Name,Edition Code,Collector Number,Scryfall ID\n");
+                for i in items {
+                    let fin = if i.finish == "foil" {
+                        "Foil"
+                    } else if i.finish == "etched" {
+                        "Etched"
+                    } else {
+                        "Normal"
+                    };
+                    let set = i.set_code.as_deref().unwrap_or("");
+                    let price = i.price_usd.map(|p| format!("{p:.2}")).unwrap_or_default();
+                    out.push_str(&format!(
+                        "{},{},{},{},{},EN,{},{},{},{},{},{}\n",
+                        i.quantity,
+                        esc(&i.card_name),
+                        fin,
+                        esc(&i.condition),
+                        esc(&i.timestamp),
+                        price,
+                        esc(&i.tags),
+                        esc(&i.set_name),
+                        esc(set),
+                        esc(&i.card_number),
+                        esc(i.card_id.as_deref().unwrap_or(""))
+                    ));
+                }
+            }
+            _ => {
+                out.push_str("Quantity,Name,Set Code,Set Name,Collector Number,Rarity,Finish,Condition,Location,Tags,Price USD,Scryfall ID,Timestamp\n");
+                for i in items {
+                    let set = i.set_code.as_deref().unwrap_or("");
+                    let price = i.price_usd.map(|p| format!("{p:.2}")).unwrap_or_default();
+                    out.push_str(&format!(
+                        "{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                        i.quantity,
+                        esc(&i.card_name),
+                        esc(set),
+                        esc(&i.set_name),
+                        esc(&i.card_number),
+                        esc(i.rarity.as_deref().unwrap_or("")),
+                        esc(&i.finish),
+                        esc(&i.condition),
+                        esc(&i.location),
+                        esc(&i.tags),
+                        price,
+                        esc(i.card_id.as_deref().unwrap_or("")),
+                        esc(&i.timestamp)
+                    ));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn import_csv(&self, csv_text: &str, cards_db: &CardsDb) -> Result<usize, DbError> {
+        let rows = parse_csv_rows(csv_text);
+        if rows.len() < 2 {
+            return Err(DbError::BadRequest(
+                "CSV must include a header row and at least one card row".into(),
+            ));
+        }
+        let headers: Vec<String> = rows[0]
+            .iter()
+            .map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_lowercase())
+            .collect();
+        let find_col = |names: &[&str]| -> Option<usize> {
+            headers
+                .iter()
+                .position(|h| names.iter().any(|n| h == n))
+        };
+
+        let col_name = find_col(&["name", "card name", "card_name"])
+            .ok_or_else(|| DbError::BadRequest("CSV is missing a Name column".into()))?;
+        let col_qty = find_col(&["quantity", "count", "qty"]);
+        let col_set = find_col(&["set code", "edition code", "edition", "set", "set_code"]);
+        let col_set_name = find_col(&["set name", "edition name", "set_name"]);
+        let col_num = find_col(&["collector number", "card number", "number", "card_number"]);
+        let col_finish = find_col(&["finish", "foil"]);
+        let col_cond = find_col(&["condition"]);
+        let col_loc = find_col(&["location", "binder"]);
+        let col_tags = find_col(&["tags"]);
+        let col_id = find_col(&["scryfall id", "card_id", "scryfall_id"]);
+
+        let mut imported = 0usize;
+        for row in &rows[1..] {
+            let get = |idx: Option<usize>| -> Option<String> {
+                idx.and_then(|i| row.get(i))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            };
+            let Some(name) = get(Some(col_name)) else {
+                continue;
+            };
+            let qty: i64 = get(col_qty)
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|&q| q > 0)
+                .unwrap_or(1);
+            let raw_fin = get(col_finish).unwrap_or_default().to_ascii_lowercase();
+            let finish = if raw_fin.contains("etch") {
+                "etched"
+            } else if raw_fin == "foil" || raw_fin == "true" || raw_fin == "yes" {
+                "foil"
+            } else {
+                "regular"
+            };
+            let set_code = get(col_set);
+            let card_number = get(col_num);
+            let mut card_id = get(col_id);
+            if card_id.is_none() {
+                if let (Some(sc), Some(cn)) = (set_code.as_deref(), card_number.as_deref()) {
+                    card_id = cards_db.get_by_set_number(sc, cn).map(|c| c.id);
+                }
+            }
+            if card_id.is_none() {
+                let hits = cards_db.search(&name, set_code.as_deref(), 1);
+                card_id = hits.into_iter().next().map(|c| c.id);
+            }
+            let input = AddInventoryInput {
+                game: Some("mtg".into()),
+                card_id,
+                card_name: Some(name),
+                set_name: get(col_set_name),
+                set_code,
+                card_number,
+                rarity: None,
+                type_line: None,
+                mana_cost: None,
+                colors: None,
+                color_identity: None,
+                price_usd: None,
+                quantity: Some(qty),
+                condition: get(col_cond),
+                finish: Some(finish.into()),
+                location: get(col_loc),
+                tags: get(col_tags),
+            };
+            if self.add_inventory(&input, cards_db).is_ok() {
+                imported += 1;
+            }
+        }
+        Ok(imported)
     }
 
     // ---- Decks ----
@@ -773,9 +1271,14 @@ impl CollectionDb {
                 format: r.get(3)?,
                 notes: r.get(4)?,
                 cover: r.get(5)?,
+                cover_image: None,
                 kind: r.get(6)?,
                 exact_set: r.get::<_, i64>(7)? != 0,
                 card_count: r.get(8)?,
+                owned_count: 0,
+                missing_count: 0,
+                color_identity: String::new(),
+                total_value: None,
                 commanders: Vec::new(),
                 created_at: r.get(9)?,
                 updated_at: r.get(10)?,
@@ -796,6 +1299,133 @@ impl CollectionDb {
                 .flatten()
                 .collect();
         }
+        Ok(decks)
+    }
+
+    pub fn list_decks_enriched(
+        &self,
+        kind_filter: Option<&str>,
+        cards_db: &CardsDb,
+        include_prices: bool,
+    ) -> Result<Vec<DeckSummary>, DbError> {
+        let mut decks = self.list_decks(kind_filter)?;
+        if decks.is_empty() {
+            return Ok(decks);
+        }
+
+        // Owned counts per lowercase card name
+        let owned_by_name: HashMap<String, i64> = {
+            let mut st = self.conn.prepare(
+                "SELECT LOWER(card_name), SUM(quantity) FROM inventory GROUP BY LOWER(card_name)",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.flatten().collect()
+        };
+
+        // Load all deck_cards in one query
+        struct RawDc {
+            deck_id: i64,
+            card_name: String,
+            card_id: Option<String>,
+            quantity: i64,
+            board: String,
+        }
+        let all_dc: Vec<RawDc> = {
+            let mut st = self.conn.prepare(
+                "SELECT deck_id, card_name, card_id, quantity, board FROM deck_cards ORDER BY CASE board WHEN 'commander' THEN 0 WHEN 'main' THEN 1 ELSE 2 END, id ASC",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok(RawDc {
+                    deck_id: r.get(0)?,
+                    card_name: r.get(1)?,
+                    card_id: r.get(2)?,
+                    quantity: r.get(3)?,
+                    board: r.get(4)?,
+                })
+            })?;
+            rows.flatten().collect()
+        };
+
+        let ids: Vec<String> = all_dc.iter().filter_map(|c| c.card_id.clone()).collect();
+        let catalog = cards_db.lookup_many(&ids);
+        let missing_names: Vec<String> = all_dc
+            .iter()
+            .filter(|c| c.card_id.as_ref().and_then(|id| catalog.get(id)).is_none())
+            .map(|c| c.card_name.clone())
+            .collect();
+        let by_name = cards_db.lookup_by_names(&missing_names);
+
+        let mut by_deck: HashMap<i64, Vec<&RawDc>> = HashMap::new();
+        for c in &all_dc {
+            by_deck.entry(c.deck_id).or_default().push(c);
+        }
+
+        for d in &mut decks {
+            let mut owned_total = 0i64;
+            let mut missing_total = 0i64;
+            let mut val_total = 0.0f64;
+            let mut ci_flags = [false; 5]; // W U B R G
+            let mut cover_art: Option<String> = None;
+            let mut best_val_art: Option<(f64, String)> = None;
+
+            if let Some(cards) = by_deck.get(&d.id) {
+                for c in cards {
+                    let owned = owned_by_name
+                        .get(&c.card_name.to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or(0);
+                    let have = owned.min(c.quantity);
+                    owned_total += have;
+                    missing_total += (c.quantity - have).max(0);
+
+                    let info = c
+                        .card_id
+                        .as_ref()
+                        .and_then(|id| catalog.get(id))
+                        .or_else(|| by_name.get(&c.card_name.to_ascii_lowercase()));
+                    if let Some(info) = info {
+                        for ch in info.color_identity.chars() {
+                            match ch {
+                                'W' => ci_flags[0] = true,
+                                'U' => ci_flags[1] = true,
+                                'B' => ci_flags[2] = true,
+                                'R' => ci_flags[3] = true,
+                                'G' => ci_flags[4] = true,
+                                _ => {}
+                            }
+                        }
+                        if include_prices {
+                            if let Some(p) = info.price_usd {
+                                val_total += p * c.quantity as f64;
+                            }
+                        }
+                        if !info.image_uri.is_empty() {
+                            let art = CardsDb::art_crop_from_image(&info.image_uri);
+                            if c.board == "commander" && cover_art.is_none() {
+                                cover_art = Some(art.clone());
+                            }
+                            let p = info.price_usd.unwrap_or(0.0);
+                            if best_val_art.as_ref().map(|(bp, _)| p > *bp).unwrap_or(true) {
+                                best_val_art = Some((p, art));
+                            }
+                        }
+                    }
+                }
+            }
+
+            d.owned_count = owned_total;
+            d.missing_count = missing_total;
+            d.cover_image = cover_art.or_else(|| best_val_art.map(|(_, a)| a));
+            let mut ci = String::new();
+            for (flag, ch) in ci_flags.iter().zip(['W', 'U', 'B', 'R', 'G']) {
+                if *flag {
+                    ci.push(ch);
+                }
+            }
+            d.color_identity = ci;
+            d.total_value = include_prices.then(|| (val_total * 100.0).round() / 100.0);
+        }
+
         Ok(decks)
     }
 
@@ -822,6 +1452,35 @@ impl CollectionDb {
         self.get_deck_summary(id)?.ok_or(DbError::NotFound)
     }
 
+    pub fn duplicate_deck(&self, deck_id: i64) -> Result<DeckSummary, DbError> {
+        let Some(orig) = self.get_deck_summary(deck_id)? else {
+            return Err(DbError::NotFound);
+        };
+        let new_name = format!("{} (Copy)", orig.name);
+        let now = now_iso();
+        self.conn.execute(
+            "INSERT INTO decks (game, name, format, notes, created_at, updated_at, cover, kind, arena_id, exact_set)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, '', ?8)",
+            params![
+                orig.game,
+                new_name,
+                orig.format,
+                orig.notes,
+                now,
+                orig.cover,
+                orig.kind,
+                orig.exact_set as i64
+            ],
+        )?;
+        let new_id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "INSERT INTO deck_cards (deck_id, card_name, card_id, quantity, board)
+             SELECT ?1, card_name, card_id, quantity, board FROM deck_cards WHERE deck_id = ?2",
+            params![new_id, deck_id],
+        )?;
+        self.get_deck_summary(new_id)?.ok_or(DbError::NotFound)
+    }
+
     fn get_deck_summary(&self, deck_id: i64) -> Result<Option<DeckSummary>, DbError> {
         let mut deck = self
             .conn
@@ -839,9 +1498,14 @@ impl CollectionDb {
                         format: r.get(3)?,
                         notes: r.get(4)?,
                         cover: r.get(5)?,
+                        cover_image: None,
                         kind: r.get(6)?,
                         exact_set: r.get::<_, i64>(7)? != 0,
                         card_count: r.get(8)?,
+                        owned_count: 0,
+                        missing_count: 0,
+                        color_identity: String::new(),
+                        total_value: None,
                         commanders: Vec::new(),
                         created_at: r.get(9)?,
                         updated_at: r.get(10)?,
@@ -867,7 +1531,7 @@ impl CollectionDb {
         cards_db: &CardsDb,
         include_prices: bool,
     ) -> Result<Option<DeckDetail>, DbError> {
-        let Some(deck) = self.get_deck_summary(deck_id)? else {
+        let Some(mut deck) = self.get_deck_summary(deck_id)? else {
             return Ok(None);
         };
 
@@ -904,8 +1568,16 @@ impl CollectionDb {
                     board: r.get(5)?,
                     owned_quantity: owned,
                     image_uri: None,
+                    back_image_uri: None,
                     mana_cost: None,
+                    cmc: None,
+                    colors: None,
+                    color_identity: None,
+                    rarity: None,
+                    set_code: None,
+                    card_number: None,
                     type_line: None,
+                    oracle_text: None,
                     price_usd: None,
                 })
             })?
@@ -913,17 +1585,78 @@ impl CollectionDb {
 
         let ids: Vec<String> = cards.iter().filter_map(|c| c.card_id.clone()).collect();
         let catalog = cards_db.lookup_many(&ids);
+        let missing_names: Vec<String> = cards
+            .iter()
+            .filter(|c| c.card_id.as_ref().and_then(|id| catalog.get(id)).is_none())
+            .map(|c| c.card_name.clone())
+            .collect();
+        let by_name = cards_db.lookup_by_names(&missing_names);
+
         let mut total_val = 0.0f64;
+        let mut owned_total = 0i64;
+        let mut missing_total = 0i64;
+        let mut ci_flags = [false; 5];
+        let mut cover_art: Option<String> = None;
+        let mut fallback_art: Option<String> = None;
+
         for c in &mut cards {
-            if let Some(info) = c.card_id.as_ref().and_then(|id| catalog.get(id)) {
+            let have = c.owned_quantity.min(c.quantity);
+            owned_total += have;
+            missing_total += (c.quantity - have).max(0);
+
+            let info = c
+                .card_id
+                .as_ref()
+                .and_then(|id| catalog.get(id))
+                .or_else(|| by_name.get(&c.card_name.to_ascii_lowercase()));
+
+            if let Some(info) = info {
                 if !info.image_uri.is_empty() {
                     c.image_uri = Some(info.image_uri.clone());
+                    let art = CardsDb::art_crop_from_image(&info.image_uri);
+                    if c.board == "commander" && cover_art.is_none() {
+                        cover_art = Some(art.clone());
+                    } else if fallback_art.is_none() {
+                        fallback_art = Some(art);
+                    }
+                }
+                if !info.back_image_uri.is_empty() {
+                    c.back_image_uri = Some(info.back_image_uri.clone());
                 }
                 if !info.mana_cost.is_empty() {
                     c.mana_cost = Some(info.mana_cost.clone());
                 }
+                c.cmc = info.cmc;
+                if !info.colors.is_empty() {
+                    c.colors = Some(info.colors.clone());
+                }
+                if !info.color_identity.is_empty() {
+                    c.color_identity = Some(info.color_identity.clone());
+                    for ch in info.color_identity.chars() {
+                        match ch {
+                            'W' => ci_flags[0] = true,
+                            'U' => ci_flags[1] = true,
+                            'B' => ci_flags[2] = true,
+                            'R' => ci_flags[3] = true,
+                            'G' => ci_flags[4] = true,
+                            _ => {}
+                        }
+                    }
+                }
+                if !info.rarity.is_empty() {
+                    c.rarity = Some(info.rarity.clone());
+                }
+                if !info.set_code.is_empty() {
+                    c.set_code = Some(info.set_code.clone());
+                }
+                if !info.collector_number.is_empty() {
+                    c.card_number = Some(info.collector_number.clone());
+                }
                 if !info.type_line.is_empty() {
                     c.type_line = Some(info.type_line.clone());
+                }
+                if !info.oracle_text.is_empty() {
+                    c.oracle_text = Some(info.oracle_text.clone());
                 }
                 if include_prices {
                     c.price_usd = info.price_usd;
@@ -934,10 +1667,23 @@ impl CollectionDb {
             }
         }
 
+        deck.owned_count = owned_total;
+        deck.missing_count = missing_total;
+        deck.cover_image = cover_art.or(fallback_art);
+        let mut ci = String::new();
+        for (flag, ch) in ci_flags.iter().zip(['W', 'U', 'B', 'R', 'G']) {
+            if *flag {
+                ci.push(ch);
+            }
+        }
+        deck.color_identity = ci;
+        let rounded_val = include_prices.then(|| (total_val * 100.0).round() / 100.0);
+        deck.total_value = rounded_val;
+
         Ok(Some(DeckDetail {
             deck,
             cards,
-            total_value: include_prices.then(|| (total_val * 100.0).round() / 100.0),
+            total_value: rounded_val,
         }))
     }
 
@@ -1025,4 +1771,200 @@ impl CollectionDb {
         );
         Ok(())
     }
+
+    pub fn import_decklist_text(
+        &self,
+        deck_id: i64,
+        text: &str,
+        cards_db: &CardsDb,
+    ) -> Result<(usize, DeckDetail), DbError> {
+        if self.get_deck_summary(deck_id)?.is_none() {
+            return Err(DbError::NotFound);
+        }
+        let mut board = "main";
+        let mut added = 0usize;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with("//") || line.starts_with('#') {
+                continue;
+            }
+            let low = line.to_ascii_lowercase();
+            if low == "commander" || low == "commander:" {
+                board = "commander";
+                continue;
+            }
+            if low == "sideboard" || low == "sideboard:" || low == "side" {
+                board = "side";
+                continue;
+            }
+            if low == "deck" || low == "mainboard" || low == "mainboard:" || low == "main" {
+                board = "main";
+                continue;
+            }
+            // Parse leading quantity like "4 Lightning Bolt" or "1x Sol Ring (CMM) 410"
+            let mut parts = line.splitn(2, char::is_whitespace);
+            let first = parts.next().unwrap_or("");
+            let rest = parts.next().unwrap_or("").trim();
+            let qty_str = first.trim_end_matches(['x', 'X']);
+            let (qty, mut card_part) = if let Ok(n) = qty_str.parse::<i64>() {
+                (n.max(1), rest)
+            } else {
+                (1i64, line)
+            };
+            // Strip trailing foil markers (*F*, *E*) and optional "(SET) 123"
+            card_part = card_part.trim_end_matches("*F*").trim_end_matches("*E*").trim();
+            let mut set_code: Option<String> = None;
+            let mut col_num: Option<String> = None;
+            if let Some(lp) = card_part.rfind('(') {
+                if let Some(rp) = card_part[lp..].find(')') {
+                    let sc = card_part[lp + 1..lp + rp].trim();
+                    if sc.len() >= 2 && sc.len() <= 6 && sc.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        set_code = Some(sc.to_string());
+                        let after = card_part[lp + rp + 1..].trim();
+                        if !after.is_empty() {
+                            col_num = after.split_whitespace().next().map(str::to_string);
+                        }
+                        card_part = card_part[..lp].trim();
+                    }
+                }
+            }
+            if card_part.is_empty() {
+                continue;
+            }
+            let card_info = match (set_code.as_deref(), col_num.as_deref()) {
+                (Some(sc), Some(cn)) => cards_db.get_by_set_number(sc, cn),
+                _ => None,
+            }
+            .or_else(|| cards_db.search(card_part, set_code.as_deref(), 1).into_iter().next())
+            .or_else(|| cards_db.search(card_part, None, 1).into_iter().next());
+
+            let cname = card_info
+                .as_ref()
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| card_part.to_string());
+            let cid = card_info.map(|c| c.id);
+
+            self.conn.execute(
+                "INSERT INTO deck_cards (deck_id, card_name, card_id, quantity, board)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(deck_id, card_name, board)
+                 DO UPDATE SET quantity = excluded.quantity, card_id = COALESCE(excluded.card_id, deck_cards.card_id)",
+                params![deck_id, cname, cid, qty, board],
+            )?;
+            added += 1;
+        }
+        self.conn.execute(
+            "UPDATE decks SET updated_at = ?1 WHERE id = ?2",
+            params![now_iso(), deck_id],
+        )?;
+        let detail = self
+            .get_deck_detail(deck_id, cards_db, true)?
+            .ok_or(DbError::NotFound)?;
+        Ok((added, detail))
+    }
+
+    pub fn export_deck_text(
+        &self,
+        deck_id: i64,
+        kind: &str,
+        cards_db: &CardsDb,
+    ) -> Result<(String, String), DbError> {
+        let Some(detail) = self.get_deck_detail(deck_id, cards_db, true)? else {
+            return Err(DbError::NotFound);
+        };
+        let mut out = String::new();
+        let kind_low = kind.to_ascii_lowercase();
+        if kind_low == "buylist" {
+            for c in &detail.cards {
+                let missing = (c.quantity - c.owned_quantity).max(0);
+                if missing > 0 {
+                    out.push_str(&format!("{missing} {}\n", c.card_name));
+                }
+            }
+            return Ok((format!("{}-buylist.txt", sanitize_filename(&detail.deck.name)), out));
+        }
+        let sections = [
+            ("commander", "Commander"),
+            ("main", "Deck"),
+            ("side", "Sideboard"),
+        ];
+        for (board, header) in sections {
+            let group: Vec<&DeckCardItem> =
+                detail.cards.iter().filter(|c| c.board == board).collect();
+            if group.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(header);
+            out.push('\n');
+            for c in group {
+                if kind_low == "arena" {
+                    if let (Some(sc), Some(cn)) = (c.set_code.as_deref(), c.card_number.as_deref()) {
+                        out.push_str(&format!("{} {} ({}) {}\n", c.quantity, c.card_name, sc.to_ascii_uppercase(), cn));
+                    } else {
+                        out.push_str(&format!("{} {}\n", c.quantity, c.card_name));
+                    }
+                } else {
+                    out.push_str(&format!("{} {}\n", c.quantity, c.card_name));
+                }
+            }
+        }
+        Ok((format!("{}.txt", sanitize_filename(&detail.deck.name)), out))
+    }
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if s.is_empty() { "deck".into() } else { s }
+}
+
+fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else {
+            match c {
+                '"' => in_quotes = true,
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                }
+                '\r' => {}
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    if row.iter().any(|s| !s.trim().is_empty()) {
+                        rows.push(std::mem::take(&mut row));
+                    } else {
+                        row.clear();
+                    }
+                }
+                _ => field.push(c),
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        if row.iter().any(|s| !s.trim().is_empty()) {
+            rows.push(row);
+        }
+    }
+    rows
 }

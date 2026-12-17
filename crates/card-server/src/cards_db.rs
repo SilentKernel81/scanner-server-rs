@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
@@ -20,6 +20,7 @@ pub struct CardInfo {
     pub price_usd_foil: Option<f64>,
     pub price_usd_etched: Option<f64>,
     pub image_uri: String,
+    pub back_image_uri: String,
     pub oracle_text: String,
     pub released_at: String,
 }
@@ -59,6 +60,31 @@ impl CardsDb {
         Some(conn)
     }
 
+    fn select_cols(conn: &Connection) -> &'static str {
+        let has_back = conn
+            .prepare("PRAGMA table_info(cards)")
+            .ok()
+            .and_then(|mut st| {
+                st.query_map([], |r| r.get::<_, String>(1))
+                    .ok()
+                    .map(|rows| rows.flatten().any(|c| c == "back_image_uri"))
+            })
+            .unwrap_or(false);
+        if has_back {
+            "id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
+             COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
+             COALESCE(colors,''), COALESCE(color_identity,''), cmc,
+             COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
+             COALESCE(image_uri,''), COALESCE(back_image_uri,''), COALESCE(oracle_text,''), COALESCE(released_at,'')"
+        } else {
+            "id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
+             COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
+             COALESCE(colors,''), COALESCE(color_identity,''), cmc,
+             COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
+             COALESCE(image_uri,''), '', COALESCE(oracle_text,''), COALESCE(released_at,'')"
+        }
+    }
+
     pub fn stats(&self) -> CatalogStats {
         let Some(conn) = self.open_ro() else {
             return CatalogStats {
@@ -82,13 +108,9 @@ impl CardsDb {
 
     pub fn get_by_id(&self, id: &str) -> Option<CardInfo> {
         let conn = self.open_ro()?;
+        let cols = Self::select_cols(&conn);
         conn.query_row(
-            "SELECT id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
-                    COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
-                    COALESCE(colors,''), COALESCE(color_identity,''), cmc,
-                    COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
-                    COALESCE(image_uri,''), COALESCE(oracle_text,''), COALESCE(released_at,'')
-             FROM cards WHERE id = ?1",
+            &format!("SELECT {cols} FROM cards WHERE id = ?1"),
             params![id],
             row_to_card,
         )
@@ -99,18 +121,16 @@ impl CardsDb {
 
     pub fn get_by_set_number(&self, set_code: &str, collector_number: &str) -> Option<CardInfo> {
         let conn = self.open_ro()?;
+        let cols = Self::select_cols(&conn);
         let sc = set_code.trim().to_ascii_lowercase();
         let cn = collector_number.trim();
         let cn_stripped = cn.trim_start_matches('0');
         conn.query_row(
-            "SELECT id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
-                    COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
-                    COALESCE(colors,''), COALESCE(color_identity,''), cmc,
-                    COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
-                    COALESCE(image_uri,''), COALESCE(oracle_text,''), COALESCE(released_at,'')
-             FROM cards
-             WHERE LOWER(set_code) = ?1 AND (collector_number = ?2 OR collector_number = ?3)
-             LIMIT 1",
+            &format!(
+                "SELECT {cols} FROM cards
+                 WHERE LOWER(set_code) = ?1 AND (collector_number = ?2 OR collector_number = ?3)
+                 LIMIT 1"
+            ),
             params![sc, cn, cn_stripped],
             row_to_card,
         )
@@ -119,10 +139,33 @@ impl CardsDb {
         .flatten()
     }
 
+    pub fn get_printings_by_name(&self, name: &str, limit: usize) -> Vec<CardInfo> {
+        let Some(conn) = self.open_ro() else {
+            return Vec::new();
+        };
+        let cols = Self::select_cols(&conn);
+        let lim = limit.clamp(1, 200) as i64;
+        let low = name.trim().to_ascii_lowercase();
+        let mut stmt = match conn.prepare(&format!(
+            "SELECT {cols} FROM cards
+             WHERE LOWER(name) = ?1
+             ORDER BY released_at DESC, set_code ASC, collector_number ASC
+             LIMIT ?2"
+        )) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        stmt.query_map(params![low, lim], row_to_card)
+            .ok()
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
     pub fn search(&self, query: &str, set_code: Option<&str>, limit: usize) -> Vec<CardInfo> {
         let Some(conn) = self.open_ro() else {
             return Vec::new();
         };
+        let cols = Self::select_cols(&conn);
         let q = query.trim();
         let lim = limit.clamp(1, 100) as i64;
         let like = format!("%{}%", q.to_ascii_lowercase());
@@ -130,18 +173,13 @@ impl CardsDb {
 
         if let Some(sc) = set_code.map(str::trim).filter(|s| !s.is_empty()) {
             let sc_low = sc.to_ascii_lowercase();
-            let mut stmt = match conn.prepare(
-                "SELECT id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
-                        COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
-                        COALESCE(colors,''), COALESCE(color_identity,''), cmc,
-                        COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
-                        COALESCE(image_uri,''), COALESCE(oracle_text,''), COALESCE(released_at,'')
-                 FROM cards
+            let mut stmt = match conn.prepare(&format!(
+                "SELECT {cols} FROM cards
                  WHERE LOWER(set_code) = ?1
                    AND (?2 = '' OR LOWER(name) LIKE ?3 OR LOWER(COALESCE(flavor_name,'')) LIKE ?3 OR collector_number = ?2)
                  ORDER BY CASE WHEN LOWER(name) LIKE ?4 THEN 0 ELSE 1 END, released_at DESC, name ASC
-                 LIMIT ?5",
-            ) {
+                 LIMIT ?5"
+            )) {
                 Ok(s) => s,
                 Err(_) => return Vec::new(),
             };
@@ -150,16 +188,9 @@ impl CardsDb {
                 .map(|rows| rows.flatten().collect())
                 .unwrap_or_default()
         } else if q.is_empty() {
-            let mut stmt = match conn.prepare(
-                "SELECT id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
-                        COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
-                        COALESCE(colors,''), COALESCE(color_identity,''), cmc,
-                        COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
-                        COALESCE(image_uri,''), COALESCE(oracle_text,''), COALESCE(released_at,'')
-                 FROM cards
-                 ORDER BY released_at DESC, name ASC
-                 LIMIT ?1",
-            ) {
+            let mut stmt = match conn.prepare(&format!(
+                "SELECT {cols} FROM cards ORDER BY released_at DESC, name ASC LIMIT ?1"
+            )) {
                 Ok(s) => s,
                 Err(_) => return Vec::new(),
             };
@@ -168,18 +199,13 @@ impl CardsDb {
                 .map(|rows| rows.flatten().collect())
                 .unwrap_or_default()
         } else {
-            let mut stmt = match conn.prepare(
-                "SELECT id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
-                        COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
-                        COALESCE(colors,''), COALESCE(color_identity,''), cmc,
-                        COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
-                        COALESCE(image_uri,''), COALESCE(oracle_text,''), COALESCE(released_at,'')
-                 FROM cards
+            let mut stmt = match conn.prepare(&format!(
+                "SELECT {cols} FROM cards
                  WHERE LOWER(name) LIKE ?1 OR LOWER(COALESCE(flavor_name,'')) LIKE ?1
                  ORDER BY CASE WHEN LOWER(name) = ?2 THEN 0 WHEN LOWER(name) LIKE ?3 THEN 1 ELSE 2 END,
                           released_at DESC, name ASC
-                 LIMIT ?4",
-            ) {
+                 LIMIT ?4"
+            )) {
                 Ok(s) => s,
                 Err(_) => return Vec::new(),
             };
@@ -190,7 +216,7 @@ impl CardsDb {
         }
     }
 
-    /// Batch lookup of `CardInfo` by Scryfall card IDs (for enriching inventory & deck rows).
+    /// Fast batched lookup of `CardInfo` by Scryfall card IDs (chunks of 500).
     pub fn lookup_many(&self, ids: &[String]) -> HashMap<String, CardInfo> {
         let mut out = HashMap::new();
         if ids.is_empty() {
@@ -199,23 +225,79 @@ impl CardsDb {
         let Some(conn) = self.open_ro() else {
             return out;
         };
-        let mut stmt = match conn.prepare(
-            "SELECT id, name, COALESCE(set_code,''), COALESCE(set_name,''), COALESCE(collector_number,''),
-                    COALESCE(rarity,''), COALESCE(type_line,''), COALESCE(mana_cost,''),
-                    COALESCE(colors,''), COALESCE(color_identity,''), cmc,
-                    COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
-                    COALESCE(image_uri,''), COALESCE(oracle_text,''), COALESCE(released_at,'')
-             FROM cards WHERE id = ?1",
-        ) {
-            Ok(s) => s,
-            Err(_) => return out,
+        let cols = Self::select_cols(&conn);
+        let unique: Vec<&str> = {
+            let mut seen = HashSet::with_capacity(ids.len());
+            ids.iter()
+                .filter_map(|s| {
+                    let t = s.trim();
+                    if !t.is_empty() && seen.insert(t) {
+                        Some(t)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
         };
-        for id in ids {
-            if out.contains_key(id) {
-                continue;
+        for chunk in unique.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!("SELECT {cols} FROM cards WHERE id IN ({placeholders})");
+            if let Ok(mut stmt) = conn.prepare(&sql) {
+                let vals: Vec<rusqlite::types::Value> = chunk
+                    .iter()
+                    .map(|s| rusqlite::types::Value::Text((*s).to_string()))
+                    .collect();
+                if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(vals), row_to_card) {
+                    for card in rows.flatten() {
+                        out.insert(card.id.clone(), card);
+                    }
+                }
             }
-            if let Ok(Some(card)) = stmt.query_row(params![id], row_to_card).optional() {
-                out.insert(id.clone(), card);
+        }
+        out
+    }
+
+    /// Batch lookup of a representative printing by lowercase exact card name (prefers newest with image).
+    pub fn lookup_by_names(&self, names: &[String]) -> HashMap<String, CardInfo> {
+        let mut out: HashMap<String, CardInfo> = HashMap::new();
+        if names.is_empty() {
+            return out;
+        }
+        let Some(conn) = self.open_ro() else {
+            return out;
+        };
+        let cols = Self::select_cols(&conn);
+        let unique: Vec<String> = {
+            let mut seen = HashSet::with_capacity(names.len());
+            names
+                .iter()
+                .filter_map(|s| {
+                    let low = s.trim().to_ascii_lowercase();
+                    if !low.is_empty() && seen.insert(low.clone()) {
+                        Some(low)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        for chunk in unique.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT {cols} FROM cards WHERE LOWER(name) IN ({placeholders})
+                 ORDER BY CASE WHEN COALESCE(image_uri,'') != '' THEN 0 ELSE 1 END, released_at DESC"
+            );
+            if let Ok(mut stmt) = conn.prepare(&sql) {
+                let vals: Vec<rusqlite::types::Value> = chunk
+                    .iter()
+                    .map(|s| rusqlite::types::Value::Text(s.clone()))
+                    .collect();
+                if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(vals), row_to_card) {
+                    for card in rows.flatten() {
+                        let key = card.name.to_ascii_lowercase();
+                        out.entry(key).or_insert(card);
+                    }
+                }
             }
         }
         out
@@ -229,6 +311,14 @@ impl CardsDb {
                 .or(card.price_usd_foil)
                 .or(card.price_usd),
             _ => card.price_usd,
+        }
+    }
+
+    pub fn art_crop_from_image(image_uri: &str) -> String {
+        if image_uri.contains("/normal/") {
+            image_uri.replacen("/normal/", "/art_crop/", 1)
+        } else {
+            image_uri.to_string()
         }
     }
 }
@@ -250,7 +340,8 @@ fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
         price_usd_foil: r.get(12)?,
         price_usd_etched: r.get(13)?,
         image_uri: r.get(14)?,
-        oracle_text: r.get(15)?,
-        released_at: r.get(16)?,
+        back_image_uri: r.get(15)?,
+        oracle_text: r.get(16)?,
+        released_at: r.get(17)?,
     })
 }

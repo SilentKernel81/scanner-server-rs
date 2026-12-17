@@ -30,6 +30,9 @@ async fn health() -> Json<serde_json::Value> {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(web::app_page::index_page))
+        .route("/assets/app.css", get(web::app_page::app_css))
+        .route("/assets/app.js", get(web::app_page::app_js))
+        .route("/assets/share.js", get(web::app_page::share_js))
         .route("/api/health", get(health))
         // Engine.IO / Socket.IO WebSocket for camera stations (/station namespace)
         .route("/socket.io/", get(station_hub::socketio_ws))
@@ -66,6 +69,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Shared Scryfall card catalog
         .route("/api/cards/search", get(routes::cards::search_cards))
+        .route("/api/cards/printings", get(routes::cards::card_printings))
         .route("/api/cards/stats", get(routes::cards::catalog_stats))
         .route("/api/cards/{id}", get(routes::cards::get_card))
         // Per-user Collection & Backups (strictly isolated via AuthUser)
@@ -76,6 +80,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/collection/stats",
             get(routes::collection::collection_stats),
+        )
+        .route(
+            "/api/collection/bulk",
+            post(routes::collection::bulk_collection),
+        )
+        .route(
+            "/api/collection/export",
+            get(routes::collection::export_collection),
+        )
+        .route(
+            "/api/collection/import",
+            post(routes::collection::import_collection),
         )
         .route(
             "/api/collection/{id}",
@@ -113,6 +129,15 @@ pub fn build_router(state: AppState) -> Router {
             "/api/decks/{id}/cards/{entry_id}",
             delete(routes::decks::remove_deck_card),
         )
+        .route(
+            "/api/decks/{id}/duplicate",
+            post(routes::decks::duplicate_deck),
+        )
+        .route(
+            "/api/decks/{id}/import",
+            post(routes::decks::import_deck_cards),
+        )
+        .route("/api/decks/{id}/export", get(routes::decks::export_deck))
         // Share links (owner CRUD + public read-only GET routes)
         .route(
             "/api/shares",

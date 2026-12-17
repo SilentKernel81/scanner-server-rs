@@ -132,14 +132,17 @@ pub async fn share_collection(
 }
 
 /// Public read-only deck list endpoint.
-pub async fn share_decks(share: ShareAccess) -> Result<impl IntoResponse, ApiError> {
+pub async fn share_decks(
+    State(st): State<AppState>,
+    share: ShareAccess,
+) -> Result<impl IntoResponse, ApiError> {
     if !share.share.scope.allows_decks() {
         return Err(ApiError::forbidden(
             "This share link does not include decks",
         ));
     }
     let cdb = CollectionDb::open(&share.owner_store.collection_db())?;
-    let decks = cdb.list_decks(None)?;
+    let decks = cdb.list_decks_enriched(None, &st.cards_db, share.share.show_prices)?;
     Ok(Json(json!({
         "success": true,
         "read_only": true,

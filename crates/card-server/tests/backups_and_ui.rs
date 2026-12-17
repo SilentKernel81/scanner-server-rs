@@ -68,12 +68,22 @@ async fn dashboard_auth_redirect_and_per_user_backups_roundtrip() {
     assert_eq!(st, StatusCode::CREATED);
     let admin_ck = admin_ck.unwrap();
 
-    // Authenticated GET / serves dashboard HTML
+    // Authenticated GET / serves dashboard HTML and static assets
     let (st, _, html_bytes) = send(&app, Method::GET, "/", Some(&admin_ck), None).await;
     assert_eq!(st, StatusCode::OK);
     let html = String::from_utf8(html_bytes).unwrap();
     assert!(html.contains("Card Scanner"));
-    assert!(html.contains("EventSource('/api/events')"));
+    assert!(html.contains("/assets/app.js"));
+    assert!(html.contains("/assets/app.css"));
+
+    let (st, _, js_bytes) = send(&app, Method::GET, "/assets/app.js", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let js = String::from_utf8(js_bytes).unwrap();
+    assert!(js.contains("EventSource('/api/events')"));
+    let (st, _, _) = send(&app, Method::GET, "/assets/app.css", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = send(&app, Method::GET, "/assets/share.js", None, None).await;
+    assert_eq!(st, StatusCode::OK);
 
     let (st, _, _) = send(
         &app,
@@ -215,6 +225,142 @@ fn scryfall_atomic_writer_builds_queryable_cards_db() {
     let lotus = cdb.get_by_set_number("LEA", "232").unwrap();
     assert_eq!(lotus.name, "Black Lotus");
     assert_eq!(lotus.price_usd, Some(50000.0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn bulk_csv_and_deck_import_export_roundtrip() {
+    let dir = temp_data_dir("card-server-rich-api");
+    let state = AppState::open(&dir).unwrap();
+    let app = build_router(state);
+
+    let (st, admin_ck, _) = send(
+        &app,
+        Method::POST,
+        "/api/auth/bootstrap",
+        None,
+        Some(json!({ "username": "admin", "password": "admin-password-1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ck = admin_ck.unwrap();
+
+    // CSV import
+    let csv = "Quantity,Name,Set Code,Set Name,Collector Number,Finish,Condition,Location,Tags\n2,Sol Ring,CMM,Commander Masters,410,foil,Near Mint,Binder 1,staple\n1,Arcane Signet,CMM,Commander Masters,367,regular,Near Mint,Box A,\n";
+    let (st, _, b) = send(
+        &app,
+        Method::POST,
+        "/api/collection/import",
+        Some(&ck),
+        Some(json!({ "csv": csv })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["imported"], 2);
+
+    // Fetch all (limit=0)
+    let (st, _, b) = send(&app, Method::GET, "/api/collection?limit=0", Some(&ck), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let col: Value = serde_json::from_slice(&b).unwrap();
+    let ids: Vec<i64> = col["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+
+    // Bulk move location & add tag
+    let (st, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/collection/bulk",
+        Some(&ck),
+        Some(json!({ "ids": ids, "action": "location", "value": "Trade Binder" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/collection/bulk",
+        Some(&ck),
+        Some(json!({ "ids": ids, "action": "add_tag", "value": "edh" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Export Moxfield CSV
+    let (st, _, csv_out) = send(
+        &app,
+        Method::GET,
+        "/api/collection/export?format=moxfield",
+        Some(&ck),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let csv_str = String::from_utf8(csv_out).unwrap();
+    assert!(csv_str.contains("Sol Ring"));
+    assert!(csv_str.contains("edh"));
+
+    // Create deck, import decklist text, export buylist & duplicate
+    let (st, _, db) = send(
+        &app,
+        Method::POST,
+        "/api/decks",
+        Some(&ck),
+        Some(json!({ "name": "Artifacts", "format": "commander" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let deck_id = serde_json::from_slice::<Value>(&db).unwrap()["deck"]["id"]
+        .as_i64()
+        .unwrap();
+
+    let (st, _, imp_b) = send(
+        &app,
+        Method::POST,
+        &format!("/api/decks/{deck_id}/import"),
+        Some(&ck),
+        Some(json!({ "text": "Commander\n1 Urza, Lord High Artificer\n\nDeck\n1 Sol Ring\n1 Mana Crypt\n" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let imp_v: Value = serde_json::from_slice(&imp_b).unwrap();
+    assert_eq!(imp_v["added"], 3);
+    // Sol Ring is owned (1/1), Urza and Mana Crypt are missing (2)
+    assert_eq!(imp_v["detail"]["deck"]["owned_count"], 1);
+    assert_eq!(imp_v["detail"]["deck"]["missing_count"], 2);
+
+    let (st, _, buy_b) = send(
+        &app,
+        Method::GET,
+        &format!("/api/decks/{deck_id}/export?kind=buylist"),
+        Some(&ck),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let buy_str = String::from_utf8(buy_b).unwrap();
+    assert!(buy_str.contains("Mana Crypt"));
+    assert!(!buy_str.contains("Sol Ring"));
+
+    let (st, _, dup_b) = send(
+        &app,
+        Method::POST,
+        &format!("/api/decks/{deck_id}/duplicate"),
+        Some(&ck),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&dup_b).unwrap()["deck"]["name"],
+        "Artifacts (Copy)"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

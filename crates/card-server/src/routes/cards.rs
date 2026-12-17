@@ -28,6 +28,27 @@ pub async fn search_cards(
     }))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PrintingsQuery {
+    pub name: String,
+    pub limit: Option<usize>,
+}
+
+pub async fn card_printings(
+    State(st): State<AppState>,
+    _auth: AuthUser,
+    Query(query): Query<PrintingsQuery>,
+) -> impl IntoResponse {
+    let cards = st
+        .cards_db
+        .get_printings_by_name(&query.name, query.limit.unwrap_or(100));
+    Json(json!({
+        "success": true,
+        "count": cards.len(),
+        "cards": cards,
+    }))
+}
+
 pub async fn catalog_stats(
     State(st): State<AppState>,
     _auth: AuthUser,

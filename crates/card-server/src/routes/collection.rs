@@ -1,6 +1,6 @@
 use crate::auth::{ApiError, AuthUser};
 use crate::collection_db::{
-    AddInventoryInput, CollectionDb, InventoryFilter, UpdateInventoryInput,
+    AddInventoryInput, BulkInventoryInput, CollectionDb, InventoryFilter, UpdateInventoryInput,
 };
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -91,6 +91,65 @@ pub async fn delete_item(
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
     cdb.delete_inventory(id)?;
     Ok(Json(json!({ "success": true })))
+}
+
+pub async fn bulk_collection(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Json(input): Json<BulkInventoryInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let affected = cdb.bulk_inventory(&input, &st.cards_db)?;
+    Ok(Json(json!({ "success": true, "affected": affected })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExportQuery {
+    pub format: Option<String>,
+    pub ids: Option<String>,
+}
+
+pub async fn export_collection(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Query(query): Query<ExportQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let fmt = query.format.as_deref().unwrap_or("standard");
+    let parsed_ids: Option<Vec<i64>> = query.ids.as_deref().and_then(|s| {
+        let v: Vec<i64> = s
+            .split(',')
+            .filter_map(|p| p.trim().parse::<i64>().ok())
+            .collect();
+        if v.is_empty() { None } else { Some(v) }
+    });
+    let csv = cdb.export_csv(fmt, parsed_ids.as_deref(), &st.cards_db)?;
+    let filename = format!("collection-{fmt}.csv");
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+        ],
+        csv,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportCsvReq {
+    pub csv: String,
+}
+
+pub async fn import_collection(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<ImportCsvReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let imported = cdb.import_csv(&req.csv, &st.cards_db)?;
+    Ok(Json(json!({ "success": true, "imported": imported })))
 }
 
 pub async fn get_capture_image(

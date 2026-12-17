@@ -38,6 +38,7 @@ FROM rust:1-slim-trixie AS server-builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY web/app ./web/app
 RUN cargo build --release --locked -p card-server -p card-ocr \
     && strip target/release/card-server target/release/card-ocr
 
