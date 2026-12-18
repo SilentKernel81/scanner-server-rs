@@ -53,11 +53,20 @@ pub struct DropperState {
     pub last_pulse: Option<f64>,
     pub busy: bool,
     pub last_drop: Option<String>,
+    /// Always "wifi". Kept because the legacy server's page reads it
+    /// (`scanner.js`: `dropper.transport === 'wifi'`) to show the feeder as online.
     pub transport: &'static str,
     pub feeder: Option<Value>,
     pub online: Option<bool>,
     pub sensor: Option<SensorState>,
 }
+
+/// The dropper settings this station uses: a Wi-Fi feeder only.
+const DROPPER_KEYS: [&str; 3] = ["enabled", "feeder", "pair_key"];
+
+/// Keys the legacy Python server still sends from its GPIO-dropper days (Raspberry Pi support
+/// was dropped). Accepted and ignored, so a config saved there still loads here.
+const LEGACY_GPIO_KEYS: [&str; 5] = ["transport", "chip", "pin", "pulse_ms", "active_low"];
 
 pub fn checked_dropper(raw: Option<&Value>) -> Result<DropperConfig, String> {
     let Some(val) = raw else {
@@ -69,10 +78,20 @@ pub fn checked_dropper(raw: Option<&Value>) -> Result<DropperConfig, String> {
     let Some(obj) = val.as_object() else {
         return Err("The card dropper's settings are not a set of values".to_string());
     };
-    let allowed = ["enabled", "feeder", "pair_key", "transport", "chip", "pin", "pulse_ms", "active_low"];
     for k in obj.keys() {
-        if !allowed.contains(&k.as_str()) {
+        if !DROPPER_KEYS.contains(&k.as_str()) && !LEGACY_GPIO_KEYS.contains(&k.as_str()) {
             return Err(format!("Unknown card dropper setting: {k}"));
+        }
+    }
+    // A legacy server may still hold a GPIO dropper (Raspberry Pi pin). That transport is not
+    // supported any more: the dropper is off rather than refused, so the station's other
+    // settings and an earlier Wi-Fi pairing are not stuck behind an error every time.
+    if let Some(t) = obj.get("transport").and_then(Value::as_str) {
+        if t != "wifi" {
+            tracing::warn!(
+                "Card dropper: the '{t}' transport (Raspberry Pi GPIO) is not supported - dropper off; pair a Wi-Fi feeder instead"
+            );
+            return Ok(DropperConfig::default());
         }
     }
     let enabled = match obj.get("enabled") {

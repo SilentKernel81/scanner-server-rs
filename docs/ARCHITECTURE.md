@@ -128,6 +128,8 @@ CREATE TABLE server_settings (
 
 ## 6. Personal & Shared Camera Stations
 
+**Station hardware:** a Linux PC or laptop with a USB webcam (V4L2) and, optionally, a Wi-Fi card feeder, or the Android app in client mode. Raspberry Pi support (Pi camera, GPIO-pin dropper, Pi Docker images) was dropped on 2026-12-17 because the board is too expensive. The station still accepts the legacy server's GPIO dropper keys and ignores them; a GPIO dropper loads as switched off.
+
 No changes are required in `crates/card-station` — ownership and routing live entirely on the server:
 
 - **Personal station (`owner_user_id = Some(uid)`):**

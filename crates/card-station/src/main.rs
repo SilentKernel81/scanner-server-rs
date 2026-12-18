@@ -441,6 +441,29 @@ mod tests {
     }
 
     #[test]
+    fn dropper_legacy_gpio_keys() {
+        // A Wi-Fi config saved by the legacy server carries its old GPIO keys: accepted, ignored
+        let wifi = dropper::checked_dropper(Some(&json!({
+            "enabled": true,
+            "transport": "wifi",
+            "chip": "gpiochip0", "pin": 17, "pulse_ms": 40, "active_low": false,
+            "feeder": {"ip": "192.168.1.50"},
+            "pair_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+        })))
+        .unwrap();
+        assert!(wifi.enabled);
+        assert_eq!(wifi.feeder.unwrap().ip, "192.168.1.50");
+
+        // A GPIO dropper (Raspberry Pi, no longer supported) loads as off, not as an error
+        let gpio = dropper::checked_dropper(Some(&json!({
+            "enabled": true, "transport": "gpio", "chip": "gpiochip0", "pin": 17, "pulse_ms": 40
+        })))
+        .unwrap();
+        assert!(!gpio.enabled);
+        assert!(gpio.feeder.is_none());
+    }
+
+    #[test]
     fn corner_net_runs_on_real_frame_if_present() {
         let top = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let Some(net) = corner_net::CornerNet::load("auto", &top) else {
