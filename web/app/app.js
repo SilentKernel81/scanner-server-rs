@@ -3251,6 +3251,27 @@ if ($('btn-idx-sync')) {
   };
 }
 
+if ($('btn-idx-import')) {
+  $('btn-idx-import').onclick = () => $('idx-import-file').click();
+  $('idx-import-file').onchange = async () => {
+    const file = $('idx-import-file').files[0];
+    $('idx-import-file').value = '';
+    if (!file) return;
+    if (!confirm(`Replace the picture index with ${file.name}? The current one is kept as the backup.`)) return;
+    const form = new FormData();
+    form.append('file', file);
+    toast('Checking and importing the picture index…');
+    try {
+      const res = await api('/api/admin/index/import', { method: 'POST', body: form });
+      const i = res.imported || {};
+      toast(i.unchanged
+        ? 'That file is the index already in use - nothing changed'
+        : `Picture index replaced: ${Number(i.count).toLocaleString()} printings` + (i.backup ? ' (previous one kept as the backup)' : ''));
+      loadCatalogStatus();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
 async function loadVisionAiConfig() {
   try {
     const res = await api('/api/admin/vision-ai');

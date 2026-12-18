@@ -44,3 +44,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 v4l = "0.14"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

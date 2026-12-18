@@ -17,7 +17,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 0 | Remove Raspberry Pi leftovers | S | ☑ |
 | 1 | Data-correctness fixes | M | ☑ |
 | 2 | Capture registry: dedup, outcomes, phone answer, sync, undo | L | ☑ |
-| 3 | Picture index download/transfer (Android standalone) | M | ☐ |
+| 3 | Picture index export/import (phone download deferred) | M | ☑ |
 | 4 | Full backups + instance lock | M | ☐ |
 | 5 | Station stubs + lost toggles | M | ☐ |
 | 6 | Other collections, buy list, trade receives, sale picture | L | ☐ |
@@ -103,15 +103,35 @@ The Rust code never implemented a Pi camera or GPIO dropper. Only the dropper se
   - The tests run one server at a time on CPU OCR. Several test servers in one process, each with its own OCR on WebGPU at once, crashed ONNX Runtime (SIGSEGV). Either measure alone stopped it in 12 runs. A real server can't do this: its OCR runs under one lock, and the foil model is CPU-only.
 - **Not tested: the Android app itself.** The answer is checked against the fields `ServerOutcome.parse` reads. The Rust station's uploader doesn't probe before resending; the server's dedup makes a resend harmless.
 
-## Phase 3: Picture index download and transfer
+## Phase 3: Picture index export and import ✔ done 2026-12-17
 
-The Android app's standalone mode downloads the index from the server. Legacy reference: `server/pages.py` / `card_data.py` (`image_index_download`, `image_index_file`, `image_index_export` / `_import` / `_backup`); `core/image_index.py`.
+Rescoped by the user: the Android app will be refactored, so the work stays on the server, the desktop program and the station. The phone's download routes moved to "Android app follow-ups" below.
 
-1. `GET /api/image_index/download`: a manifest (generation, sizes, kinds).
-2. `GET /api/image_index/download/{kind}?generation=`: the files. Use the **exact byte format the phone expects**; read the phone's loader first. If the Rust index format differs from the legacy one, add an export step that writes the legacy layout, and never let the phone parse a format it doesn't know.
-3. Admin: export the index as a zip, import a zip (validated, atomic swap + hot reload, which already exists in `index_builder.rs`), and include the index in the full backup (Phase 4).
-4. Auth: these routes take the station token (the phone) or an admin session.
-- **Done when:** the phone's standalone mode downloads and matches with a Rust-served index.
+- **Why it matters without the phone:** the standalone desktop program (Phase 12) can take the house server's index in one file instead of building its own (hours, about 12 GB of pictures).
+- **The file** (`reading/index_archive.rs`): one zip with `manifest.json` and the front fingerprints, plus the double-faced backs (`backs`) and the set-symbol shields (`shields_manifest.json`) when the server has them.
+  - Fingerprints are stored uncompressed.
+  - Today's index is a 40 MB file, exported in about 1 s (release build).
+- **`GET /api/admin/index/export`:** every part is checked against its manifest's size and SHA-256. If a build publishes a new generation in the middle of reading, it reads again.
+- **`POST /api/admin/index/import`** (multipart `file`, up to 512 MB on this route only; the server's usual limit is 2 MB):
+  - Checked whole before anything changes:
+    - exactly the files the manifests name, by plain name only;
+    - sizes read from the zip's directory before unpacking (a zip bomb is refused);
+    - descriptor and patch sizes;
+    - checksums, plus the zip's own CRC.
+  - Refused (409) while the index is being built. While an import runs no build can start (`IndexUpdater::exclusive`), since a build would publish what it held in memory over it.
+  - The index in use is saved first as the one backup, `data/image_index_backup.zip`, written to a temporary name, synced and renamed; if that fails, nothing changes.
+  - Then it's published as a new generation that keeps its own `built` time, and the reader reloads at once.
+  - The same file as the index in use changes nothing and makes no backup.
+  - **An export from the legacy Python server imports** (3 files, no backs); the server's own shields are kept.
+- **`GET /api/admin/index/backup`:** downloads that backup, to import again to go back.
+- **Admin > Picture & Shield Index:** buttons to download the index file, replace it from a file, and download the last backup.
+- **Tests:**
+  - `tests/index_archive.rs` (5): round trip, backup, legacy file, refusals (damaged, foreign, extra file, path names, zip bomb), and the routes (admin-only, over 2 MB, 409 during a build, reader reloads).
+  - Mutation-checked: without the checksum check, the size-before-unpack check or the build guard, a test fails.
+- **Tried on copies of real data:**
+  - The Rust index (117,466 printings, 1,600 backs, 35,707 shields) exported, imported into an empty folder, and loaded by the reader.
+  - Legacy's own `export_archive` of its index (112,765 printings) imported over it, with the backup made and the shields kept.
+- **Full backups including the index:** Phase 4.
 
 ## Phase 4: Full backups and the instance lock
 
@@ -240,6 +260,17 @@ Legacy reference: `server/program.py` (`--app`, `--no-browser`, `--no-station`, 
 ---
 
 ## Android app follow-ups (in `../mtg-scanner-android`, for later)
+
+The app is to be refactored (user, 2026-12-17). Until then, server work doesn't target it.
+
+- [ ] **Picture index download for the phone's standalone mode** (deferred from Phase 3). Legacy: `stations_api.py` `image_index_download` / `image_index_file`; the app: `reading/IndexDownload.kt`, `ImageIndex.kt`.
+  - **Listing:** `descriptor`, `generation`, `count`, `hash_bytes`, `built`, `building{running,done,total}`, `card_data_updating`, and `files[{kind,bytes,sha256,url}]`.
+  - **Files:** the hashes and ids as on disk, plus the gzipped `printings` TSV (columns by name: `id set number oracle_id finishes name released_at frame`; deterministic gzip with mtime 0; its URL carries `&version=<sha>`).
+  - **Requests:**
+    - Range/If-Range against ETag `"<sha256>"`, answered 206;
+    - a 409 when the generation or the table changed;
+    - station-token auth.
+  - The Rust index files are already in legacy's layout, and every table column is in `cards_database.db`. Revisit after the refactor: the new app may want the export zip above instead.
 
 - [ ] **Send `captured_at_ms` with each capture** (epoch ms, when the picture was taken), as `card-station` does since 837937b.
   - Where: `ScannerServer.kt` `sendCapture`, next to `capture_id`.

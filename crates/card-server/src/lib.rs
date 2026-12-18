@@ -101,6 +101,20 @@ pub fn build_router(state: AppState) -> Router {
             "/api/admin/index/update",
             post(routes::cards::admin_index_update),
         )
+        .route(
+            "/api/admin/index/export",
+            get(routes::cards::admin_index_export),
+        )
+        .route(
+            "/api/admin/index/backup",
+            get(routes::cards::admin_index_backup),
+        )
+        .route(
+            "/api/admin/index/import",
+            post(routes::cards::admin_index_import).layer(axum::extract::DefaultBodyLimit::max(
+                routes::cards::MAX_INDEX_UPLOAD_BYTES,
+            )),
+        )
         // Price sources, MTGJSON shop/buylist prices, and Auto-Schedules
         .route("/api/prices/source", get(routes::cards::get_price_source))
         .route(

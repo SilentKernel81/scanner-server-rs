@@ -50,6 +50,22 @@ impl IndexUpdater {
         self.status.lock().unwrap().clone()
     }
 
+    /// Hold the index for something that replaces it (an import): `None` while a build runs; while
+    /// the guard lives no build can start (it would publish what it held in memory over it).
+    pub fn exclusive(&self, phase: &str) -> Option<IndexExclusive> {
+        let mut st = self.status.lock().unwrap();
+        if st.running {
+            return None;
+        }
+        let before = st.clone();
+        st.running = true;
+        st.phase = phase.to_string();
+        Some(IndexExclusive {
+            status: self.status.clone(),
+            before,
+        })
+    }
+
     /// Launch an incremental background sync of missing front hashes, DFC back hashes, and pre-modern shields.
     /// Returns `Ok(false)` if a sync is already running.
     pub fn trigger(
@@ -94,6 +110,18 @@ impl IndexUpdater {
     }
 }
 
+/// See [`IndexUpdater::exclusive`]: dropping it lets builds start again.
+pub struct IndexExclusive {
+    status: Arc<Mutex<IndexSyncStatus>>,
+    before: IndexSyncStatus,
+}
+
+impl Drop for IndexExclusive {
+    fn drop(&mut self) {
+        *self.status.lock().unwrap() = self.before.clone();
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
@@ -115,6 +143,17 @@ pub fn write_image_index_generation(
     index_dir: &Path,
     front_entries: &[(String, [u8; HASH_BYTES])],
     back_entries: &[(String, [u8; HASH_BYTES])],
+) -> Result<String, String> {
+    write_image_index_generation_built(index_dir, front_entries, back_entries, None)
+}
+
+/// [`write_image_index_generation`], with the time it was built (`None`: now) - an imported
+/// index keeps its own.
+pub fn write_image_index_generation_built(
+    index_dir: &Path,
+    front_entries: &[(String, [u8; HASH_BYTES])],
+    back_entries: &[(String, [u8; HASH_BYTES])],
+    built: Option<&str>,
 ) -> Result<String, String> {
     std::fs::create_dir_all(index_dir).map_err(|e| format!("create index dir: {e}"))?;
 
@@ -141,7 +180,7 @@ pub fn write_image_index_generation(
         "descriptor": HASH_DESCRIPTOR,
         "count": front_entries.len(),
         "hash_bytes": HASH_BYTES,
-        "built": chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        "built": built.map(str::to_string).unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
         "generation": gen_tag,
         "hashes": hashes_name,
         "ids": ids_name,
@@ -215,6 +254,15 @@ pub fn write_shield_index_generation(
     index_dir: &Path,
     entries: &[(String, Vec<u8>)],
 ) -> Result<String, String> {
+    write_shield_index_generation_built(index_dir, entries, None)
+}
+
+/// [`write_shield_index_generation`], with the time it was built (`None`: now).
+pub fn write_shield_index_generation_built(
+    index_dir: &Path,
+    entries: &[(String, Vec<u8>)],
+    built: Option<&str>,
+) -> Result<String, String> {
     std::fs::create_dir_all(index_dir).map_err(|e| format!("create index dir: {e}"))?;
 
     let mut ids_buf = String::with_capacity(entries.len() * 37);
@@ -244,7 +292,7 @@ pub fn write_shield_index_generation(
         "width": PATCH_W,
         "height": PATCH_H,
         "count": entries.len(),
-        "built": chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        "built": built.map(str::to_string).unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
         "generation": gen_tag,
         "ids": ids_name,
         "patches": patches_name,

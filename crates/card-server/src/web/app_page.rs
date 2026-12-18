@@ -722,6 +722,13 @@ const APP_HTML: &str = r#"<!doctype html>
                 <button class="primary" id="btn-idx-sync">Sync Missing Image Index</button>
                 <span class="muted">Incrementally downloads only missing card fronts, DFC backs, and pre-modern set shields.</span>
               </div>
+              <div class="row" style="margin-top:0.5rem">
+                <a class="btn" id="btn-idx-export" href="/api/admin/index/export" download>Download index file</a>
+                <button id="btn-idx-import">Replace from file…</button>
+                <input type="file" id="idx-import-file" accept=".zip,application/zip" hidden>
+                <a class="btn" id="btn-idx-backup" href="/api/admin/index/backup" download>Download last backup</a>
+                <span class="muted">Copy the index to another server or the desktop program instead of building it there (hours). A file from the old server works too. The index it replaces is kept as the backup.</span>
+              </div>
             </div>
 
             <div class="panel">

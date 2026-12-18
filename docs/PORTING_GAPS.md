@@ -25,7 +25,7 @@ any related name, so it's likely but not proven.
 
 ## 2. Android app compatibility
 
-✔ *Upload answer, probe, sync and undo done in Phase 2* (the app itself untested); the picture index download is Phase 3.
+✔ *Upload answer, probe, sync and undo done in Phase 2* (the app itself untested); the picture index download is deferred until the Android app is refactored (admin export/import done in Phase 3).
 
 The phone calls 6 server endpoints. **[read]**
 
@@ -36,7 +36,7 @@ The phone calls 6 server endpoints. **[read]**
 | `GET /api/stations/{id}/captures/{n}` | **stub, always 404** (see 1.1) |
 | `GET/DELETE /api/stations/{id}/captures/{n}/sync` | **missing**. The columns to support it exist (`inventory_captures.capture_key`, `scan_tray.capture_id`, `review_queue.capture_id`), but there's no route and no per-station capture number. |
 | `POST /api/stations/{id}/undo` | **missing** (only a global `/api/scan/tray/undo`) |
-| `GET /api/image_index/download`, `/download/{kind}?generation=` | **missing**. The app's standalone mode depends on it. |
+| `GET /api/image_index/download`, `/download/{kind}?generation=` | **missing**. The app's standalone mode depends on it. *Deferred until the Android refactor; the admin export/import of the index was done in Phase 3.* |
 
 ## 3. Features missing entirely
 

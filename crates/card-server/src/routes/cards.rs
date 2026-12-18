@@ -1,5 +1,6 @@
 use crate::auth::{AdminUser, ApiError, AuthUser};
 use crate::backups;
+use crate::reading::index_archive;
 use crate::collection_db::CollectionDb;
 use crate::prices::{self, AutoScheduleConfig};
 use crate::routes::scan::prune_old_captures;
@@ -430,4 +431,158 @@ pub async fn admin_diagnostics(
         ],
         body,
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The picture index as one file (reading/index_archive.rs): exported from this server, imported
+// into another (the standalone desktop program takes the house server's instead of building its
+// own for hours), and the one backup an import leaves.
+// ---------------------------------------------------------------------------------------------
+
+/// The largest index file accepted (today's whole index is about 45 MB).
+pub const MAX_INDEX_UPLOAD_BYTES: usize = 512 * 1024 * 1024;
+
+fn zip_download(bytes: Vec<u8>, name: String) -> axum::response::Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+fn day_of(built: &Option<String>) -> String {
+    built.as_deref().unwrap_or("unknown").chars().take(10).collect()
+}
+
+/// `GET /api/admin/index/export`: the current picture index as one zip.
+pub async fn admin_index_export(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> Result<axum::response::Response, ApiError> {
+    let index_dir = st.data_dir.join("image_index");
+    let packed = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), ApiError> {
+        let files = index_archive::read_current(&index_dir)
+            .map_err(|e| ApiError::conflict(e.0))?
+            .ok_or_else(|| ApiError::not_found("This server has no picture index to download"))?;
+        let mut out = std::io::Cursor::new(Vec::new());
+        index_archive::write_archive(&files, &mut out).map_err(ApiError::internal)?;
+        let name = format!("picture-index-{}-{}.zip", files.count(), day_of(&files.built));
+        Ok((out.into_inner(), name))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(zip_download(packed.0, packed.1))
+}
+
+/// `GET /api/admin/index/backup`: the index the last import replaced, to import again to go back.
+pub async fn admin_index_backup(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> Result<axum::response::Response, ApiError> {
+    let data_dir = st.data_dir.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        let info = index_archive::backup_info(&data_dir)?;
+        let bytes = std::fs::read(index_archive::backup_path(&data_dir)).ok()?;
+        Some((info, bytes))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    let ((count, built), bytes) =
+        found.ok_or_else(|| ApiError::not_found("There is no backup of the picture index yet"))?;
+    Ok(zip_download(bytes, format!("picture-index-backup-{count}-{}.zip", day_of(&built))))
+}
+
+/// `POST /api/admin/index/import` (multipart `file`): replace the picture index with an uploaded
+/// one - legacy's export too. Checked whole first; refused while the index is being built; the
+/// index in use is saved as the one backup; then published and loaded by the reader at once.
+pub async fn admin_index_import(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+    mut multipart: axum::extract::Multipart,
+) -> Result<impl IntoResponse, ApiError> {
+    use std::io::Write;
+    // To a temporary file beside the index: it is too big to hold twice in memory
+    let tmp = st
+        .data_dir
+        .join(format!("image_index_upload-{}.zip.tmp", uuid::Uuid::new_v4().simple()));
+    struct RemoveOnDrop(std::path::PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = RemoveOnDrop(tmp.clone());
+    let mut got = false;
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("Invalid upload: {e}")))?
+    {
+        if field.name() != Some("file") {
+            continue;
+        }
+        let mut out = std::fs::File::create(&tmp)
+            .map_err(|e| ApiError::internal(format!("could not keep the upload: {e}")))?;
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|e| ApiError::bad_request(format!("The upload was cut off: {e}")))?
+        {
+            out.write_all(&chunk)
+                .map_err(|e| ApiError::internal(format!("could not keep the upload: {e}")))?;
+        }
+        got = true;
+        break;
+    }
+    if !got {
+        return Err(ApiError::bad_request("No file uploaded"));
+    }
+
+    // Checked whole before the index is touched: a bad file disturbs nothing
+    let path = tmp.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        let f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        index_archive::read_archive(std::io::BufReader::new(f)).map_err(|e| e.0)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(ApiError::bad_request)?;
+
+    let Some(hold) = st.index_updater.exclusive("Importing a picture index...") else {
+        return Err(ApiError::conflict(
+            "The picture index is being built: wait for it to finish, then upload again",
+        ));
+    };
+    let (data_dir, cards_db, reading) = (st.data_dir.clone(), st.cards_db.clone(), st.reading.clone());
+    let imported = tokio::task::spawn_blocking(move || {
+        let index_dir = data_dir.join("image_index");
+        let done = index_archive::import(&data_dir, &index_dir, &files)?;
+        if !done.unchanged {
+            reading.reload(&data_dir, &cards_db);
+        }
+        Ok::<_, String>(done)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError::internal(format!("The picture index was not replaced: {e}")))?;
+    drop(hold);
+    tracing::info!(
+        "Picture index imported: {} printings ({} backs, shields {:?}), built {:?}, unchanged {}, backup {}",
+        imported.count,
+        imported.backs,
+        imported.shields,
+        imported.built,
+        imported.unchanged,
+        imported.backup
+    );
+    Ok(Json(json!({
+        "success": true,
+        "imported": imported,
+        "index": st.reading.health(),
+        "sync": st.index_updater.status(),
+    })))
 }
