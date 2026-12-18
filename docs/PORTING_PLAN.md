@@ -19,7 +19,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 2 | Capture registry: dedup, outcomes, phone answer, sync, undo | L | ☑ |
 | 3 | Picture index export/import (phone download deferred) | M | ☑ |
 | 4 | Full backups + instance lock | M | ☑ |
-| 5 | Station stubs + lost toggles | M | ☐ |
+| 5 | Station stubs + lost toggles | M | ☑ |
 | 6 | Other collections, buy list, trade receives, sale picture | L | ☐ |
 | 7 | Deck features: EDHREC, ideas, URL import, Arena deck cost | L | ☐ |
 | 8 | Smaller collection/station gaps | M | ☐ |
@@ -169,22 +169,30 @@ Rescoped by the user: the Android app will be refactored, so the work stays on t
 - **Keep the server backup file private:** it holds password hashes, live sessions (they work on the restored server) and station tokens.
 - **Tried on a copy of your data:** your backup (12,920 cards, 58 decks, 3,970 Arena cards, 33 photos) in 27 ms, downloaded (10.8 MB), uploaded and restored in 65 ms; the server backup restored into an empty folder, and the binary started on it with your account and the full index (117,466 printings, 1,600 backs, 35,707 shields); a second server on it was refused.
 
-## Phase 5: Station stubs and lost toggles
+## Phase 5: Station stubs and lost toggles ✔ done 2026-12-18
 
-Code: `crates/card-station/src/scanner.rs`, `server_link.rs`. Legacy reference: `station/scanner.py` (`refocus`, `_check_focus_drift`, `_check_sharpness_drop`, `_run_focus_probe`, `_start_focus_check`, `_save_debug_frame`, `_record_debug_frame`).
-1. `refocus_every`: run a sweep after every N captures.
-2. `refocus_on_drop`: when a capture's sharpness falls below this fraction of the locked baseline, refocus.
-3. Focus check before the first card of a run: probe one step either way and keep the sharpest. Set `focus_probe_running` while it runs.
-4. `debug_trace_enabled`: save frames + JSON for slow or doubtful captures under the station's data dir, with a size cap.
-5. Remove the dead `status == "card_back"` branch in `main.rs`; the server's auto-capture pause already covers it.
-6. Add controls (UI and server, through `station_set` / prefs) for:
-   - fast scan
-   - debug trace
-   - refocus-on-drop
-   - "cards all the same way" (port the legacy meaning from `reading/` first)
-   - turning off the stop at card back
-   - forgetting a feeder and test-firing it (`forget_feeder`, `test_dropper`)
-- **Done when:** each setting changes behaviour, checked on a real webcam where possible. Mark untested ones as untested in the docs.
+Tried on the Anker PowerConf C200 (`/dev/video2`, focus 300–650) with the station and a server in scratch folders.
+- **Keeping the locked focus sharp** (`card-station/src/focus.rs`, run from the capture loop in `scanner.rs`). Measured as legacy does: the card's box scaled to 320 px wide, the variance of the Laplacian, the median of 3 frames.
+  - **Focus check every N captures** (`refocus_every`, 0 = off, at most 100): one step (10) one way, kept when ≥ 1.12x sharper, otherwise back, and the next probe tries the other way. A card that changes meanwhile (16x16 thumbnail) decides nothing.
+  - **Check before the first card of a scanning run** (when `refocus_every` is on, not within 30 s of a sweep): both ways, up to 3 steps; the card then settles again and is captured. Live: 430 → 420 (1.56x), then the capture.
+  - **Sharpness drop** (`refocus_on_drop`, 0–0.9): the last 3 captures all below the ratio × the median of the ones before (8 at least, a median ≥ 600, once a minute at most) → a sweep. Live: the lens moved behind the station's back (`v4l2-ctl`, 416 → 470); captures at 63, 64, 65 against 3459 → sweep → 416.
+  - **Drift**: while scanning, a still card blurry for 3 s → a sweep (every 15 s at most). Live: started at 470 (sharpness 60) → sweep after 3 s → captured at 4400.
+  - Every job emits the new `focus_value`, so the server keeps it.
+- **Two sweep bugs found on the camera** (older than this phase):
+  - The first reading came right after the long move from where autofocus had left the lens: a frame still showing the old, sharp picture won, and the lens locked at 300 with the card a blur. The lens is now parked at the start of the range first.
+  - 220 ms after a move a frame still showed the position before (frames queued in the driver, and the lens itself); the lock landed a step off and the probe then disagreed with the sweep. Now 600 ms (`FOCUS_SETTLE_MS`), with frames drained as they come; sweep and probe agree. A sweep takes ~13 s.
+  - The sweep measures on the card when one is in view (the centre was the hopper's floor: locked at 440 against the card's ~410).
+- **Debug trace** (`debug_trace.rs`): the last 30 frames (640 px) are kept; a dump writes them and the next 20 to `data/debug_frames/<time to the ms>_<reason>/` with `info.json`. Reasons: `waiting` (scanning, no card ready for 2 s) and `card_gone_soon_after_capture`. 30 kept per reason, 500 MB in all. Each capture also sends its whole frame and metadata (corners, sizes, rotation, stable frames, seconds since the previous capture, sharpness, focus), which the server keeps beside the capture. Legacy's `new_card_soon_after_capture` reason is not ported.
+- **Controls** (Station settings panel; `station_set`):
+  - Fast scan, Debug trace (sent to the station, kept by the server, handed back in the hello);
+  - Stop at a card back, Cards all the same way up: kept on the server only and used when that station's captures are read (`ReadOptions`; "the same way" = the upright search only and no upside-down strip retry, legacy `_known_upright`);
+  - "Refocus when cards get blurrier than N %"; "Focus check every N cards" (now 0–100, refused outside);
+  - Forget Feeder. Test Drop Card was already there.
+  - Setting a station that is offline is kept and answers `station_offline` instead of an error.
+- **Fixed on the way:** a restarted station lost the dropper, the capture delay and the stability count: the server kept them but its hello answer didn't hand them back. It now hands back every kept station setting.
+- The `card_back` branch in the station's `main.rs` is live since Phase 2 and stays (the gaps doc said dead).
+- **Tests:** `focus.rs` (6: probe, check both ways, disturbed, the counts per run, the drop rule, drift), `debug_trace.rs` (2: frames before and after, the waiting dump once, the size cap); `tests/station_settings.rs` (validation, what goes to the station and what stays, offline and back in the hello); the sample-card test reads with `cards_same_way`.
+- **Untested:** stop at a card back turned off, on a real card back (no picture of one; the code path is one `if`); the dumps for `card_gone_soon_after_capture` (it needs a card taken away within 2 s of its capture).
 
 ## Phase 6: Other collections, buy list, trade receives, sale picture
 

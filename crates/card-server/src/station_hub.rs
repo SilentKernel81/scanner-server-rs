@@ -450,9 +450,17 @@ async fn handle_station_socket(socket: WebSocket, st: AppState) {
                                         .flatten()
                                         .map(|rec| rec.settings)
                                         .unwrap_or_else(|| json!({}));
+                                    // What station_set kept for it goes back to it with the
+                                    // live state (a restarted station had lost its dropper)
+                                    let mut set = st.station_hub.hello_set_payload(station_id);
+                                    for key in crate::routes::stations::PERSISTED_SET_KEYS {
+                                        if let Some(v) = settings.get(key) {
+                                            set[key] = v.clone();
+                                        }
+                                    }
                                     let reply = json!({
                                         "settings": settings,
-                                        "set": st.station_hub.hello_set_payload(station_id),
+                                        "set": set,
                                         "review_done": Value::Null,
                                     });
                                     if let Some(aid) = ack_id {

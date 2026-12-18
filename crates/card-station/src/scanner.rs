@@ -1,7 +1,9 @@
 use crate::camera::{decode_frame, encode_jpeg, UsbCamera};
 use crate::config::{camera_index_from, StationRuntimeConfig};
 use crate::corner_net::CornerNet;
+use crate::debug_trace::DebugTrace;
 use crate::detector::{warp_card, Detection, ObjectDetector};
+use crate::focus::{self, FocusContext, FocusJob, FocusRuns, Lens};
 use card_cv::geom::Point;
 use card_cv::img::{laplacian_variance, laplacian_variance_rgb_roi, resize_area_rgb, ImgRgb};
 use serde_json::{json, Value};
@@ -12,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub struct CapturedCard {
     pub image_path: PathBuf,
     pub foil_is_image: bool,
+    /// With debug trace on: the frame the card was cut from, and what was decided on it.
+    pub frame: Option<(PathBuf, Value)>,
 }
 
 #[derive(Clone)]
@@ -69,6 +73,23 @@ pub struct ScannerState {
     pub pending_focus_pos: Option<i64>,
     pub pending_reset_focus: bool,
     pub capture_number: u64,
+
+    // Keeping the locked focus sharp (focus.rs)
+    pub focus: FocusRuns,
+    pub pending_focus_job: Option<FocusJob>,
+    pub previous_capture_at: Option<Instant>,
+}
+
+impl ScannerState {
+    pub fn focus_context(&self) -> FocusContext {
+        FocusContext {
+            locked: self.focus_locked_value,
+            range: self.focus_range,
+            busy: self.focus_sweep_running || self.focus_probe_running || self.pending_focus_job.is_some(),
+            refocus_every: self.refocus_every,
+            refocus_on_drop: self.refocus_on_drop,
+        }
+    }
 }
 
 impl SharedScanner {
@@ -115,6 +136,9 @@ impl SharedScanner {
             pending_focus_pos: None,
             pending_reset_focus: false,
             capture_number: 0,
+            focus: FocusRuns::default(),
+            pending_focus_job: None,
+            previous_capture_at: None,
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -177,6 +201,8 @@ impl SharedScanner {
             "camera_error": st.camera_error,
             "rotation": st.rotation,
             "refocus_every": st.refocus_every,
+            "fast_scan_mode": st.fast_scan_mode,
+            "debug_trace_enabled": st.debug_trace_enabled,
             "refocus_on_drop": st.refocus_on_drop,
             "fixed_area_enabled": st.fixed_area_enabled,
             "fixed_area": st.fixed_area,
@@ -210,10 +236,20 @@ impl SharedScanner {
 
     pub fn capture_now(&self) -> Option<(u64, CapturedCard)> {
         self.wake_for_frame(500, 2.0);
-        let (num, frame_opt, raw_mjpg, half_res, rotation, det_opt, fixed_active, fixed_area) = {
+        let (num, frame_opt, raw_mjpg, half_res, rotation, det_opt, fixed_active, fixed_area, trace) = {
             let mut st = self.state.lock().unwrap();
             st.capture_number += 1;
             st.awaiting_new_card = true;
+            let trace = st.debug_trace_enabled.then(|| {
+                json!({
+                    "stable_frames": st.stable_frames,
+                    "required_stable_frames": st.required_stable_frames,
+                    "seconds_since_previous_capture":
+                        st.previous_capture_at.map(|t| (t.elapsed().as_secs_f64() * 100.0).round() / 100.0),
+                    "focus_value": st.focus_locked_value,
+                })
+            });
+            st.previous_capture_at = Some(Instant::now());
             st.stable_frames = 0;
             (
                 st.capture_number,
@@ -224,6 +260,7 @@ impl SharedScanner {
                 st.last_detection.clone(),
                 st.fixed_area_enabled && st.fixed_area.is_some() && st.enable_detection,
                 st.fixed_area,
+                trace,
             )
         };
         let mut frame = frame_opt?;
@@ -256,6 +293,24 @@ impl SharedScanner {
                 }
             }
         }
+        // The card's sharpness as the focus sweep measures it: the drop check compares captures
+        let capture_sharpness = det_opt.as_ref().map(|d| {
+            let (x1, y1, x2, y2) = d.bbox;
+            measure_roi(&frame, (x1, y1, x2, y2)).0
+        });
+        let trace_frame = trace.map(|mut meta| {
+            meta["frame_width"] = json!(frame.w);
+            meta["frame_height"] = json!(frame.h);
+            meta["corners"] = det_opt
+                .as_ref()
+                .map(|d| json!(d.corners.iter().map(|p| [p.x.round(), p.y.round()]).collect::<Vec<_>>()))
+                .unwrap_or(Value::Null);
+            meta["rotation"] = json!(rotation);
+            meta["fixed_area"] = json!(fixed_active);
+            meta["sharpness"] = json!(capture_sharpness.map(|s| s.round()));
+            meta["taken"] = json!(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+            (encode_jpeg(&frame, 90), meta)
+        });
         let (card_img, foil_is_image) = if fixed_active {
             if let Some(area) = fixed_area {
                 let x1 = (area[0] * frame.w as f64).round() as usize;
@@ -291,11 +346,29 @@ impl SharedScanner {
         if std::fs::write(&path, jpeg).is_err() {
             return None;
         }
+        let mut frame_file = None;
+        if let Some((Some(jpg), mut meta)) = trace_frame {
+            let fpath = self.cfg.captures_dir.join(format!("card_{num}_{ts}_frame.jpg"));
+            if std::fs::write(&fpath, jpg).is_ok() {
+                meta["card_size"] = json!([card_img.w, card_img.h]);
+                frame_file = Some((fpath, meta));
+            }
+        }
+        // A capture of a card counts towards the focus probe and the sharpness drop
+        if capture_sharpness.is_some() {
+            let mut st = self.state.lock().unwrap();
+            let ctx = st.focus_context();
+            if let Some(job) = st.focus.captured(capture_sharpness, &ctx, Instant::now()) {
+                tracing::info!("Focus: {job:?} after capture #{num}");
+                st.pending_focus_job = Some(job);
+            }
+        }
         Some((
             num,
             CapturedCard {
                 image_path: path,
                 foil_is_image,
+                frame: frame_file,
             },
         ))
     }
@@ -320,6 +393,10 @@ impl SharedScanner {
         let mut last_preview_encoded: Option<Instant> = None;
         let mut was_idle = false;
         let mut prev_corners: Option<[Point; 4]> = None;
+        let mut prev_auto = false;
+        let mut last_why: Option<Instant> = None;
+        let mut trace = DebugTrace::new(&self.cfg.data_dir);
+        let mut trace_on = false;
         let active_interval = Duration::from_secs_f64(1.0 / (self.cfg.fps.max(1) as f64));
         let preview_only_interval = Duration::from_secs_f64(1.0 / (self.cfg.fps.clamp(1, 10) as f64));
         let pacing_slack = Duration::from_millis(3);
@@ -404,12 +481,100 @@ impl SharedScanner {
                 }
             }
 
+            // A focus job asked for by the scanning (focus.rs): run here, where the camera is
+            let (job, roi, rotation, locked_at, range, direction) = {
+                let mut st = self.state.lock().unwrap();
+                let job = if run_sweep_range.is_none() && cam.focus_range.is_some() {
+                    st.pending_focus_job.take()
+                } else {
+                    None
+                };
+                match job {
+                    Some(FocusJob::Sweep(_)) => st.focus_sweep_running = true,
+                    Some(_) => st.focus_probe_running = true,
+                    None => {}
+                }
+                (job, card_roi_fraction(&st), st.rotation, st.focus_locked_value, cam.focus_range, st.focus.probe_direction)
+            };
+            if let (Some(job), Some(range)) = (job.clone(), range) {
+                let t0 = Instant::now();
+                let mut moved_to = None;
+                match job {
+                    FocusJob::Sweep(reason) => {
+                        tracing::info!("Focusing ({reason}) - finding the sharpest image...");
+                        moved_to = run_focus_sweep(cam, range.0, range.1, self.cfg.crop, rotation, &shutdown, roi);
+                        match moved_to {
+                            Some(pos) => tracing::info!("Focus sweep ({reason}) locked at {pos}"),
+                            None => tracing::warn!("Focus sweep ({reason}) found nothing"),
+                        }
+                        let mut st = self.state.lock().unwrap();
+                        st.focus.swept(Instant::now());
+                        if let Some(pos) = moved_to {
+                            st.focus_locked_value = Some(pos);
+                        }
+                    }
+                    FocusJob::Probe | FocusJob::Check => {
+                        let start = locked_at.unwrap_or((range.0 + range.1) / 2);
+                        let mut lens = CamLens { cam, crop: self.cfg.crop, rotation, roi, shutdown: &shutdown, range, cam_pos: Some(start) };
+                        // The picture may still be settling from the capture or a sweep just before
+                        lens.settle(300);
+                        let (m, next) = if job == FocusJob::Probe {
+                            let (m, dir) = focus::probe(&mut lens, start, range, direction);
+                            (m, Some(dir))
+                        } else {
+                            let (m, found) = focus::check(&mut lens, start, range, direction);
+                            (m, found)
+                        };
+                        let what = if job == FocusJob::Probe { "probe" } else { "check before the first card" };
+                        if m.to != m.from {
+                            tracing::info!("Focus {what}: {} -> {} ({:.2}x sharper)", m.from, m.to, m.best / m.here.max(1e-6));
+                            moved_to = Some(m.to);
+                        } else {
+                            tracing::info!(
+                                "Focus {what}: {} kept ({:.2}x{})",
+                                m.from,
+                                m.best / m.here.max(1e-6),
+                                if m.disturbed { ", the card moved meanwhile" } else { "" }
+                            );
+                        }
+                        let mut st = self.state.lock().unwrap();
+                        if let Some(d) = next {
+                            st.focus.probe_direction = d;
+                        }
+                        if let Some(pos) = moved_to {
+                            st.focus_locked_value = Some(pos);
+                        }
+                    }
+                }
+                {
+                    // Frames counted while the lens moved say nothing: the card settles again
+                    let mut st = self.state.lock().unwrap();
+                    st.focus_sweep_running = false;
+                    st.focus_probe_running = false;
+                    st.stable_frames = 0;
+                    st.settled_corners = None;
+                }
+                tracing::debug!("Focus job {job:?} took {:?}", t0.elapsed());
+                if let Some(pos) = moved_to {
+                    on_focus_locked(pos);
+                }
+                next_process_at = None;
+                prev_corners = None;
+                continue;
+            }
+
             if let Some((fmin, fmax)) = run_sweep_range {
-                let rotation = self.state.lock().unwrap().rotation;
-                let locked = run_focus_sweep(cam, fmin, fmax, self.cfg.crop, rotation, &shutdown);
+                // On the card when one is in view (the centre can be the floor of a hopper, at
+                // another depth: a lock there blurred the card), else the centre
+                let (rotation, roi) = {
+                    let st = self.state.lock().unwrap();
+                    (st.rotation, card_roi_fraction(&st))
+                };
+                let locked = run_focus_sweep(cam, fmin, fmax, self.cfg.crop, rotation, &shutdown, roi);
                 {
                     let mut st = self.state.lock().unwrap();
                     st.focus_sweep_running = false;
+                    st.focus.swept(Instant::now());
                     if let Some(pos) = locked {
                         st.focus_locked_value = Some(pos);
                     }
@@ -491,9 +656,9 @@ impl SharedScanner {
                 decoded
             };
 
-            let (rotation, enable_det, preview_wanted) = {
+            let (rotation, enable_det, preview_wanted, debug_on, stable_now) = {
                 let st = self.state.lock().unwrap();
-                (st.rotation, st.enable_detection, st.preview_wanted)
+                (st.rotation, st.enable_detection, st.preview_wanted, st.debug_trace_enabled, st.stable_frames)
             };
 
             let cropped = apply_crop(&whole, self.cfg.crop);
@@ -512,6 +677,14 @@ impl SharedScanner {
             }
             last_frame_at = Some(now);
 
+            if debug_on {
+                trace.record(&frame, stable_now);
+                trace_on = true;
+            } else if trace_on {
+                trace.clear();
+                trace_on = false;
+            }
+
             let det = if enable_det {
                 detector.detect(&frame, prev_corners)
             } else {
@@ -521,6 +694,8 @@ impl SharedScanner {
 
             // Compute sharpness on card ROI only (avoids whole-frame grayscale conversion)
             let mut trigger_capture = false;
+            let mut dump_reason: Option<&str> = None;
+            let mut trace_info: Option<(bool, Value)> = None;
             let sharpness = match &det {
                 Some(d) => {
                     let (x1, y1, x2, y2) = d.bbox;
@@ -566,6 +741,11 @@ impl SharedScanner {
                 if let Some(jpg) = preview_jpeg {
                     st.latest_preview_jpeg = Some((fid, jpg));
                 }
+                // A scanning run starts its count of captures, and asks for the check on its first card
+                if st.auto_capture_enabled != prev_auto {
+                    prev_auto = st.auto_capture_enabled;
+                    st.focus.scanning(prev_auto);
+                }
 
                 if let Some(d) = det {
                     st.missing_frames = 0;
@@ -590,12 +770,29 @@ impl SharedScanner {
                     } else {
                         st.stable_frames = 0;
                     }
+                    // A still card that stays blurry while scanning: the lens has drifted
+                    if st.auto_capture_enabled {
+                        let ctx = st.focus_context();
+                        let in_focus = st.card_in_focus;
+                        if let Some(job) = st.focus.drift(&ctx, in_focus, still, now) {
+                            tracing::warn!("A still card stayed blurry for 3 s: refocusing");
+                            st.pending_focus_job = Some(job);
+                        }
+                    }
                     st.settled_corners = Some(d.corners);
                     st.last_detection = Some(d);
 
                     let delay_ok = st
                         .last_auto_capture
                         .is_none_or(|t| t.elapsed().as_secs_f64() >= st.auto_capture_delay);
+                    if st.auto_capture_enabled && last_why.is_none_or(|t: Instant| t.elapsed().as_secs() >= 1) {
+                        last_why = Some(now);
+                        tracing::debug!(
+                            "Auto-capture: stable {}/{} in_focus {} (sharpness {:.0}) review {} pending {} awaiting {} focus {}/{} delay_ok {}",
+                            st.stable_frames, st.required_stable_frames, st.card_in_focus, sharpness, st.card_under_review,
+                            st.capture_pending, st.awaiting_new_card, st.focus_sweep_running, st.focus_probe_running, delay_ok
+                        );
+                    }
                     if st.auto_capture_enabled
                         && !st.card_under_review
                         && !st.capture_pending
@@ -605,10 +802,18 @@ impl SharedScanner {
                         && st.stable_frames >= st.required_stable_frames
                         && delay_ok
                     {
-                        st.capture_pending = true;
-                        st.card_under_review = true;
-                        st.last_auto_capture = Some(now);
-                        trigger_capture = true;
+                        let ctx = st.focus_context();
+                        if st.focus.first_card_check(&ctx, now) {
+                            // The first card of a run: the lens is checked first; nothing is marked
+                            // captured, so the card settles again after it and is captured sharp
+                            st.pending_focus_job = Some(FocusJob::Check);
+                            st.stable_frames = 0;
+                        } else {
+                            st.capture_pending = true;
+                            st.card_under_review = true;
+                            st.last_auto_capture = Some(now);
+                            trigger_capture = true;
+                        }
                     }
                 } else {
                     st.card_detected = false;
@@ -619,8 +824,37 @@ impl SharedScanner {
                     st.missing_frames += 1;
                     if st.awaiting_new_card && !st.require_drop_signal && st.missing_frames >= 6 {
                         st.awaiting_new_card = false;
+                        // A card that vanished right after its capture often comes back as "new"
+                        if debug_on && st.last_auto_capture.is_some_and(|t| t.elapsed().as_secs_f64() < 2.0) {
+                            dump_reason = Some("card_gone_soon_after_capture");
+                        }
                     }
                 }
+                if debug_on {
+                    let waiting = st.auto_capture_enabled
+                        && !st.awaiting_new_card
+                        && !st.card_under_review
+                        && !st.capture_pending
+                        && !st.focus_sweep_running
+                        && !st.focus_probe_running
+                        && st.pending_focus_job.is_none()
+                        && st.stable_frames < st.required_stable_frames;
+                    trace_info = Some((waiting, json!({
+                        "card_detected": st.card_detected,
+                        "in_focus": st.card_in_focus,
+                        "stable_frames": st.stable_frames,
+                        "required_stable_frames": st.required_stable_frames,
+                        "sharpness": sharpness.round(),
+                        "min_sharpness": self.cfg.min_sharpness,
+                        "focus_value": st.focus_locked_value,
+                    })));
+                }
+            }
+            if let Some(reason) = dump_reason {
+                trace.start_dump(reason, trace_info.as_ref().map(|(_, i)| i.clone()).unwrap_or(Value::Null));
+            }
+            if let Some((waiting, info)) = trace_info {
+                trace.waiting(waiting, info);
             }
 
             if trigger_capture {
@@ -630,6 +864,11 @@ impl SharedScanner {
     }
 }
 
+/// How long the lens is given after each move before a frame is measured. Measured on an Anker
+/// C200: at 220-300 ms a frame still showed the position before (the lock landed a step off the
+/// best, and the probe then disagreed with the sweep); at 600 ms the sweep and the probe agree.
+pub const FOCUS_SETTLE_MS: u64 = 600;
+
 fn run_focus_sweep(
     cam: &mut UsbCamera,
     fmin: i64,
@@ -637,6 +876,7 @@ fn run_focus_sweep(
     crop: Option<[f64; 4]>,
     rotation: i32,
     shutdown: &std::sync::atomic::AtomicBool,
+    roi: Option<[f64; 4]>,
 ) -> Option<i64> {
     if fmax <= fmin {
         return None;
@@ -645,8 +885,9 @@ fn run_focus_sweep(
 
     let measure = |cam: &mut UsbCamera, pos: i64| -> Option<f64> {
         cam.set_focus_absolute(pos);
-        // Drain a couple frames while the lens settles (~220ms)
-        let settle_until = Instant::now() + Duration::from_millis(220);
+        // Frames are taken as fast as they come while the lens settles, so the driver's queue is
+        // empty and the frame measured is a fresh one
+        let settle_until = Instant::now() + Duration::from_millis(FOCUS_SETTLE_MS);
         while Instant::now() < settle_until {
             if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                 return None;
@@ -654,7 +895,6 @@ fn run_focus_sweep(
             if cam.drain_one().is_err() {
                 return None;
             }
-            std::thread::sleep(Duration::from_millis(30));
         }
         let raw = cam.next_raw().ok()?;
         let whole = decode_frame(&raw, cam.width, cam.height, cam.is_mjpg)?;
@@ -664,6 +904,10 @@ fn run_focus_sweep(
         } else {
             cropped
         };
+        // The card when there is one (the sweep sharpens what will be captured), else the centre
+        if let Some(r) = roi {
+            return Some(measure_roi(&frame, roi_pixels(&frame, r)).0);
+        }
         let gray = frame.to_gray();
         let x1 = frame.w / 4;
         let y1 = frame.h / 4;
@@ -671,6 +915,17 @@ fn run_focus_sweep(
         let y2 = (frame.h * 3) / 4;
         Some(laplacian_variance(&gray, Some((x1, y1, x2, y2))))
     };
+
+    // From wherever autofocus left it the lens has a long way to go: wait for it at the start of
+    // the range before the first reading (a frame still showing the old, sharp position won the
+    // whole sweep and locked the lens at the end of the range, the card a blur)
+    cam.set_focus_absolute(fmin);
+    let parked = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < parked {
+        if shutdown.load(std::sync::atomic::Ordering::Relaxed) || cam.drain_one().is_err() {
+            return None;
+        }
+    }
 
     let coarse_steps = 10i64;
     let span = fmax - fmin;
@@ -683,6 +938,7 @@ fn run_focus_sweep(
         }
         let pos = fmin + (span * i) / coarse_steps;
         if let Some(score) = measure(cam, pos) {
+            tracing::debug!("Focus sweep: {pos} -> {score:.0}");
             if score > best_score {
                 best_score = score;
                 best_pos = pos;
@@ -700,6 +956,7 @@ fn run_focus_sweep(
         }
         let pos = fine_lo + ((fine_hi - fine_lo) * i) / fine_steps;
         if let Some(score) = measure(cam, pos) {
+            tracing::debug!("Focus sweep (fine): {pos} -> {score:.0}");
             if score > best_score {
                 best_score = score;
                 best_pos = pos;
@@ -715,6 +972,100 @@ fn run_focus_sweep(
     }
     cam.set_focus_absolute(best_pos);
     Some(best_pos)
+}
+
+/// The card's box as fractions of the processed frame (the focus jobs measure on full-size frames).
+fn card_roi_fraction(st: &ScannerState) -> Option<[f64; 4]> {
+    let det = st.last_detection.as_ref()?;
+    let frame = st.current_frame.as_ref()?;
+    let (x1, y1, x2, y2) = det.bbox;
+    let (w, h) = (frame.w.max(1) as f64, frame.h.max(1) as f64);
+    Some([x1 as f64 / w, y1 as f64 / h, x2 as f64 / w, y2 as f64 / h])
+}
+
+fn roi_pixels(frame: &ImgRgb, r: [f64; 4]) -> (usize, usize, usize, usize) {
+    let px = |v: f64, n: usize| ((v.clamp(0.0, 1.0) * n as f64).round() as usize).min(n);
+    (px(r[0], frame.w), px(r[1], frame.h), px(r[2], frame.w), px(r[3], frame.h))
+}
+
+/// Sharpness of a region as legacy measured it (scaled to 320 px wide, variance of the Laplacian:
+/// comparable across camera resolutions), and a 16x16 grey thumbnail of it (to tell another card).
+pub fn measure_roi(frame: &ImgRgb, (x1, y1, x2, y2): (usize, usize, usize, usize)) -> (f64, [u8; 256]) {
+    let (w, h) = (x2.saturating_sub(x1), y2.saturating_sub(y1));
+    let region = if w >= 16 && h >= 16 {
+        frame.crop(x1, y1, w, h)
+    } else {
+        frame.crop(frame.w / 4, frame.h / 4, frame.w / 2, frame.h / 2)
+    };
+    let nh = (320 * region.h / region.w.max(1)).max(1);
+    let small = resize_area_rgb(&region, 320, nh);
+    let sharp = laplacian_variance(&small.to_gray(), None);
+    let tiny = resize_area_rgb(&small, 16, 16).to_gray();
+    let mut thumb = [0u8; 256];
+    thumb.copy_from_slice(&tiny.data[..256]);
+    (sharp, thumb)
+}
+
+/// The camera as the focus probe and check see it.
+struct CamLens<'a> {
+    cam: &'a mut UsbCamera,
+    crop: Option<[f64; 4]>,
+    rotation: i32,
+    roi: Option<[f64; 4]>,
+    shutdown: &'a std::sync::atomic::AtomicBool,
+    range: (i64, i64),
+    cam_pos: Option<i64>,
+}
+
+impl CamLens<'_> {
+    /// Frames for `ms`, so the next one shows the lens where it is now.
+    fn settle(&mut self, ms: u64) {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until && !self.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.cam.drain_one().is_err() {
+                return;
+            }
+        }
+    }
+
+    fn frame(&mut self) -> Option<ImgRgb> {
+        let raw = self.cam.next_raw().ok()?;
+        let whole = decode_frame(&raw, self.cam.width, self.cam.height, self.cam.is_mjpg)?;
+        let cropped = apply_crop(&whole, self.crop);
+        Some(if self.rotation != 0 { cropped.rotate_cw(self.rotation) } else { cropped })
+    }
+}
+
+impl Lens for CamLens<'_> {
+    fn move_to(&mut self, pos: i64) {
+        // Always reached from below (lens gear backlash), as the sweep does
+        let approach = (pos - 30).max(self.range.0);
+        if approach < pos {
+            self.cam.set_focus_absolute(approach);
+            self.settle(120);
+        }
+        self.cam.set_focus_absolute(pos);
+        self.cam_pos = Some(pos);
+        self.settle(FOCUS_SETTLE_MS);
+    }
+
+    fn measure(&mut self) -> Option<(f64, [u8; 256])> {
+        let mut values = Vec::new();
+        let mut thumb = None;
+        for _ in 0..3 {
+            let frame = self.frame()?;
+            let roi = match self.roi {
+                Some(r) => roi_pixels(&frame, r),
+                None => (frame.w / 4, frame.h / 4, frame.w * 3 / 4, frame.h * 3 / 4),
+            };
+            let (v, t) = measure_roi(&frame, roi);
+            values.push(v);
+            thumb = Some(t);
+        }
+        tracing::debug!("Focus measure at {:?}: {values:.0?} (roi {:?})", self.cam_pos, self.roi);
+        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        Some((values[values.len() / 2], thumb?))
+    }
 }
 
 fn apply_crop(img: &ImgRgb, crop: Option<[f64; 4]>) -> ImgRgb {

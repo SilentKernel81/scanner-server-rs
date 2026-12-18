@@ -10,7 +10,7 @@ use card_server::reading::decide::{
 use card_server::reading::foil_marker::{find_foil_model, fixed_crop, FoilMarker};
 use card_server::reading::image_index::{hash_card, rotate_180, ImageIndex};
 use card_server::reading::set_symbol::ShieldIndex;
-use card_server::reading::{ReadOutcome, ReadingEngine};
+use card_server::reading::{ReadOptions, ReadOutcome, ReadingEngine};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -394,6 +394,27 @@ fn live_image_index_shields_and_foil_net_integration() {
                 );
             }
             other => panic!("expected Matched for Gandalf's Sanction, got: {other:?}"),
+        }
+        // A camera whose cards all lie the same way up: upright still reads; turned round, the
+        // picture is no longer read as the same card upside down
+        let same_way = ReadOptions { cards_same_way: true, ..ReadOptions::default() };
+        match engine.read_jpeg_with(&jpeg, None, &cards_db, &ocr, same_way).expect("read upright") {
+            ReadOutcome::Matched { card, .. } => assert_eq!(card.name, "Gandalf's Sanction"),
+            other => panic!("upright with cards_same_way: {other:?}"),
+        }
+        let mut turned_jpeg = Vec::new();
+        let rot = image::DynamicImage::ImageRgb8(image::load_from_memory(&jpeg).unwrap().to_rgb8()).rotate180();
+        rot.write_to(&mut std::io::Cursor::new(&mut turned_jpeg), image::ImageFormat::Jpeg).unwrap();
+        match engine.read_jpeg(&turned_jpeg, None, &cards_db, &ocr).expect("read turned") {
+            ReadOutcome::Matched { card, .. } => assert_eq!(card.name, "Gandalf's Sanction", "either way up by default"),
+            other => panic!("turned, default options: {other:?}"),
+        }
+        let turned = engine.read_jpeg_with(&turned_jpeg, None, &cards_db, &ocr, same_way).expect("read turned");
+        if let ReadOutcome::Matched { card, reader, .. } = &turned {
+            assert!(
+                !(card.name == "Gandalf's Sanction" && reader.contains("picture")),
+                "an upside-down picture matched by picture with cards_same_way: {turned:?}"
+            );
         }
         // Hash stability sanity check
         let h1 = hash_card(&rgb);

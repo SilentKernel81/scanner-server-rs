@@ -7,5 +7,5 @@ pub mod index_archive;
 pub mod index_builder;
 pub mod set_symbol;
 
-pub use engine::{ReadOutcome, ReadingEngine, ReadingHealth, ReadingTelemetry, VisualCandidate};
+pub use engine::{ReadOptions, ReadOutcome, ReadingEngine, ReadingHealth, ReadingTelemetry, VisualCandidate};
 pub use index_builder::{IndexSyncStatus, IndexUpdater};

@@ -65,6 +65,25 @@ pub async fn process_capture_for_user(
     .await
 }
 
+/// The reading settings of the station a capture comes from (its record's settings: Scanner >
+/// station settings); the defaults for an upload from no station (the phone's own camera, a
+/// picture uploaded by hand).
+pub fn station_read_options(st: &AppState, station_id: &str) -> crate::reading::ReadOptions {
+    let mut opts = crate::reading::ReadOptions::default();
+    if station_id.is_empty() {
+        return opts;
+    }
+    if let Ok(Some(rec)) = st.db.get_station(station_id) {
+        if let Some(v) = rec.settings.get("stop_at_card_back").and_then(Value::as_bool) {
+            opts.stop_at_card_back = v;
+        }
+        if let Some(v) = rec.settings.get("cards_same_way").and_then(Value::as_bool) {
+            opts.cards_same_way = v;
+        }
+    }
+    opts
+}
+
 /// Process a capture whose JPEG has already been saved to `user_store.captures_dir()/filename`.
 /// Used both synchronously and by the durable async `pending_captures` worker.
 #[allow(clippy::too_many_arguments)]
@@ -88,12 +107,14 @@ pub async fn process_saved_capture_for_user(
     let cards_db = st.cards_db.clone();
     let bytes_for_read = bytes.clone();
     let foil_for_read = foil_bytes;
+    let opts = station_read_options(st, station_id);
     let read_res = tokio::task::spawn_blocking(move || {
-        reading.read_jpeg(
+        reading.read_jpeg_with(
             &bytes_for_read,
             foil_for_read.as_deref(),
             &cards_db,
             &ocr,
+            opts,
         )
     })
     .await

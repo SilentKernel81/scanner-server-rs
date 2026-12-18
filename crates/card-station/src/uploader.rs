@@ -198,12 +198,18 @@ impl Uploader {
         foil_is_image: bool,
         capture_id: String,
         release_session: Option<u64>,
+        // With debug trace on: the frame the card was cut from, and its metadata
+        frame: Option<(PathBuf, Value)>,
     ) {
+        let (frame, frame_meta) = match frame {
+            Some((path, meta)) => (Some(path), Some(meta)),
+            None => (None, None),
+        };
         let item = UploadItem {
             image,
             foil: None,
-            frame: None,
-            frame_meta: None,
+            frame,
+            frame_meta,
             mode: mode.to_string(),
             foil_is_image,
             capture_id,

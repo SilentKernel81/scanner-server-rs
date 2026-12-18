@@ -269,6 +269,20 @@ pub async fn set_auto_capture(
 }
 
 /// Push `set` updates (dropper config, auto_capture_delay, required_stable_frames, etc.) to a station.
+/// Station settings that are switches.
+const STATION_BOOL_SETTINGS: [&str; 2] = ["fast_scan_mode", "debug_trace_enabled"];
+/// Station settings `station_set` keeps on the station's record, sent back to the station when it
+/// connects (`station_hub` hello).
+pub const PERSISTED_SET_KEYS: [&str; 5] = [
+    "dropper",
+    "auto_capture_delay",
+    "required_stable_frames",
+    "fast_scan_mode",
+    "debug_trace_enabled",
+];
+/// The server's own settings of a station: how its captures are read (never sent to it).
+const READING_SETTINGS: [&str; 2] = ["stop_at_card_back", "cards_same_way"];
+
 pub async fn station_set(
     State(st): State<AppState>,
     auth: AuthUser,
@@ -284,15 +298,35 @@ pub async fn station_set(
             "You do not have control of this station (claim it first if shared)",
         ));
     }
-    // Persist dropper / timing settings on the station record so reconnects restore them
-    for key in ["dropper", "auto_capture_delay", "required_stable_frames"] {
-        if let Some(val) = updates.get(key) {
+    for key in STATION_BOOL_SETTINGS.iter().chain(READING_SETTINGS.iter()) {
+        if let Some(val) = updates.get(*key) {
+            if !val.is_boolean() {
+                return Err(ApiError::bad_request(format!("{key} must be true or false")));
+            }
+        }
+    }
+    // Persisted on the station record: the station gets its own back when it reconnects
+    // (station_hub's hello), and the reading settings are the server's (station_read_options)
+    for key in PERSISTED_SET_KEYS.iter().chain(READING_SETTINGS.iter()) {
+        if let Some(val) = updates.get(*key) {
             let _ = st.db.update_station_setting(&station_id, key, val);
         }
     }
-    st.station_hub
-        .send_set(&station_id, updates)
-        .map_err(ApiError::bad_request)?;
+    // The reading settings stay here; the rest goes to the station (which may be offline: they
+    // are kept and sent when it connects)
+    let mut to_station = updates;
+    for key in READING_SETTINGS {
+        to_station.remove(key);
+    }
+    if !to_station.is_empty() {
+        match st.station_hub.send_set(&station_id, to_station) {
+            Ok(()) => {}
+            Err(e) if e == "Station is not connected" => {
+                return Ok(Json(json!({ "success": true, "station_offline": true })));
+            }
+            Err(e) => return Err(ApiError::bad_request(e)),
+        }
+    }
     Ok(Json(json!({ "success": true })))
 }
 

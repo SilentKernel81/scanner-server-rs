@@ -2037,8 +2037,18 @@ function updateStationControls() {
     $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
     $('btn-autocap').classList.toggle('primary', S.autoCapture);
   }
+  // Station settings: the live state when it is connected, else what the server kept for it
+  const pick = (key, dflt) => (typeof liveState[key] === typeof dflt ? liveState[key]
+    : (typeof st.settings?.[key] === typeof dflt ? st.settings[key] : dflt));
+  $('chk-fast-scan').checked = pick('fast_scan_mode', true);
+  $('chk-debug-trace').checked = pick('debug_trace_enabled', false);
+  $('chk-stop-back').checked = st.settings?.stop_at_card_back !== false;
+  $('chk-same-way').checked = st.settings?.cards_same_way === true;
+  if (document.activeElement !== $('inp-refocus-n')) $('inp-refocus-n').value = pick('refocus_every', 0);
+  if (document.activeElement !== $('inp-refocus-drop')) $('inp-refocus-drop').value = Math.round(pick('refocus_on_drop', 0) * 100);
   const drop = liveState.dropper || st.settings?.dropper || {};
   $('chk-dropper-en').checked = !!drop.enabled;
+  $('btn-forget-feeder').hidden = !(drop.feeder || st.settings?.dropper?.feeder);
   const parts = [];
   if (drop.feeder?.name || drop.feeder?.ip) parts.push(`Feeder: ${drop.feeder.name || drop.feeder.ip}`);
   if (typeof drop.pulses === 'number') parts.push(`Drops: ${drop.pulses}`);
@@ -2120,9 +2130,36 @@ $('btn-unlock-area').onclick = async () => {
   toast('Detection area unlocked');
 };
 $('btn-set-refocus').onclick = async () => {
-  const n = Math.max(0, Number($('inp-refocus-n').value) || 0);
-  await sendStationCmd('set_refocus_every', [n]);
-  toast(n ? `Will refocus every ${n} cards` : 'Periodic refocus disabled');
+  const n = Math.max(0, Math.round(Number($('inp-refocus-n').value) || 0));
+  const r = await sendStationCmd('set_refocus_every', [n]);
+  if (r?.ok) toast(n ? `Focus check every ${n} cards (and before the first card of a run)` : 'Focus check while scanning: off');
+};
+$('btn-set-refocus-drop').onclick = async () => {
+  const pct = Math.max(0, Math.round(Number($('inp-refocus-drop').value) || 0));
+  const r = await sendStationCmd('set_refocus_on_drop', [pct / 100]);
+  if (r?.ok) toast(pct ? `Refocus when cards get blurrier than ${pct}% of before` : 'Refocus on blurry cards: off');
+};
+const stationSwitch = (id, key, on, off) => {
+  $(id).onchange = async () => {
+    const v = $(id).checked;
+    if (await sendStationSet({ [key]: v })) {
+      toast(v ? on : off);
+      loadStations();
+    } else {
+      $(id).checked = !v;
+    }
+  };
+};
+stationSwitch('chk-fast-scan', 'fast_scan_mode', 'Fast scan on', 'Fast scan off: each card waits for its answer');
+stationSwitch('chk-debug-trace', 'debug_trace_enabled', 'Debug trace on', 'Debug trace off');
+stationSwitch('chk-stop-back', 'stop_at_card_back', 'A card back stops auto-capture', 'Card backs are read like any card');
+stationSwitch('chk-same-way', 'cards_same_way', 'Cards read upright only', 'Cards read either way up');
+$('btn-forget-feeder').onclick = async () => {
+  if (!confirm('Forget the paired feeder? The dropper is switched off; pair a feeder again to use it.')) return;
+  if (await sendStationSet({ dropper: { enabled: false, feeder: null, pair_key: null } })) {
+    toast('Feeder forgotten');
+    loadStations();
+  }
 };
 $('chk-dropper-en').onchange = async () => {
   const st = S.stations.find((s) => s.id === S.activeStationId);

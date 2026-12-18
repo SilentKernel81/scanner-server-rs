@@ -1,8 +1,10 @@
 mod camera;
 mod config;
 mod corner_net;
+mod debug_trace;
 mod detector;
 mod dropper;
+mod focus;
 mod login;
 mod scanner;
 mod server_link;
@@ -301,6 +303,7 @@ async fn main() {
                                     cap.foil_is_image,
                                     cid,
                                     if fast { Some(session) } else { None },
+                                    cap.frame,
                                 );
                             }
                             let mut st = sc_cb.state.lock().unwrap();

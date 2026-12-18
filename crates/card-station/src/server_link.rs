@@ -283,18 +283,28 @@ impl ServerLink {
                     Ok(json!(fixed_off))
                 }
             }
-            "set_refocus_every" => {
-                let n = args.first().and_then(|v| v.as_i64()).unwrap_or(0).max(0) as i32;
-                scanner.state.lock().unwrap().refocus_every = n;
-                self.emit("setting", json!({"key": "refocus_every", "value": n}));
-                Ok(Value::Null)
-            }
-            "set_refocus_on_drop" => {
-                let r = args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 1.0);
-                scanner.state.lock().unwrap().refocus_on_drop = r;
-                self.emit("setting", json!({"key": "refocus_on_drop", "value": r}));
-                Ok(Value::Null)
-            }
+            "set_refocus_every" => match args.first().and_then(|v| v.as_i64()) {
+                Some(n) if (0..=100).contains(&n) => {
+                    let mut st = scanner.state.lock().unwrap();
+                    st.refocus_every = n as i32;
+                    st.focus.captures_since_focus = 0;
+                    drop(st);
+                    self.emit("setting", json!({"key": "refocus_every", "value": n}));
+                    Ok(Value::Null)
+                }
+                _ => Err("The focus check interval must be 0 (off) to 100 captures".to_string()),
+            },
+            "set_refocus_on_drop" => match args.first().and_then(|v| v.as_f64()) {
+                Some(r) if (0.0..=0.9).contains(&r) => {
+                    let mut st = scanner.state.lock().unwrap();
+                    st.refocus_on_drop = r;
+                    st.focus.capture_sharpness.clear();
+                    drop(st);
+                    self.emit("setting", json!({"key": "refocus_on_drop", "value": r}));
+                    Ok(Value::Null)
+                }
+                _ => Err("The sharpness drop must be 0 (off) to 0.9".to_string()),
+            },
             "set_fixed_area" => {
                 let mut st = scanner.state.lock().unwrap();
                 if let Some(en) = kwargs.get("enabled").and_then(|v| v.as_bool()) {
@@ -362,7 +372,7 @@ impl ServerLink {
                     {
                         let cid = uuid::Uuid::new_v4().simple().to_string();
                         link.emit("captured", json!({"number": num}));
-                        up.enqueue(cap.image_path, "review", cap.foil_is_image, cid, None);
+                        up.enqueue(cap.image_path, "review", cap.foil_is_image, cid, None, cap.frame);
                     } else {
                         link.send_log("Failed to capture image", "error");
                     }

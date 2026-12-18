@@ -76,12 +76,12 @@ Legacy browser events became REST + SSE, which is fine. These are the event-leve
 
 | Legacy event | Rust |
 |---|---|
-| `toggle_fast_scan` | missing. Station default is always `true`, and `station_set` doesn't accept it. |
-| `toggle_debug_trace`, `toggle_debug_mode` | missing |
-| `toggle_cards_same_way` (assume every card is the same way up) | missing |
-| `toggle_stop_at_card_back` | always on, can't be turned off |
-| `set_refocus_on_drop` | no UI, and the station ignores it (§5) |
-| `forget_feeder`, `test_dropper` | missing |
+| `toggle_fast_scan` | ✔ *Phase 5:* `station_set` `fast_scan_mode`, kept and restored; Fast scan switch. |
+| `toggle_debug_trace`, `toggle_debug_mode` | ✔ *Phase 5* (`toggle_debug_trace`: `debug_trace_enabled`, Debug trace switch). `toggle_debug_mode` is not ported. |
+| `toggle_cards_same_way` (assume every card is the same way up) | ✔ *Phase 5:* the station's `cards_same_way` on the server, used when its captures are read (upright search only, no upside-down retry). |
+| `toggle_stop_at_card_back` | ✔ *Phase 5:* the station's `stop_at_card_back` on the server (default on). |
+| `set_refocus_on_drop` | ✔ *Phase 5:* UI field (percent), the station acts on it (§5). |
+| `forget_feeder`, `test_dropper` | ✔ *Phase 5:* Forget Feeder button; `test_dropper` was already there as Test Drop Card (`drop_card`). |
 | `set_reading_mode` | replaced by the pipeline toggles (fine) |
 | `save_prompt` / `test_prompt` / `reset_prompt` | missing (§3) |
 | `set_sound` | `sound_enabled` only, no per-sound/volume |
@@ -94,14 +94,15 @@ has a match arm in `server_link.rs`. Several of them only store a value:
 
 | Setting | State **[read]** |
 |---|---|
-| `refocus_every` (refocus every N cards) | stored and reported, never acted on |
-| `refocus_on_drop` (refocus on a sharpness drop) | stored and reported, never acted on |
-| Focus check before the first card / drift following | `focus_probe_running` is read but never set to true; no probe code |
-| `debug_trace_enabled` / debug frames | stored, no consumer |
+| `refocus_every` (refocus every N cards) | ✔ *Phase 5:* a focus probe every N captures (`focus.rs`) |
+| `refocus_on_drop` (refocus on a sharpness drop) | ✔ *Phase 5:* a sweep when the last 3 captures fall below the ratio |
+| Focus check before the first card / drift following | ✔ *Phase 5* |
+| `debug_trace_enabled` / debug frames | ✔ *Phase 5:* frame dumps in `data/debug_frames/`, the capture's frame sent with it |
 
 The focus **sweep** is real (`scanner.rs::run_focus_sweep`). Card back works: the server pauses auto-capture
-through the hub. The station's own `status == "card_back"` branch in `main.rs` is dead code, because uploads
-always send `wait=0` and get `"queued"` back.
+through the hub. ~~The station's own `status == "card_back"` branch in `main.rs` is dead code~~: since Phase 2
+the upload answers `card_back` (it waits for the read), so the branch is live and keeps the dropper from
+feeding past a stop sign.
 
 ## 6. Redesigned on purpose or out of scope (not gaps)
 

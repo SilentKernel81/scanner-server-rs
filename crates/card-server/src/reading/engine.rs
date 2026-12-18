@@ -308,9 +308,21 @@ impl ReadingEngine {
         cards_db: &CardsDb,
         ocr: &InProcessOcr,
     ) -> Result<ReadOutcome, String> {
+        self.read_jpeg_with(jpeg_bytes, foil_bytes, cards_db, ocr, ReadOptions::default())
+    }
+
+    /// `read_jpeg` with the settings of the camera that took the picture.
+    pub fn read_jpeg_with(
+        &self,
+        jpeg_bytes: &[u8],
+        foil_bytes: Option<&[u8]>,
+        cards_db: &CardsDb,
+        ocr: &InProcessOcr,
+        opts: ReadOptions,
+    ) -> Result<ReadOutcome, String> {
         let t0 = Instant::now();
         let rgb = decode_rgb(jpeg_bytes)?;
-        let outcome = self.read_rgb(&rgb, foil_bytes, cards_db, ocr, t0);
+        let outcome = self.read_rgb_with(&rgb, foil_bytes, cards_db, ocr, t0, opts);
         self.append_log(&outcome);
         Ok(outcome)
     }
@@ -323,6 +335,18 @@ impl ReadingEngine {
         ocr: &InProcessOcr,
         t0: Instant,
     ) -> ReadOutcome {
+        self.read_rgb_with(rgb, foil_bytes, cards_db, ocr, t0, ReadOptions::default())
+    }
+
+    pub fn read_rgb_with(
+        &self,
+        rgb: &ImgRgb,
+        foil_bytes: Option<&[u8]>,
+        cards_db: &CardsDb,
+        ocr: &InProcessOcr,
+        t0: Instant,
+        opts: ReadOptions,
+    ) -> ReadOutcome {
         let snap = self.snapshot();
         // 1. Visual fingerprint search (both 0° & 180°) + card-back stop sign
         let search_opt = snap
@@ -330,7 +354,9 @@ impl ReadingEngine {
             .as_ref()
             .map(|idx| idx.search_both_orientations(rgb, TIE_MAX_CANDIDATES));
 
-        if let Some(ref search) = search_opt {
+        if !opts.stop_at_card_back {
+            // The camera's "stop at a card back" is off: a face-down card is read like any other
+        } else if let Some(ref search) = search_opt {
             let back_sim =
                 card_back::card_back_similarity_from_hashes(&search.hash_upright, &search.hash_turned);
             if back_sim >= card_back::CARD_BACK_MIN_SIMILARITY {
@@ -349,6 +375,9 @@ impl ReadingEngine {
                 };
             }
         }
+
+        // After the card-back check (which compares the two orientations of the picture itself)
+        let search_opt = search_opt.map(|search| if opts.cards_same_way { upright_only(search) } else { search });
 
         // Pre-compute station-provided foil image probability if present (already cropped by card-station)
         let station_foil_prob = foil_bytes.and_then(|b| self.score_station_foil_bytes(b));
@@ -388,7 +417,8 @@ impl ReadingEngine {
             };
 
         // If OCR is available and didn't see a set line on this orientation, try upside-down
-        if ocr_available && !saw_a_set_line(&strip_read, strip_net) {
+        // (never when the camera's cards all lie the same way up)
+        if ocr_available && !opts.cards_same_way && !saw_a_set_line(&strip_read, strip_net) {
             let flipped = rotate_180(&work_rgb);
             if let Ok((other_strip, other_net)) =
                 self.read_strip_evidence(&flipped, ocr, &mut provider_used)
@@ -948,6 +978,37 @@ fn decode_rgb(bytes: &[u8]) -> Result<ImgRgb, String> {
         rgb.height() as usize,
         rgb.into_raw(),
     ))
+}
+
+/// The settings of the camera a capture comes from (per station: Scanner > Station settings).
+#[derive(Debug, Clone, Copy)]
+pub struct ReadOptions {
+    /// A face-down card is a stop sign (its capture is answered `card_back` and the station's
+    /// auto-capture is switched off). On unless switched off.
+    pub stop_at_card_back: bool,
+    /// Every card lies the same way up: never read one as upside down. Off unless switched on.
+    pub cards_same_way: bool,
+}
+
+impl Default for ReadOptions {
+    fn default() -> Self {
+        Self {
+            stop_at_card_back: true,
+            cards_same_way: false,
+        }
+    }
+}
+
+/// The search as it is when the cards are known to lie upright (legacy `_search_now` with
+/// `_known_upright`): the upright orientation only, the other one no match at all.
+fn upright_only(mut search: OrientationSearch) -> OrientationSearch {
+    search.turned = false;
+    search.candidates = search.candidates_upright.clone();
+    search.candidates_turned = search.candidates_upright.clone();
+    search.best_turned = -1.0;
+    search.orientation_margin = search.best_upright + 1.0;
+    search.hash_turned = search.hash_upright;
+    search
 }
 
 fn orientation_established(search: &OrientationSearch) -> bool {
