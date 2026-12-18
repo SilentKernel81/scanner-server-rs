@@ -612,14 +612,34 @@ fn duplicate_guard_capture_retention_and_telemetry_work() {
     use card_server::state::DuplicateGuard;
     use card_server::user_store::UserStore;
 
-    // 1. DuplicateGuard catches immediate duplicate of same (card_id, finish)
+    // 1. DuplicateGuard: the same (card_id, finish) taken twice by one station within the window
+    //    (measured between the times the pictures were taken)
     let guard = DuplicateGuard::default();
-    assert!(guard.check_and_record("u1", "c1", "regular", 5).is_none());
-    assert!(guard.check_and_record("u1", "c1", "regular", 5).is_some());
+    assert!(guard.check_and_record("u1", "s1", "c1", "regular", 10_000, 1000).is_none());
+    assert_eq!(guard.check_and_record("u1", "s1", "c1", "regular", 10_400, 1000), Some(400));
+    // The next copy of a sorted stack, a drop later, is a card of its own
+    assert!(guard.check_and_record("u1", "s1", "c1", "regular", 11_500, 1000).is_none());
     // Different finish is allowed
-    assert!(guard.check_and_record("u1", "c1", "foil", 5).is_none());
+    assert!(guard.check_and_record("u1", "s1", "c1", "foil", 11_600, 1000).is_none());
+    // Another station is another card, even at the same moment
+    assert!(guard.check_and_record("u1", "s2", "c1", "foil", 11_650, 1000).is_none());
+    // Read out of order (a resend), still the gap between the pictures
+    assert_eq!(guard.check_and_record("u1", "s1", "c1", "foil", 11_300, 1000), Some(300));
     // Window = 0 disables guard
-    assert!(guard.check_and_record("u1", "c1", "foil", 0).is_none());
+    assert!(guard.check_and_record("u1", "s1", "c1", "foil", 11_300, 0).is_none());
+
+    // Settings: in milliseconds, 1000 by default; an older value in seconds is converted
+    use card_server::collection_db::UserScanPrefs;
+    assert_eq!(UserScanPrefs::default().duplicate_guard_ms, 1000);
+    let old = UserScanPrefs::from_json(serde_json::json!({"duplicate_guard_secs": 2, "staging_mode": false})).unwrap();
+    assert_eq!(old.duplicate_guard_ms, 2000);
+    assert!(!old.staging_mode);
+    let off = UserScanPrefs::from_json(serde_json::json!({"duplicate_guard_secs": 0})).unwrap();
+    assert_eq!(off.duplicate_guard_ms, 0, "a guard turned off stays off");
+    let both = UserScanPrefs::from_json(serde_json::json!({"duplicate_guard_secs": 5, "duplicate_guard_ms": 750})).unwrap();
+    assert_eq!(both.duplicate_guard_ms, 750);
+    assert_eq!(UserScanPrefs::from_json(serde_json::json!({})).unwrap().duplicate_guard_ms, 1000);
+    assert_eq!(UserScanPrefs::from_json(serde_json::json!({"duplicate_guard_ms": 999_999})).unwrap().duplicate_guard_ms, 60_000);
 
     // 2. Capture retention protects active review/tray files
     let tmp = std::env::temp_dir().join(format!(

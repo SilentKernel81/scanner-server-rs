@@ -103,45 +103,50 @@ impl AuthThrottle {
 struct LastScan {
     card_id: String,
     finish: String,
-    at: Instant,
+    /// When the station took the picture (epoch ms, the station's clock)
+    at_ms: i64,
 }
 
-/// Per-user short-window duplicate / feeder-jam detector.
+/// Double-scan detector: the same printing and finish taken twice by one station faster than a
+/// card can be dropped is one card photographed twice. It measures between the times the
+/// station took the pictures, not when they were read (reading takes its own, varying time, and
+/// captures can wait in the queue), and only within a station (each has its own clock, and two
+/// stations scanning at once are two cards).
 #[derive(Default)]
 pub struct DuplicateGuard {
-    last_by_user: Mutex<HashMap<String, LastScan>>,
+    last_by_station: Mutex<HashMap<(String, String), LastScan>>,
 }
 
 impl DuplicateGuard {
-    /// Returns `Some(elapsed_secs)` if the exact same `(card_id, finish)` was scanned by `user_id`
-    /// within `window_secs`. Records the current scan timestamp either way.
+    /// `Some(elapsed_ms)` when this station's previous capture for `user_id` was the same
+    /// `(card_id, finish)`, taken less than `window_ms` before or after `at_ms`. Records this
+    /// capture either way. `window_ms` 0 = off.
     pub fn check_and_record(
         &self,
         user_id: &str,
+        station_id: &str,
         card_id: &str,
         finish: &str,
-        window_secs: u64,
-    ) -> Option<f64> {
-        let now = Instant::now();
-        let mut map = self.last_by_user.lock().unwrap();
-        let dup = if window_secs > 0 {
-            map.get(user_id).and_then(|prev| {
-                let dt = now.duration_since(prev.at).as_secs_f64();
-                if prev.card_id == card_id && prev.finish == finish && dt < window_secs as f64 {
-                    Some(dt)
-                } else {
-                    None
-                }
+        at_ms: i64,
+        window_ms: u64,
+    ) -> Option<i64> {
+        let key = (user_id.to_string(), station_id.to_string());
+        let mut map = self.last_by_station.lock().unwrap();
+        let dup = if window_ms > 0 {
+            map.get(&key).and_then(|prev| {
+                let dt = (at_ms - prev.at_ms).abs();
+                (prev.card_id == card_id && prev.finish == finish && dt < window_ms as i64)
+                    .then_some(dt)
             })
         } else {
             None
         };
         map.insert(
-            user_id.to_string(),
+            key,
             LastScan {
                 card_id: card_id.to_string(),
                 finish: finish.to_string(),
-                at: now,
+                at_ms,
             },
         );
         dup

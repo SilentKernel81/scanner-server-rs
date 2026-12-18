@@ -438,8 +438,8 @@ const APP_HTML: &str = r#"<!doctype html>
                 <button class="sm primary" id="btn-save-prefs">Save</button>
               </div>
               <div class="row" style="margin-top:0.45rem">
-                <label class="muted" title="Detect rapid duplicate scans of the exact same card &amp; finish (0 = off, recommended for sorted stacks)">Double-scan guard
-                  <input type="number" id="pref-dup-secs" min="0" max="60" value="0" style="width:54px">s
+                <label class="muted" title="The same card &amp; finish taken twice by a station faster than this is one card photographed twice (a real drop takes about a second, so identical cards in a sorted stack are still all counted). Measured between the times the pictures were taken. 0 = off">Double-scan guard
+                  <input type="number" id="pref-dup-ms" min="0" max="60000" step="50" value="1000" style="width:70px">ms
                 </label>
                 <select id="pref-dup-action" title="Action when a rapid duplicate scan is detected">
                   <option value="review">Send to Review</option>

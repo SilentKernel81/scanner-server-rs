@@ -25,6 +25,10 @@ struct CaptureNote {
     server: String,
     station: String,
     taken: String,
+    /// When the picture was taken (epoch ms), sent as `captured_at_ms` so the server can tell a
+    /// card photographed twice from the next copy of it. Absent in notes from older versions.
+    #[serde(default)]
+    taken_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +43,7 @@ pub struct UploadItem {
     pub server: String,
     pub station: String,
     pub taken: String,
+    pub taken_ms: Option<i64>,
     pub release_session: Option<u64>,
     pub odd_answers: u32,
     pub parked: bool,
@@ -105,6 +110,7 @@ impl Uploader {
             server: self.server.clone(),
             station: self.station_id.clone(),
             taken: item.taken.clone(),
+            taken_ms: item.taken_ms,
         };
         let path = note_path_for(&item.image);
         let tmp = path.with_extension("tmp");
@@ -162,6 +168,7 @@ impl Uploader {
                 server: note.server.clone(),
                 station: note.station.clone(),
                 taken: note.taken,
+                taken_ms: note.taken_ms,
                 release_session: None,
                 odd_answers: 0,
                 parked: false,
@@ -203,6 +210,7 @@ impl Uploader {
             server: self.server.clone(),
             station: self.station_id.clone(),
             taken: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            taken_ms: Some(Local::now().timestamp_millis()),
             release_session,
             odd_answers: 0,
             parked: false,
@@ -341,6 +349,9 @@ impl Uploader {
             .text("wait", "0")
             .text("capture_id", item.capture_id.clone())
             .text("foil_is_image", if item.foil_is_image { "1" } else { "0" });
+        if let Some(ms) = item.taken_ms {
+            form = form.text("captured_at_ms", ms.to_string());
+        }
 
         if let Some(ref foil) = item.foil {
             if let Ok(fb) = fs::read(foil) {

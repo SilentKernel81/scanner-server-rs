@@ -170,6 +170,9 @@ pub struct PendingCapture {
     pub foil_file: String,
     pub mode: String,
     pub created_at: i64,
+    /// When the station took the picture (epoch ms): the station's clock when it said, else
+    /// when the upload arrived.
+    pub captured_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -183,6 +186,13 @@ pub struct StationRecord {
     pub settings: serde_json::Value,
     pub created_at: i64,
     pub last_seen: i64,
+}
+
+pub fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
 }
 
 pub fn now_unix() -> i64 {
@@ -319,6 +329,14 @@ impl ServerDb {
             );
             CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);",
         )?;
+        // When the station took the picture (epoch ms; the double-scan guard measures between
+        // these). NULL in rows queued before this column: created_at stands in.
+        let has_captured_at: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('pending_captures') WHERE name = 'captured_at_ms'")?
+            .exists([])?;
+        if !has_captured_at {
+            conn.execute_batch("ALTER TABLE pending_captures ADD COLUMN captured_at_ms INTEGER NULL")?;
+        }
         Ok(())
     }
 
@@ -1171,12 +1189,13 @@ impl ServerDb {
         file: &str,
         foil_file: &str,
         mode: &str,
+        captured_at_ms: i64,
     ) -> Result<i64, DbError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO pending_captures (user_id, station_id, capture_id, file, foil_file, mode, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![user_id, station_id, capture_id, file, foil_file, mode, now_unix()],
+            "INSERT INTO pending_captures (user_id, station_id, capture_id, file, foil_file, mode, created_at, captured_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![user_id, station_id, capture_id, file, foil_file, mode, now_unix(), captured_at_ms],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -1184,7 +1203,8 @@ impl ServerDb {
     pub fn next_pending_capture(&self) -> Result<Option<PendingCapture>, DbError> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT id, user_id, station_id, capture_id, file, foil_file, mode, created_at
+            "SELECT id, user_id, station_id, capture_id, file, foil_file, mode, created_at,
+                    COALESCE(captured_at_ms, created_at * 1000)
              FROM pending_captures ORDER BY id ASC LIMIT 1",
             [],
             |r| {
@@ -1197,6 +1217,7 @@ impl ServerDb {
                     foil_file: r.get(5)?,
                     mode: r.get(6)?,
                     created_at: r.get(7)?,
+                    captured_at_ms: r.get(8)?,
                 })
             },
         )

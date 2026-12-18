@@ -2,6 +2,7 @@ use crate::cards_db::CardsDb;
 use crate::db::DbError;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -195,9 +196,11 @@ pub struct UserScanPrefs {
     pub sound_enabled: bool,
     #[serde(default = "default_high_val")]
     pub high_value_threshold: f64,
-    /// Double-scan / feeder-jam guard window in seconds (0 = disabled).
-    #[serde(default = "default_dup_guard_secs")]
-    pub duplicate_guard_secs: u64,
+    /// Double-scan guard: the same card and finish taken twice by a station less than this many
+    /// milliseconds apart is one card photographed twice (a real drop takes about a second).
+    /// 0 = off. An older setting in seconds (`duplicate_guard_secs`) is converted.
+    #[serde(default = "default_dup_guard_ms")]
+    pub duplicate_guard_ms: u64,
     /// What to do on rapid duplicate scan: "review" | "skip" | "pause".
     #[serde(default = "default_dup_guard_action")]
     pub duplicate_guard_action: String,
@@ -215,14 +218,33 @@ fn default_true() -> bool {
 fn default_high_val() -> f64 {
     5.0
 }
-fn default_dup_guard_secs() -> u64 {
-    0
+fn default_dup_guard_ms() -> u64 {
+    1000
 }
+/// The longest double-scan window accepted (ms).
+pub const MAX_DUP_GUARD_MS: u64 = 60_000;
 fn default_dup_guard_action() -> String {
     "review".to_string()
 }
 fn default_retention_days() -> u32 {
     30
+}
+
+impl UserScanPrefs {
+    /// Scan settings from their stored (or sent) JSON: a missing field takes its default, and an
+    /// older `duplicate_guard_secs` becomes `duplicate_guard_ms`.
+    pub fn from_json(mut v: Value) -> Option<Self> {
+        if let Some(obj) = v.as_object_mut() {
+            if !obj.contains_key("duplicate_guard_ms") {
+                if let Some(secs) = obj.get("duplicate_guard_secs").and_then(Value::as_f64) {
+                    obj.insert("duplicate_guard_ms".into(), json!((secs.max(0.0) * 1000.0).round() as u64));
+                }
+            }
+        }
+        let mut prefs: Self = serde_json::from_value(v).ok()?;
+        prefs.duplicate_guard_ms = prefs.duplicate_guard_ms.min(MAX_DUP_GUARD_MS);
+        Some(prefs)
+    }
 }
 
 impl Default for UserScanPrefs {
@@ -233,7 +255,7 @@ impl Default for UserScanPrefs {
             default_condition: default_condition_str(),
             sound_enabled: true,
             high_value_threshold: 5.0,
-            duplicate_guard_secs: default_dup_guard_secs(),
+            duplicate_guard_ms: default_dup_guard_ms(),
             duplicate_guard_action: default_dup_guard_action(),
             capture_retention_days: default_retention_days(),
         }
@@ -2323,7 +2345,8 @@ impl CollectionDb {
             .optional()
             .ok()
             .flatten();
-        raw.and_then(|s| serde_json::from_str::<UserScanPrefs>(&s).ok())
+        raw.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(UserScanPrefs::from_json)
             .unwrap_or_default()
     }
 

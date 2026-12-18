@@ -1932,7 +1932,7 @@ const SCAN = {
     default_condition: 'Near Mint',
     sound_enabled: true,
     high_value_threshold: 5,
-    duplicate_guard_secs: 0,
+    duplicate_guard_ms: 1000,
     duplicate_guard_action: 'review',
     capture_retention_days: 30,
   },
@@ -2255,7 +2255,7 @@ function syncScanPrefsUi() {
   $('pref-loc').value = p.default_location || '';
   $('pref-cond').value = p.default_condition || 'Near Mint';
   $('pref-hv').value = p.high_value_threshold ?? 5;
-  if ($('pref-dup-secs')) $('pref-dup-secs').value = p.duplicate_guard_secs ?? 0;
+  if ($('pref-dup-ms')) $('pref-dup-ms').value = p.duplicate_guard_ms ?? 1000;
   if ($('pref-dup-action')) $('pref-dup-action').value = p.duplicate_guard_action || 'review';
   if ($('pref-ret-days')) $('pref-ret-days').value = p.capture_retention_days ?? 30;
   $('btn-scan-sound').textContent = `Sound: ${p.sound_enabled ? 'On' : 'Off'}`;
@@ -2274,7 +2274,7 @@ $('btn-save-prefs').onclick = async () => {
   SCAN.prefs.default_location = $('pref-loc').value.trim();
   SCAN.prefs.default_condition = $('pref-cond').value;
   SCAN.prefs.high_value_threshold = Number($('pref-hv').value) || 0;
-  if ($('pref-dup-secs')) SCAN.prefs.duplicate_guard_secs = Math.max(0, Number($('pref-dup-secs').value) || 0);
+  if ($('pref-dup-ms')) SCAN.prefs.duplicate_guard_ms = Math.min(60000, Math.max(0, Math.round(Number($('pref-dup-ms').value) || 0)));
   if ($('pref-dup-action')) SCAN.prefs.duplicate_guard_action = $('pref-dup-action').value || 'review';
   if ($('pref-ret-days')) SCAN.prefs.capture_retention_days = Math.max(0, Number($('pref-ret-days').value) || 0);
   await api('/api/scan/prefs', { method: 'PATCH', body: JSON.stringify(SCAN.prefs) });

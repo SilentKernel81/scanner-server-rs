@@ -72,6 +72,7 @@ async fn run_capture_job(
         job.capture_id.clone(),
         job.file.clone(),
         &job.mode,
+        job.captured_at_ms,
         bytes,
         foil_bytes,
     )

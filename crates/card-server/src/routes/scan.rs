@@ -40,6 +40,7 @@ pub async fn process_capture_for_user(
     bytes: Vec<u8>,
     foil_bytes: Option<Vec<u8>>,
 ) -> Result<CaptureOutcome, ApiError> {
+    let captured_at_ms = crate::db::now_unix_ms();
     user_store
         .ensure_dirs()
         .map_err(|e| ApiError::internal(format!("failed preparing user dirs: {e}")))?;
@@ -57,6 +58,7 @@ pub async fn process_capture_for_user(
         capture_id,
         filename,
         mode,
+        captured_at_ms,
         bytes,
         foil_bytes,
     )
@@ -74,6 +76,8 @@ pub async fn process_saved_capture_for_user(
     capture_id: String,
     filename: String,
     mode: &str,
+    // When the station took the picture (epoch ms): the double-scan guard measures between these
+    captured_at_ms: i64,
     bytes: Vec<u8>,
     foil_bytes: Option<Vec<u8>>,
 ) -> Result<CaptureOutcome, ApiError> {
@@ -314,21 +318,23 @@ pub async fn process_saved_capture_for_user(
     let mut review_item = None;
     let mut status_label = "review";
 
-    // Double-scan / feeder-jam guard for rapid back-to-back scans of the exact same printing + finish
+    // Double-scan guard: the same printing + finish taken twice by this station faster than a
+    // card can be dropped
     if let Some(ref card) = matched_card {
-        if let Some(dt_secs) = st.duplicate_guard.check_and_record(
+        if let Some(dt_ms) = st.duplicate_guard.check_and_record(
             target_user_id,
+            station_id,
             &card.id,
             &foil_str,
-            prefs.duplicate_guard_secs,
+            captured_at_ms,
+            prefs.duplicate_guard_ms,
         ) {
             let action = prefs.duplicate_guard_action.trim().to_ascii_lowercase();
             let msg = format!(
-                "Duplicate scan of {} ({} #{}) within {:.1}s",
+                "Same card as the one before, taken {dt_ms} ms after it - probably photographed twice: {} ({} #{})",
                 card.name,
                 card.set_code.to_uppercase(),
                 card.collector_number,
-                dt_secs
             );
             if action == "pause" && !station_id.is_empty() {
                 let _ = st.station_hub.set_auto_capture(station_id, false);
@@ -343,7 +349,7 @@ pub async fn process_saved_capture_for_user(
                     "set_code": card.set_code,
                     "collector_number": card.collector_number,
                     "finish": foil_str,
-                    "elapsed_secs": (dt_secs * 10.0).round() / 10.0,
+                    "elapsed_ms": dt_ms,
                     "action": action,
                     "message": msg,
                 }),
@@ -604,8 +610,10 @@ pub async fn get_scan_telemetry(
 
 pub async fn update_scan_prefs(
     auth: AuthUser,
-    Json(prefs): Json<UserScanPrefs>,
+    Json(raw): Json<Value>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let prefs = UserScanPrefs::from_json(raw)
+        .ok_or_else(|| ApiError::bad_request("Invalid scan preferences"))?;
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
     let saved = cdb.save_scan_prefs(&prefs)?;
     Ok(Json(json!({ "success": true, "prefs": saved })))

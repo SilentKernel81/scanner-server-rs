@@ -80,6 +80,12 @@ The Rust code never implemented a Pi camera or GPIO dropper. Only the dropper se
   - **`duplicate_skipped` → `review` with its reason**, because an unknown status would make the phone resend forever (decision 8).
   - Reader names in the phone's words: `ocr` → `light-ocr`, `tiebreak` → `picture+strip` (it would say "AI (...)" otherwise).
   - `card_back` is sent to every sender; the Rust station never sees settled answers (`wait=0`), and the current app accepts it.
+- **Double-scan guard** (added after, at the user's request: sorted stacks drop the same card again and again):
+  - It's in **milliseconds, on at 1000 ms by default**, and the action is review.
+  - It measures between the times the **station took the pictures** (`captured_at_ms`, sent by `card-station`, kept in its outbox note and in `pending_captures.captured_at_ms`), not when they were read. Reading takes about 1.4 s on the CPU, so read times would hide real doubles.
+  - It's **per station**.
+  - The phone doesn't send a capture time yet; its uploads use the arrival time.
+  - A saved `duplicate_guard_secs` is converted (an explicit 0 stays off).
 - **`GET /api/stations/{id}/captures/{n}`:** 202 pending, the answer, or 404.
 - **`GET/DELETE /api/stations/{id}/captures/{n}/sync`:** `pending` / `scanned` / `review` / `resolved` / `removed`.
   - Read from the live tray and review rows, by station and `capture_id`.

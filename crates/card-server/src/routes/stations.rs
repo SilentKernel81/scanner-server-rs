@@ -422,7 +422,9 @@ const DEFAULT_CAPTURE_WAIT_SECS: f64 = 30.0;
 /// A card captured by a station (`card-station`, the Android app). Multipart form:
 /// `image` (required), `foil_image`, `frame` + `frame_meta`, `name`, `mode`,
 /// `capture_id` (the station's own id: sent again, it is the same capture, not a new one),
-/// `wait` (seconds to wait for the answer, default 30, at most 120; 0 answers at once).
+/// `wait` (seconds to wait for the answer, default 30, at most 120; 0 answers at once),
+/// `captured_at_ms` (when the station took the picture, epoch ms: the double-scan guard measures
+/// between these; without it, when the upload arrived).
 ///
 /// Every capture goes on record first (`station_captures`: a number at this station that never
 /// repeats, and a `sync_key`), then into the durable queue; the answer is what is known after
@@ -445,6 +447,9 @@ pub async fn upload_capture(
     let mut mode = "review".to_string();
     let mut capture_id = uuid::Uuid::new_v4().simple().to_string();
     let mut station_name = station_id.clone();
+    // When the station took the picture (epoch ms), if it says: the double-scan guard measures
+    // between these. Otherwise when the upload arrived.
+    let mut captured_at_ms: Option<i64> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -521,6 +526,11 @@ pub async fn upload_capture(
                     if !t.trim().is_empty() {
                         station_name = t.trim().to_string();
                     }
+                }
+            }
+            "captured_at_ms" => {
+                if let Ok(t) = field.text().await {
+                    captured_at_ms = t.trim().parse::<i64>().ok().filter(|ms| *ms > 0);
                 }
             }
             _ => {}
@@ -637,6 +647,7 @@ pub async fn upload_capture(
             &filename,
             &foil_file,
             &mode,
+            captured_at_ms.unwrap_or_else(crate::db::now_unix_ms),
         )?;
         Ok(())
     })();

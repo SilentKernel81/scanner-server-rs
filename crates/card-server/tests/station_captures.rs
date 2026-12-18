@@ -99,7 +99,10 @@ impl Server {
         let catalog: Vec<ScryfallCard> = serde_json::from_str(
             r#"[{"id": "c-bolt", "name": "Lightning Bolt", "set": "sta", "set_name": "Mystical Archive",
                  "collector_number": "42", "rarity": "rare", "type_line": "Instant", "finishes": ["nonfoil", "foil"],
-                 "prices": {"usd": "2.50"}}]"#,
+                 "prices": {"usd": "2.50"}},
+                {"id": "ltr-208", "name": "Gandalf's Sanction", "set": "ltr", "set_name": "Tales of Middle-earth",
+                 "collector_number": "208", "rarity": "uncommon", "type_line": "Sorcery", "finishes": ["nonfoil", "foil"],
+                 "prices": {"usd": "0.25"}}]"#,
         )
         .unwrap();
         write_cards_db_atomic(&dir.join("cards_database.db"), &catalog, None).unwrap();
@@ -153,6 +156,31 @@ impl Server {
             Method::POST,
             &format!("/api/stations/{station}/captures"),
             &[("X-Station-Token", token), ("content-type", &format!("multipart/form-data; boundary={b}"))],
+            Body::from(body),
+        )
+        .await
+    }
+
+    /// Upload `jpg` as `capture_id`, taken at `captured_at_ms` by the station.
+    async fn upload_taken(&self, station: &str, capture_id: &str, jpg: &[u8], captured_at_ms: i64) -> (StatusCode, Value) {
+        let b = "----stationcapturetest";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"wait\"\r\n\r\n60\r\n\
+                 --{b}\r\nContent-Disposition: form-data; name=\"capture_id\"\r\n\r\n{capture_id}\r\n\
+                 --{b}\r\nContent-Disposition: form-data; name=\"captured_at_ms\"\r\n\r\n{captured_at_ms}\r\n\
+                 --{b}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"card.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(jpg);
+        body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+        call(
+            &self.app,
+            Method::POST,
+            &format!("/api/stations/{station}/captures"),
+            &[("X-Station-Token", &self.token), ("content-type", &format!("multipart/form-data; boundary={b}"))],
             Body::from(body),
         )
         .await
@@ -396,7 +424,7 @@ async fn a_capture_read_before_a_restart_is_not_read_twice() {
     cdb.add_review_item("cap-r", "desk-1", "cap-r.jpg", "not read", "", "", "", "regular", "").unwrap();
     let store = s.state.user_store(&admin.id).unwrap();
     std::fs::write(store.captures_dir().join("cap-r.jpg"), b"not a picture").unwrap();
-    s.state.db.enqueue_pending_capture(&admin.id, "desk-1", "cap-r", "cap-r.jpg", "", "auto").unwrap();
+    s.state.db.enqueue_pending_capture(&admin.id, "desk-1", "cap-r", "cap-r.jpg", "", "auto", 1).unwrap();
     s.state.pending_notify.notify_one();
 
     let mut answer = Value::Null;
@@ -451,4 +479,43 @@ async fn a_repeat_is_answered_after_a_shared_station_is_released() {
     assert_eq!(a2["capture"], a1["capture"]);
     let (new, _) = s.upload_with("hall", "cap-new", "10", &shared).await;
     assert_eq!(new, StatusCode::CONFLICT, "a new card still needs a claim");
+}
+
+/// A sorted stack: the same card dropped again and again. Each copy is counted; only a card taken
+/// twice faster than a drop (default 1000 ms, between the times the pictures were taken) is held
+/// for review. Needs a real card picture and the OCR models (skipped without them).
+#[tokio::test]
+async fn a_sorted_stack_counts_every_copy_and_holds_a_double() {
+    let fixture = std::path::Path::new("/home/fsibinel/Projects/scanner-server/brag-output/work/card.jpg");
+    if !(fixture.is_file()
+        && card_ocr::find_bundle(None).is_some()
+        && card_cv::ort_loader::find_ort_dylib().is_some())
+    {
+        eprintln!("skipped: no real card picture or OCR models here");
+        return;
+    }
+    let jpg = std::fs::read(fixture).unwrap();
+    let s = Server::start("cap-sorted").await;
+    let t0 = 1_800_000_000_000_i64;
+
+    let (_, a) = s.upload_taken("desk-1", "copy-1", &jpg, t0).await;
+    assert_eq!(a["status"], "added", "{a}");
+    assert_eq!(a["card"]["name"], "Gandalf's Sanction");
+    // The next copy, a drop later
+    let (_, b) = s.upload_taken("desk-1", "copy-2", &jpg, t0 + 1_400).await;
+    assert_eq!(b["status"], "added", "next copy of a sorted stack: {b}");
+    // The same card taken again 300 ms later: photographed twice, held for review
+    let (_, c) = s.upload_taken("desk-1", "copy-2-again", &jpg, t0 + 1_700).await;
+    assert_eq!(c["status"], "review", "{c}");
+    assert!(c["reason"].as_str().unwrap().contains("300 ms"), "{c}");
+    // Another station at the same moment is another card
+    let (_, d) = s.upload_taken("desk-2", "other-station", &jpg, t0 + 1_750).await;
+    assert_eq!(d["status"], "added", "{d}");
+    // And the stack goes on
+    let (_, e) = s.upload_taken("desk-1", "copy-3", &jpg, t0 + 3_100).await;
+    assert_eq!(e["status"], "added", "{e}");
+
+    let state = s.scan_state().await;
+    assert_eq!(state["tray"].as_array().unwrap().len(), 4, "four copies staged");
+    assert_eq!(state["review_count"], 1, "the double, held for review");
 }
