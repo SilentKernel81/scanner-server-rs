@@ -1,0 +1,265 @@
+# Porting plan: what's left of legacy `scanner-server` → `scanner-server-rs`
+
+Status: **proposal** (2026-12-17; desktop program confirmed the same day). It covers everything in [`PORTING_GAPS.md`](PORTING_GAPS.md) except Raspberry Pi
+support, which is dropped (the board is too expensive). The phase order is a suggestion. Open scope questions are at the end.
+
+**Rules for every phase**
+- Tests use temp dirs only. Never `~/.mtg-scanner-station`, the server's real `data/`, or a remote server.
+- Keep `cargo test --workspace` green with zero warnings.
+- Each phase ends with a commit and a tick in the status table below.
+- A schema change to an existing table is a migration. Back up first, run it in one transaction, compare row counts, and also put the new definition in the `CREATE TABLE` for new files. Try it on a *copy* of real data before deploying.
+- **A Rust instance is already in use** (run locally from this checkout, `data/`: `server.db` + `users/<id>/`). Every schema change must also open *that* layout: a phase's migration test runs on a copy of it, never the folder itself. Stop the running server before deploying a migration.
+- Before porting a behaviour, read the legacy code it comes from (path given in each phase) and port its rules, not just its route.
+- Items marked **[grep]** in the gaps doc were inferred, not read. Confirm them as the first step of their phase.
+
+| Phase | What | Size | Status |
+|---|---|---|---|
+| 0 | Remove Raspberry Pi leftovers | S | ☑ |
+| 1 | Data-correctness fixes | M | ☐ |
+| 2 | Capture registry: dedup, outcomes, phone answer, sync, undo | L | ☐ |
+| 3 | Picture index download/transfer (Android standalone) | M | ☐ |
+| 4 | Full backups + instance lock | M | ☐ |
+| 5 | Station stubs + lost toggles | M | ☐ |
+| 6 | Other collections, buy list, trade receives, sale picture | L | ☐ |
+| 7 | Deck features: EDHREC, ideas, URL import, Arena deck cost | L | ☐ |
+| 8 | Smaller collection/station gaps | M | ☐ |
+| 9 | Vision AI management | M | ☐ |
+| 10 | Operations: logs, support bundle, compress | M | ☐ |
+| 11 | Docs, dead code, packaging | M | ☐ |
+| 12 | Standalone desktop program (AppImage: server + station in one) | L | ☐ |
+
+---
+
+## Phase 0: Remove Raspberry Pi leftovers ✔ done 2026-12-17
+
+The Rust code never implemented a Pi camera or GPIO dropper. Only the dropper settings needed changing.
+- `crates/card-station/src/dropper.rs`:
+  - The legacy GPIO keys (`transport`, `chip`, `pin`, `pulse_ms`, `active_low`) are named as `LEGACY_GPIO_KEYS`, accepted and ignored.
+  - A config whose `transport` isn't `wifi` now loads as **dropper off** with one warning. Before, it was refused with "Pair a feeder first" at every settings update.
+  - The reported `transport` is kept (always `"wifi"`): legacy `scanner.js:208` reads it to show the feeder as online, so removing it would break the house server's page while it still runs Python.
+- Test `dropper_legacy_gpio_keys` (`card-station/src/main.rs`).
+- `docs/ARCHITECTURE.md` §6 states the station hardware and the Pi decision.
+
+## Phase 1: Data-correctness fixes
+
+Small, independent fixes, each with a regression test in `crates/card-server/tests/`.
+
+1. **`commit_scan_tray` in one transaction** (`collection_db.rs`). The adds to `inventory`, `record_batch` and the `scan_tray` deletes all go in one `rusqlite` transaction; any error rolls everything back. Test: force a failure on item N and assert that neither the collection nor the tray changed.
+2. **Held copies on bulk merge** (`bulk_inventory`, the `location|condition|finish` branch). Before merging row A into an existing row B and deleting A, check `open_trade_held_qty(A)`. Simplest option: refuse with a Conflict naming the card. Moving the trade's hold to B instead would be friendlier, but only do that if `trade_cards` references can be moved safely. Run the whole bulk call in one transaction: refuse up front, as legacy `bulk_update` does, never halfway through.
+3. **Audit every other `DELETE FROM inventory` / `quantity -`** (`grep` across `collection_db.rs`, `trades.rs`, `arena.rs`, the import and undo paths) for the held check.
+   - Consider a SQLite trigger as a backstop, as legacy does (`TRADE_HELD`). A trigger catches future code paths too.
+   - That's a migration (see the rules above).
+- **Done when:** the three tests pass, and the audit list is written into the commit message.
+
+## Phase 2: Capture registry
+
+Upload dedup, the outcome probe, the phone's answer, capture sync and per-station undo are one design problem: **a durable record per capture with a stable per-station number.** Today:
+- `pending_captures` rows are deleted after processing (`db.rs:1161`).
+- The answer's `capture` comes from three unrelated id spaces, or a literal `1`.
+- A retried upload is inserted again.
+
+Legacy reference: `server/stations_api.py` (`station_capture`, `capture_outcome_response`, `station_capture_sync`), `core/pending.py`, and `docs/PROGRAM_DOCUMENTATION.md` (uploads and outcomes).
+
+**Schema (`server.db`, new table; no migration of an existing one):**
+```sql
+CREATE TABLE station_captures (
+  station_id   TEXT NOT NULL,
+  number       INTEGER NOT NULL,          -- per-station counter, 1, 2, 3 ...
+  capture_id   TEXT NULL,                 -- the station's own id (dedup key)
+  sync_key     TEXT NOT NULL,             -- random, handed to the phone
+  user_id      TEXT NOT NULL,             -- whose collection it went to
+  state        TEXT NOT NULL,             -- pending | settled | error
+  outcome_json TEXT NULL,                 -- the answer, phone shape
+  created_at   INTEGER NOT NULL,
+  settled_at   INTEGER NULL,
+  PRIMARY KEY (station_id, number)
+);
+CREATE UNIQUE INDEX station_captures_cid ON station_captures(station_id, capture_id) WHERE capture_id IS NOT NULL;
+```
+- Retention: prune settled rows after N days (legacy `pending.KEEP_DAYS`) in the existing schedule loop.
+- `pending_captures` gets a `number` column, or references the registry. Old duplicate `capture_id`s there don't matter, because the unique index is on the new table.
+
+**Work:**
+1. **Upload** (`routes/stations.rs::upload_capture`):
+   - Look up `(station_id, capture_id)` first. If the row exists, return its stored outcome (or `pending`, 202) with **the same `number`**, and process nothing.
+   - Otherwise insert the row (number = max+1 for the station, in the same transaction), then queue or process it.
+2. **Outcome probe** (`probe_capture`):
+   - If the row is pending, answer 202 `pending`.
+   - If it's settled, answer the stored outcome.
+   - If it's unknown, answer 404.
+   - The Rust station's `uploader.rs` should probe before re-sending after a timeout, as legacy `send_until_settled` does.
+3. **One answer shape for phones and stations.** Map the internal statuses as follows:
+
+   | Internal status | Phone status |
+   |---|---|
+   | `staged` (in the scanned-cards tray) | `added` |
+   | `review` | `review` |
+   | `queued` | `pending` |
+   | `card_back` | `card_back` |
+   | `duplicate_skipped` | an agreed status: legacy behaviour, or `review` plus a `reason` |
+
+   - Add `card{name,set,number,finish}`, `read{name,number,set,reader}`, `sync_key`, `reason` and `message`.
+   - Keep the Rust-only fields (`identify`, `tray_item`, …) as extras; the phone ignores unknown keys.
+   - Check that the Rust station still reads `capture` (int) and `status`.
+4. **Note the key wherever the result lands:** `scan_tray.capture_id`, `review_queue.capture_id`, and `inventory_captures.capture_key` when a card moves into the collection. Every path that moves a copy (tray → collection, review → tray, to-review) must carry it along.
+5. **`GET/DELETE /api/stations/{id}/captures/{n}/sync`:** answer `pending` / `scanned` / `review` / `resolved` / `removed`, following the legacy docstring:
+   - `?sync_key=` makes the question exact.
+   - Answer 404 for an unknown capture and 409 for one that can't be followed. Never answer `resolved` for those.
+   - DELETE removes only that capture's copy, and never anything in the collection.
+6. **`POST /api/stations/{id}/undo`:** undo that station's last added card (legacy `station_undo`).
+7. **Tests:**
+   - A repeat upload returns the same number and doesn't add a second copy.
+   - The probe answers correctly in each state.
+   - Each sync state.
+   - A sync DELETE never touches the collection.
+   - A golden JSON test of the answer against the phone's fields.
+- **Done when:** the Android app (client mode) scans, shows `added` / `review` correctly, and its list can delete a copy. Test against a throwaway server data dir.
+
+## Phase 3: Picture index download and transfer
+
+The Android app's standalone mode downloads the index from the server. Legacy reference: `server/pages.py` / `card_data.py` (`image_index_download`, `image_index_file`, `image_index_export` / `_import` / `_backup`); `core/image_index.py`.
+
+1. `GET /api/image_index/download`: a manifest (generation, sizes, kinds).
+2. `GET /api/image_index/download/{kind}?generation=`: the files. Use the **exact byte format the phone expects**; read the phone's loader first. If the Rust index format differs from the legacy one, add an export step that writes the legacy layout, and never let the phone parse a format it doesn't know.
+3. Admin: export the index as a zip, import a zip (validated, atomic swap + hot reload, which already exists in `index_builder.rs`), and include the index in the full backup (Phase 4).
+4. Auth: these routes take the station token (the phone) or an admin session.
+- **Done when:** the phone's standalone mode downloads and matches with a Rust-served index.
+
+## Phase 4: Full backups and the instance lock
+
+1. **Per-user backup**: also include `arena_inventory.db` and the user's other DBs (one zip or folder per backup). Restore restores all of them in one step. Keep reading old single-`.db` backups.
+2. **Full server backup** (admin): every user's DBs, capture photos, `server.db`, server settings and the picture index. Hold a **maintenance lock** while copying, so capture processing and DB writes pause; use a `tokio::sync::RwLock` that writers take for reading.
+3. **Instance lock:** `flock` on `data/server.lock` at start; a second server on the same data dir exits with a clear message. The station already has one (`lock_instance`), so reuse that pattern.
+- **Done when:** a backup restored into an empty temp dir gives a working server with the same users, collections and photos.
+
+## Phase 5: Station stubs and lost toggles
+
+Code: `crates/card-station/src/scanner.rs`, `server_link.rs`. Legacy reference: `station/scanner.py` (`refocus`, `_check_focus_drift`, `_check_sharpness_drop`, `_run_focus_probe`, `_start_focus_check`, `_save_debug_frame`, `_record_debug_frame`).
+1. `refocus_every`: run a sweep after every N captures.
+2. `refocus_on_drop`: when a capture's sharpness falls below this fraction of the locked baseline, refocus.
+3. Focus check before the first card of a run: probe one step either way and keep the sharpest. Set `focus_probe_running` while it runs.
+4. `debug_trace_enabled`: save frames + JSON for slow or doubtful captures under the station's data dir, with a size cap.
+5. Remove the dead `status == "card_back"` branch in `main.rs`; the server's auto-capture pause already covers it.
+6. Add controls (UI and server, through `station_set` / prefs) for:
+   - fast scan
+   - debug trace
+   - refocus-on-drop
+   - "cards all the same way" (port the legacy meaning from `reading/` first)
+   - turning off the stop at card back
+   - forgetting a feeder and test-firing it (`forget_feeder`, `test_dropper`)
+- **Done when:** each setting changes behaviour, checked on a real webcam where possible. Mark untested ones as untested in the docs.
+
+## Phase 6: Other collections, buy list, trade receives, sale picture
+
+Legacy reference: `core/others.py`, `server/others_api.py`, `core/trades.py` (`receive`, `set_receive_quantity`), `games/mtg.py` (`import_rows`), and `static/js/collection.js` (`loadOthers`, `loadBuyList`, `openSalePicture`, `drawSalePicture`).
+1. A per-user `others.db` (already listed in `user_store.rs`), with the legacy schema: collections, their cards and the buy list, each with ids of their own. **No collection route ever takes one of these ids.**
+2. Routes:
+   - `/api/others` (list), `/import`, `/{id}`, `/{id}/cards`, `/{id}/buy`, `/{id}/receive`
+   - `/api/buy_list` (get/delete), `/{row}`, `/export/{fmt}`
+3. Trade receives: a `trade_receives` table holding a *snapshot* of the card, so confirming adds nothing to the collection. Add `PUT /api/trades/{id}/receives/{row}` and the receive side of the trade export.
+4. UI in `web/app/app.js`: an Others panel, the buy list, and receives in the trade view. Port the sale picture (canvas, browser only) from `web/static/js/collection.js`.
+5. Tests: import Moxfield / ManaBox / app CSV fixtures; buy-list caps; a confirmed receive doesn't change the collection.
+
+## Phase 7: Deck features
+
+Legacy reference: `core/recommendations.py` (EDHREC, Archidekt, Moxfield; `_get` cache + 1 request/s throttle, `Unavailable`), `server/deck_ideas_api.py`, `server/decks_api.py` (`deck_suggestions`, `deck_arena`, `resolve_entries`).
+1. A `recommendations` module: a reqwest client, a disposable cache in `data/web_cache.db` (never backed up), a per-site throttle, and failures that map to "unavailable", never a 500. Never call it from the scanning path.
+2. `GET /api/decks/{id}/suggestions`: EDHREC cards for the commander, marked owned / not owned.
+3. Deck ideas kinds `commanders` (which commanders the collection builds) and `card` (decks using a card), plus popular decks; keep `precons`.
+4. Deck import from a Moxfield or Archidekt URL (`ImportDeckReq.url`).
+5. `GET /api/decks/{id}/arena`: an Arena deck's wildcard cost by rarity (basics free) against the wildcards held.
+6. "Used by another deck" in `get_deck` (owned copies already allotted to other decks). Then `card-mcp` can read it instead of computing it.
+7. `card-mcp`: add `suggest_for_deck`. Update the server instructions text, and test with a stand-in API as the existing tests do.
+8. Tests run against canned HTTP responses; no real network in tests.
+
+## Phase 8: Smaller collection and station gaps
+
+First confirm the **[grep]** items (`capture_copy`, `/api/inventory/suggested`, `/api/precons/{file}/own`).
+1. `POST /api/collection/{id}/to-review`: send a collection entry back to review. It needs its photo row; carry the `capture_key` along (Phase 2).
+2. `GET /api/share/{token}/captures/{file}`: serve only photos of cards in the shared collection, and only when `show_*` allows it (`ARCHITECTURE.md` §5).
+3. Station rename / forget: `PATCH` / `DELETE /api/stations/{id}` (admin, or the owner).
+4. Mark a precon owned (add its cards to the collection as one batch, so batch undo works).
+5. Keeping a high-res copy of each capture (`capture_copy`), if wanted. `captures_full/` already exists.
+
+## Phase 9: Vision AI management
+
+Legacy reference: `core/api_keys.py`, `core/prompts.py`, `server/ai_events.py`, and the `/api/ai_*` routes.
+1. Per-provider credentials. Store them masked and never send a full key to the browser; the UI can only replace or remove a key.
+2. List the models per provider; discover local Ollama models (`/api/tags`).
+3. Editable prompt with "test on a capture" and "reset to default". Store it in server settings; keep `MTG_PROMPT` as the default.
+
+## Phase 10: Operations
+
+1. Log files: a `tracing-appender` rolling file in `data/logs/` (app + errors), alongside stdout. Add a panic hook that writes `crash-server.log`, with the same pattern in the station.
+2. Support bundle (admin): a preview, then a zip of plain text. Include the build, OS, safe settings, stations, per-user row counts and the tails of the logs. Leave out keys, tokens and password hashes. Port the legacy allow-list from `core/support.py`.
+3. Storage compress (legacy `storage_compress`: re-encode old capture photos), if wanted.
+4. An Origin / `Sec-Fetch-Site` check on state-changing `/api/` requests (legacy `access.py`). Exempt the station and API-token routes.
+
+## Phase 11: Docs, dead code, packaging
+
+1. Read legacy `docs/FEATURES.md` **in full** (the audit only skimmed it) and add anything missed to `PORTING_GAPS.md` / this plan.
+2. Write `docs/FEATURES.md`, `docs/INSTALL.md` and a test-case list for the Rust version. Mark what was measured and what was never tested.
+3. Delete `web/templates/` and `web/static/` **after** Phase 6 has lifted the sale picture; check nothing else still references them.
+4. Optional scripts: backup, deploy/start + systemd units.
+
+## Phase 12: Standalone desktop program
+
+**Decided (2026-12-17):** keep a desktop / AppImage program for standalone use: one computer with a webcam, no
+separate server. The house setup stays server + stations (Docker). Both are the **same `card-server` binary**: the
+standalone is a launch mode, never a fork, and anything only it needs sits behind that mode or in `packaging/`.
+
+Legacy reference: `server/program.py` (`--app`, `--no-browser`, `--no-station`, `--quit`, `network_access`,
+`listen_host`, `start_station` / `stop_station`, `restart_program`, `quit_program`, `exec_again_if_requested`),
+`packaging/AppRun`, `scripts/build-appimage.sh`, `templates/_program.html`.
+
+1. **Launch mode `card-server --app`** (`crates/card-server/src/main.rs`):
+   - Data goes in the user's folder (`~/.mtg-scanner`, or `MTG_SCANNER_HOME`), never inside the AppImage.
+   - Opens the browser at the local URL (`--no-browser` turns this off).
+   - Starts this computer's station (below; `--no-station` turns this off).
+   - `--quit` stops a running instance.
+   - Uses the Phase 4 instance lock: a second start just opens the browser on the running one.
+2. **Who can reach it.** It listens on `127.0.0.1` by default. A **Network access** switch in Settings (saved, takes effect on restart) makes it listen on `0.0.0.0`, so a phone or a second station can connect. The server (Docker) mode is unchanged and always listens on the network.
+3. **User workspaces, same as the server** (decided 2026-12-17: per-user workspaces are one of the redesign's changes and apply to the standalone too):
+   - There is no automatic sign-in and no loopback bypass. `AuthUser` works exactly as in server mode.
+   - First start shows the normal bootstrap page (create the admin). Other people get their own accounts and workspaces from Settings → Users.
+   - Sessions are long-lived, as on the server, so a single-person desktop isn't asked for its password on every start.
+   - Network access only changes who can *reach* the login page, never who is signed in.
+4. **The station beside the server.** The server spawns `card-station` as a child process:
+   - Point it at `http://127.0.0.1:<port>`.
+   - Give it a station token. A **shared** station token (decided) created automatically, so any signed-in user claims the camera with "Use station" as on the server.
+   - Stop it when the server quits, and restart it if it crashes (with a backoff).
+   - It is not a thread inside the server: the station keeps its own V4L2/ONNX setup and its offline upload queue, and the server never opens a camera.
+   - The station's own tray icon is replaced by one program tray (next item).
+5. **Desktop integration:**
+   - One tray icon (reuse `card-station/src/tray.rs` / `ksni`) with Open, station status, Restart and Quit.
+   - Settings get a "Program" section in `--app` mode only, with Quit, Restart and Network access. The routes are `POST /api/program/quit|restart|network-access`, admin-only, and exist only in `--app` mode.
+   - Restart re-executes the binary after a clean shutdown.
+6. **First start:**
+   - The card catalog (`cards_database.db`) and the picture index aren't bundled (too big). Settings shows a "Download card data" step with progress (the existing catalog/index update), and scanning says what's missing until it's done.
+   - OCR models and ONNX Runtime (CPU + optional WebGPU plugin) *are* bundled, as the station AppImage already does for its own runtime.
+7. **Packaging:**
+   - `scripts/build-appimage.sh` builds one AppImage holding both binaries (`card-server`, `card-station`), `corner_net.onnx`, `models/runtime/*` (ORT libs, OCR models), and `web/app` (already compiled in).
+   - Add `packaging/AppRun` (runs `card-server --app "$@"`), plus `mtg-scanner.desktop` and an icon.
+   - Keep the station-only AppImage for extra cameras.
+   - A CI build is optional.
+8. **Tests:**
+   - `--app` with a temp `MTG_SCANNER_HOME`: listens on loopback only.
+   - `--app` mode still requires login: an unauthenticated request gets the login page and no data.
+   - Program routes return 404 in server mode.
+   - Spawning the station starts and stops with the server (use a stub binary in tests).
+- **Done when:** on a clean machine (or a fresh `MTG_SCANNER_HOME`), the AppImage starts, opens the bootstrap/login page, creates the admin, downloads card data, finds the webcam, and a scanned card arrives in the tray; Quit stops both programs. Record what was tried in `docs/INSTALL.md`.
+
+---
+
+## Open decisions (yes/no each; the default assumed in the plan is in brackets)
+
+1. ~~Server desktop / AppImage mode~~. **Decided: yes**, for standalone use (Phase 12).
+2. **Other people's collections and the buy list** (Phase 6). [yes]
+3. **EDHREC / external deck ideas** (Phase 7; needs internet, third-party sites). [yes]
+4. **Support bundle + log files** (Phase 10). [yes]
+5. **Storage compress** and **high-res capture copies**. [no, unless asked]
+6. **The training / detector tools** (`label_frames`, `train_corner_net`, `score_detector`). [no; keep them in the legacy repo]
+7. **Bulk merge of an entry a trade holds** (Phase 1.2): refuse, or move the hold to the merged entry? [refuse]
+8. **`duplicate_skipped` on the phone** (Phase 2.3): show it as review, or add a new phone status? [review + reason, so no app release is needed]
+9. ~~Login in the standalone program~~. **Decided: normal user workspaces and login**, no automatic sign-in (Phase 12.3).
+10. ~~The standalone's own camera~~. **Decided: shared** (any signed-in user claims it; Phase 12.4).
