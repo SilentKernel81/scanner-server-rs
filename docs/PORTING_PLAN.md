@@ -302,12 +302,16 @@ What was done:
   - New with workspaces: people appear as `person-1`, `person-2` (usernames, display names and ids are all replaced), and logins, tokens and links are only counted.
   - Addresses, MACs, this computer's name, the home folder and the data folder become aliases, as in legacy.
   - What still shows: card and camera names. A station named after the computer shows as `host-1`.
+  - The environment: only the variables the server reads, each as set or not.
+  - A plain password can't be removed by value or shape: the server keeps only its hash, and never logs one.
+  - The station writes its log in its own folder, so the server's support file includes it only when both run from the same data folder.
 - **Requests from other web pages** (`origin.rs`, outermost layer, as legacy `access.py`):
   - A request that changes something and carries an `Origin` other than its `Host` (or `X-Forwarded-Host`) is refused with 403. So is `Origin: null`.
   - So is any `/api/` request the browser marks `Sec-Fetch-Site: cross-site`, and the station socket opened by another page.
   - The `SameSite=Lax` cookie alone let in another program on the same machine (another port); this closes that.
   - Clients that send no Origin (stations, the phone, API tokens, `card-mcp`) pass, and so does a link into a share page.
-  - Not ported: legacy's check of the Host name itself (DNS rebinding). The session cookie is bound to the server's own address, so a rebinding page gets no session.
+  - Behind a reverse proxy that rewrites `Host`, the proxy must send `X-Forwarded-Host`; otherwise every browser write is refused.
+  - **Open decision:** legacy also checked the Host name itself, against DNS rebinding; that is not ported. A rebinding page gets no session (the cookie is bound to the server's own address), but it can still reach the routes that need none: login, and bootstrap before the first admin exists.
 - **Not done:** storage compress. `captures_full` is empty, so there is nothing to compress; it belongs to the open photo-size question.
 - **Tests:**
   - `card-log` unit tests: rotation, the crash log, and the panic hook in a child process.

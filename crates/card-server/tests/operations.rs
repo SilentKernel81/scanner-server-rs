@@ -296,6 +296,11 @@ async fn the_support_file_holds_no_secret() {
     let ai_fields: Vec<&String> = settings["settings"]["search_with_ai"].as_object().unwrap().keys().collect();
     assert_eq!(ai_fields, ["api_key_set", "base_url_set", "enabled", "model", "provider"], "fields by name only");
     assert_eq!(settings["settings"]["search_with_ai"]["provider"], "anthropic");
+    let top: Vec<&String> = settings.as_object().unwrap().keys().collect();
+    assert_eq!(top, ["counts", "environment_set", "settings"], "sections by name only");
+    let env: Vec<&String> = settings["environment_set"].as_object().unwrap().keys().collect();
+    assert!(env.iter().all(|n| ["OCR_PROVIDER", "ORT_DYLIB_PATH", "CARD_OCR_BUNDLE", "FOIL_NET_PATH", "RUST_LOG"].contains(&n.as_str())), "{env:?}");
+    assert_eq!(settings["environment_set"]["OCR_PROVIDER"], true);
     assert_eq!(settings["counts"]["people"], 2);
     assert_eq!(settings["counts"]["share_links"], 1);
     let dbs: Value = serde_json::from_str(&file("databases.json")).unwrap();

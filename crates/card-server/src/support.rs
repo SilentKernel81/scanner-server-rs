@@ -41,6 +41,8 @@ const MIN_SECRET_LENGTH: usize = 8;
 const VISION_FIELDS: &[&str] = &["enabled", "provider", "model"];
 const SETTINGS_SHOWN: &[&str] = &["auto_schedules", "reading_pipeline"];
 /// Of a station: its settings by name.
+/// The environment variables the server reads: shown as set or not.
+const ENVIRONMENT_SHOWN: &[&str] = &["OCR_PROVIDER", "ORT_DYLIB_PATH", "CARD_OCR_BUNDLE", "FOIL_NET_PATH", "RUST_LOG"];
 const STATION_SETTINGS: &[&str] = &["focus_value", "camera_rotation", "refocus_every", "refocus_on_drop", "fixed_area_enabled", "debug_trace", "renamed"];
 const DROPPER_FIELDS: &[&str] = &["enabled", "transport"];
 /// The databases counted: the server's, and each person's.
@@ -57,7 +59,8 @@ Everything in this zip is plain text: open any file to see what you would be sen
 
 manifest.json   which build this is, the operating system, the machine's size
 server.json     the card catalog, the picture index and price data: counts and health
-settings.json   the server's choices (no keys: only whether each one is set), how many
+settings.json   the server's choices (no keys: only whether each one is set), which of its
+                environment variables are set, how many
                 people, sessions, share links and tokens there are (counts only)
 stations.json   the cameras and their settings
 databases.json  sizes and row counts of the databases, not their contents
@@ -461,13 +464,15 @@ fn settings_summary(data_dir: &Path) -> Value {
         }
     }
     let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).ok();
-    let keys: Map<String, Value> = std::env::vars()
-        .filter(|(n, _)| SECRET_NAME.is_match(n))
-        .map(|(n, v)| (n, json!(!v.trim().is_empty())))
+    // Only the variables this server reads, and only whether each is set (rule 1: by name; a
+    // list of every key-like variable would say what else runs on the machine)
+    let environment: Map<String, Value> = ENVIRONMENT_SHOWN
+        .iter()
+        .map(|n| (n.to_string(), json!(std::env::var_os(n).is_some_and(|v| !v.is_empty()))))
         .collect();
     json!({
         "settings": settings,
-        "environment_keys_present": keys,
+        "environment_set": environment,
         "counts": {
             "people": count("SELECT COUNT(*) FROM users"),
             "admins": count("SELECT COUNT(*) FROM users WHERE role = 'admin'"),
