@@ -239,6 +239,14 @@ Legacy reference: `server/program.py` (`--app`, `--no-browser`, `--no-station`, 
 
 ---
 
+## Android app follow-ups (in `../mtg-scanner-android`, for later)
+
+- [ ] **Send `captured_at_ms` with each capture** (epoch ms, when the picture was taken), as `card-station` does since 837937b.
+  - Where: `ScannerServer.kt` `sendCapture`, next to `capture_id`.
+  - Store it in the outbox item (`Outbox.kt`), so a resend carries the original time.
+  - Why: the server's double-scan guard measures between capture times. Without the field it uses the upload's arrival time. The phone waits for each answer and a read takes about 1.4 s, so phone doubles arrive more than a second apart and get through.
+  - Test: two uploads of the same card 300 ms apart by `captured_at_ms` → the second is `review` with "photographed twice" in its reason.
+
 ## Open decisions (yes/no each; the default assumed in the plan is in brackets)
 
 1. ~~Server desktop / AppImage mode~~. **Decided: yes**, for standalone use (Phase 12).
