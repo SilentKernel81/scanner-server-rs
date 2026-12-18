@@ -71,6 +71,8 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     let dir = temp_data_dir("card-server-phase3");
     seed_cards_db(&dir.join("cards_database.db"));
     let state = AppState::open(&dir).unwrap();
+    // Station uploads are read by the durable queue worker (the upload waits for its answer)
+    let worker = card_server::pending::spawn_pending_worker(state.clone());
     let app = build_router(state.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -352,7 +354,11 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
 
     if has_real_card {
         // Default staging_mode = true: scanned card lands in Scanned Inventory first (not Collection yet)
-        assert_eq!(up_json["status"], "staged");
+        // "added" for the station (the phone's word); the server's own status rides along
+        assert_eq!(up_json["status"], "added");
+        assert_eq!(up_json["internal_status"], "staged");
+        assert_eq!(up_json["card"]["name"], "Gandalf's Sanction");
+        assert!(up_json["sync_key"].as_str().is_some_and(|k| !k.is_empty()));
         assert_eq!(up_json["identify"]["matched"]["name"], "Gandalf's Sanction");
         assert_eq!(up_json["identify"]["ocr"]["set_code"], "LTR");
         assert_eq!(up_json["identify"]["ocr"]["collector_number"], "0208");
@@ -462,5 +468,6 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     assert!(bob_ev_rx.try_recv().is_ok(), "Bob should receive event for claimed shared station");
 
     srv.abort();
+    worker.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

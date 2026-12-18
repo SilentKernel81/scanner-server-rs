@@ -134,6 +134,32 @@ pub struct ApiTokenInfo {
     pub revoked_at: Option<i64>,
 }
 
+/// A capture on record (`station_captures`).
+#[derive(Debug, Clone, Serialize)]
+pub struct StationCapture {
+    pub station_id: String,
+    pub number: i64,
+    pub capture_id: String,
+    pub sync_key: String,
+    pub user_id: String,
+    /// "pending" (being read), "settled" (outcome_json is its answer) or "error" (read again when sent again)
+    pub state: String,
+    pub outcome_json: Option<String>,
+    pub created_at: i64,
+    pub settled_at: Option<i64>,
+}
+
+/// What `register_capture` found.
+#[derive(Debug, Clone)]
+pub enum CaptureRegistration {
+    /// A new capture, now on record as pending.
+    New(StationCapture),
+    /// This station sent this capture_id before: the same capture (pending or settled).
+    Known(StationCapture),
+    /// Sent before and its reading failed: back to pending, to be read again.
+    Retried(StationCapture),
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingCapture {
     pub id: i64,
@@ -259,6 +285,28 @@ impl ServerDb {
                 created_at     INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_pending_captures_id ON pending_captures(id);
+
+            -- One row per capture a station sent, from the moment it arrives: its number at
+            -- that station (never reused), the station's own capture_id (a repeat of it is the
+            -- same capture, not a new one), whose workspace it went to, and its answer once read.
+            CREATE TABLE IF NOT EXISTS station_captures (
+                station_id     TEXT NOT NULL,
+                number         INTEGER NOT NULL,
+                capture_id     TEXT NOT NULL,
+                sync_key       TEXT NOT NULL,
+                user_id        TEXT NOT NULL,
+                state          TEXT NOT NULL CHECK (state IN ('pending', 'settled', 'error')),
+                outcome_json   TEXT NULL,
+                created_at     INTEGER NOT NULL,
+                settled_at     INTEGER NULL,
+                PRIMARY KEY (station_id, number),
+                UNIQUE (station_id, capture_id)
+            );
+            -- The last number handed out per station: numbers only go up, even after old rows are pruned
+            CREATE TABLE IF NOT EXISTS station_capture_counters (
+                station_id     TEXT PRIMARY KEY,
+                last_number    INTEGER NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS api_tokens (
                 id             TEXT PRIMARY KEY,
@@ -1166,6 +1214,151 @@ impl ServerDb {
         let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT COUNT(*) FROM pending_captures", [], |r| r.get(0))
             .unwrap_or(0)
+    }
+
+    // ---- Station capture registry (`station_captures`) ----
+
+    const STATION_CAPTURE_COLUMNS: &'static str =
+        "station_id, number, capture_id, sync_key, user_id, state, outcome_json, created_at, settled_at";
+
+    fn station_capture_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StationCapture> {
+        Ok(StationCapture {
+            station_id: r.get(0)?,
+            number: r.get(1)?,
+            capture_id: r.get(2)?,
+            sync_key: r.get(3)?,
+            user_id: r.get(4)?,
+            state: r.get(5)?,
+            outcome_json: r.get(6)?,
+            created_at: r.get(7)?,
+            settled_at: r.get(8)?,
+        })
+    }
+
+    /// Put a capture on record as it arrives, before anything is saved or read. Asked and
+    /// claimed in one transaction, so a retry crossing its first upload is still one capture.
+    /// `sync_key` is the key a new capture gets (the caller makes a random one).
+    pub fn register_capture(
+        &self,
+        station_id: &str,
+        capture_id: &str,
+        user_id: &str,
+        sync_key: &str,
+    ) -> Result<CaptureRegistration, DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let known: Option<StationCapture> = tx
+            .query_row(
+                &format!(
+                    "SELECT {} FROM station_captures WHERE station_id = ?1 AND capture_id = ?2",
+                    Self::STATION_CAPTURE_COLUMNS
+                ),
+                params![station_id, capture_id],
+                Self::station_capture_row,
+            )
+            .optional()?;
+        let result = match known {
+            Some(mut row) if row.state == "error" => {
+                tx.execute(
+                    "UPDATE station_captures SET state = 'pending', outcome_json = NULL, settled_at = NULL
+                     WHERE station_id = ?1 AND number = ?2",
+                    params![station_id, row.number],
+                )?;
+                row.state = "pending".into();
+                row.outcome_json = None;
+                row.settled_at = None;
+                CaptureRegistration::Retried(row)
+            }
+            Some(row) => CaptureRegistration::Known(row),
+            None => {
+                tx.execute(
+                    "INSERT INTO station_capture_counters (station_id, last_number) VALUES (?1, 1)
+                     ON CONFLICT(station_id) DO UPDATE SET last_number = last_number + 1",
+                    params![station_id],
+                )?;
+                let number: i64 = tx.query_row(
+                    "SELECT last_number FROM station_capture_counters WHERE station_id = ?1",
+                    params![station_id],
+                    |r| r.get(0),
+                )?;
+                let now = now_unix();
+                tx.execute(
+                    "INSERT INTO station_captures (station_id, number, capture_id, sync_key, user_id, state, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+                    params![station_id, number, capture_id, sync_key, user_id, now],
+                )?;
+                CaptureRegistration::New(StationCapture {
+                    station_id: station_id.to_string(),
+                    number,
+                    capture_id: capture_id.to_string(),
+                    sync_key: sync_key.to_string(),
+                    user_id: user_id.to_string(),
+                    state: "pending".into(),
+                    outcome_json: None,
+                    created_at: now,
+                    settled_at: None,
+                })
+            }
+        };
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Record a capture's answer: `state` "settled" (final) or "error" (read again when sent again).
+    /// A capture with no record (queued before the registry existed) is quietly left alone.
+    pub fn settle_capture(
+        &self,
+        station_id: &str,
+        capture_id: &str,
+        state: &str,
+        outcome: &serde_json::Value,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE station_captures SET state = ?1, outcome_json = ?2, settled_at = ?3
+             WHERE station_id = ?4 AND capture_id = ?5",
+            params![state, outcome.to_string(), now_unix(), station_id, capture_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_station_capture(&self, station_id: &str, number: i64) -> Result<Option<StationCapture>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!(
+                "SELECT {} FROM station_captures WHERE station_id = ?1 AND number = ?2",
+                Self::STATION_CAPTURE_COLUMNS
+            ),
+            params![station_id, number],
+            Self::station_capture_row,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    pub fn find_station_capture(&self, station_id: &str, capture_id: &str) -> Result<Option<StationCapture>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!(
+                "SELECT {} FROM station_captures WHERE station_id = ?1 AND capture_id = ?2",
+                Self::STATION_CAPTURE_COLUMNS
+            ),
+            params![station_id, capture_id],
+            Self::station_capture_row,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Forget settled captures older than `max_age_secs`. Pending ones stay, and numbers are not
+    /// reused (`station_capture_counters`). A phone asking about a forgotten one gets 404 and keeps its row.
+    pub fn prune_station_captures(&self, max_age_secs: i64) -> Result<usize, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM station_captures WHERE state != 'pending' AND COALESCE(settled_at, created_at) < ?1",
+            params![now_unix() - max_age_secs],
+        )?;
+        Ok(n)
     }
 
     // ---- Per-User API Tokens (for MCP / AI assistants / scripts) ----

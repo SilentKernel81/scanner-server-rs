@@ -1,8 +1,9 @@
 use crate::auth::{
     extract_session_cookie, generate_token, hash_token, AdminUser, ApiError, AuthUser,
 };
-use crate::db::{Role, StationRecord};
-use crate::routes::scan::process_capture_for_user;
+use crate::capture_answer;
+use crate::collection_db::CollectionDb;
+use crate::db::{CaptureRegistration, Role, StationCapture, StationRecord};
 use crate::state::AppState;
 use axum::body::Body;
 use axum::extract::{Multipart, Path, State};
@@ -172,23 +173,6 @@ pub async fn list_stations(
     })))
 }
 
-/// Token probe endpoint called by `card-station` setup page (`GET /api/stations/{id}/captures/{number}`).
-/// Returns `401` if `X-Station-Token` is missing/invalid, or `404` when the token is valid.
-pub async fn probe_capture(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    Path((_station_id, _number)): Path<(String, String)>,
-) -> Result<impl IntoResponse, ApiError> {
-    let raw_token = headers
-        .get("X-Station-Token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .unwrap_or("");
-    if st.db.resolve_station_token(&hash_token(raw_token))?.is_none() {
-        return Err(ApiError::unauthorized("Invalid station token"));
-    }
-    Err::<StatusCode, ApiError>(ApiError::not_found("Capture not found"))
-}
 
 pub async fn claim_station(
     State(st): State<AppState>,
@@ -377,31 +361,87 @@ pub async fn video_feed(
         .unwrap())
 }
 
-/// Capture upload endpoint called by `card-station` (`POST /api/stations/{id}/captures`).
-/// Authenticates `X-Station-Token`, routes strictly to the station's owner (personal) or
-/// active claimer (shared), saves capture into that user's folder, runs in-process Rust OCR,
-/// and emits live SSE events only to that user.
+/// The station token a request carries: `Ok(owner)` (`None` for a shared, admin-issued token),
+/// or 401.
+fn station_token_owner(st: &AppState, headers: &HeaderMap) -> Result<Option<String>, ApiError> {
+    let raw_token = headers
+        .get("X-Station-Token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    st.db
+        .resolve_station_token(&hash_token(raw_token))?
+        .ok_or_else(|| ApiError::unauthorized("Invalid station token"))
+}
+
+/// Whether a token may act for a station: a shared (admin-issued) token for any station, a
+/// personal token only for its own owner's stations. Without this, one user's token could send
+/// cards into - or remove cards from - another user's workspace through their station.
+fn token_entitled(token_owner: &Option<String>, station: &StationRecord) -> bool {
+    match token_owner {
+        None => true,
+        Some(user) => station.owner_user_id.as_deref() == Some(user.as_str()),
+    }
+}
+
+/// The station, if this token may act for it: 404 when unknown, 403 when it isn't the token's.
+fn entitled_station(
+    st: &AppState,
+    headers: &HeaderMap,
+    station_id: &str,
+) -> Result<StationRecord, ApiError> {
+    let owner = station_token_owner(st, headers)?;
+    let station = st
+        .db
+        .get_station(station_id)?
+        .ok_or_else(|| ApiError::not_found("No such station"))?;
+    if !token_entitled(&owner, &station) {
+        return Err(ApiError::forbidden("This station token is not for this station"));
+    }
+    Ok(station)
+}
+
+/// The answer for a capture on record, with its HTTP status: 202 while it is being read.
+fn capture_response(rec: &StationCapture) -> (StatusCode, Json<Value>) {
+    if rec.state == "pending" {
+        return (StatusCode::ACCEPTED, Json(capture_answer::pending(rec.number)));
+    }
+    let answer = rec
+        .outcome_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or_else(|| capture_answer::error(rec.number, &rec.sync_key, "No answer was kept for this capture"));
+    (StatusCode::OK, Json(answer))
+}
+
+/// The longest an upload waits for its answer (`wait` field, seconds).
+const MAX_CAPTURE_WAIT_SECS: f64 = 120.0;
+/// When an upload names no `wait`.
+const DEFAULT_CAPTURE_WAIT_SECS: f64 = 30.0;
+
+/// A card captured by a station (`card-station`, the Android app). Multipart form:
+/// `image` (required), `foil_image`, `frame` + `frame_meta`, `name`, `mode`,
+/// `capture_id` (the station's own id: sent again, it is the same capture, not a new one),
+/// `wait` (seconds to wait for the answer, default 30, at most 120; 0 answers at once).
+///
+/// Every capture goes on record first (`station_captures`: a number at this station that never
+/// repeats, and a `sync_key`), then into the durable queue; the answer is what is known after
+/// `wait`: settled (200: `added` / `review` / `card_back`), or `pending` (202, ask again with
+/// `GET .../captures/{number}`). A repeat of a capture gets that capture's answer and is not
+/// read or added again; a repeat of one whose reading failed is read again.
 pub async fn upload_capture(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(station_id): Path<String>,
     mut multipart: Multipart,
 ) -> Result<impl IntoResponse, ApiError> {
-    let raw_token = headers
-        .get("X-Station-Token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .unwrap_or("");
-    let token_owner = st
-        .db
-        .resolve_station_token(&hash_token(raw_token))?
-        .ok_or_else(|| ApiError::unauthorized("Invalid station token"))?;
+    let token_owner = station_token_owner(&st, &headers)?;
 
     let mut image_bytes: Option<Vec<u8>> = None;
     let mut foil_bytes: Option<Vec<u8>> = None;
     let mut frame_bytes: Option<Vec<u8>> = None;
     let mut frame_meta: Option<String> = None;
-    let mut wait_for_result = true;
+    let mut wait_secs = DEFAULT_CAPTURE_WAIT_SECS;
     let mut mode = "review".to_string();
     let mut capture_id = uuid::Uuid::new_v4().simple().to_string();
     let mut station_name = station_id.clone();
@@ -444,9 +484,16 @@ pub async fn upload_capture(
             "wait" => {
                 if let Ok(t) = field.text().await {
                     let v = t.trim().to_ascii_lowercase();
-                    if matches!(v.as_str(), "0" | "false" | "no") {
-                        wait_for_result = false;
+                    wait_secs = match v.as_str() {
+                        "false" | "no" => 0.0,
+                        "true" | "yes" => DEFAULT_CAPTURE_WAIT_SECS,
+                        other => other
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|w| w.is_finite())
+                            .unwrap_or(DEFAULT_CAPTURE_WAIT_SECS),
                     }
+                    .clamp(0.0, MAX_CAPTURE_WAIT_SECS);
                 }
             }
             "mode" => {
@@ -462,7 +509,7 @@ pub async fn upload_capture(
                         .trim()
                         .chars()
                         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                        .take(48)
+                        .take(64)
                         .collect();
                     if !clean.is_empty() {
                         capture_id = clean;
@@ -485,6 +532,11 @@ pub async fn upload_capture(
         return Err(ApiError::bad_request("empty image upload"));
     }
 
+    if let Some(existing) = st.db.get_station(&station_id)? {
+        if !token_entitled(&token_owner, &existing) {
+            return Err(ApiError::forbidden("This station token is not for this station"));
+        }
+    }
     let station = st
         .db
         .upsert_station(&station_id, &station_name, token_owner.as_deref())?;
@@ -496,6 +548,24 @@ pub async fn upload_capture(
             ApiError::conflict("Shared station is not claimed by any user; claim it before scanning")
         })?,
     };
+
+    // On record before anything is saved or read: a repeat is answered, not read again
+    let sync_key = uuid::Uuid::new_v4().simple().to_string();
+    let record = match st
+        .db
+        .register_capture(&station_id, &capture_id, &target_user_id, &sync_key)?
+    {
+        CaptureRegistration::Known(rec) => {
+            tracing::info!(
+                "Station {station_id} sent capture {capture_id} again: answered as capture {}",
+                rec.number
+            );
+            return Ok(capture_response(&rec));
+        }
+        CaptureRegistration::New(rec) | CaptureRegistration::Retried(rec) => rec,
+    };
+    // A capture read again goes to the workspace it was first sent to
+    let target_user_id = record.user_id.clone();
 
     let user_store = st.user_store(&target_user_id).map_err(ApiError::internal)?;
     user_store
@@ -512,7 +582,7 @@ pub async fn upload_capture(
         }
     }
 
-    if !wait_for_result {
+    let queued = (|| -> Result<(), ApiError> {
         let filename = format!("{capture_id}.jpg");
         std::fs::write(user_store.captures_dir().join(&filename), &bytes)
             .map_err(|e| ApiError::internal(format!("failed saving capture: {e}")))?;
@@ -523,7 +593,7 @@ pub async fn upload_capture(
         } else {
             String::new()
         };
-        let pending_id = st.db.enqueue_pending_capture(
+        st.db.enqueue_pending_capture(
             &target_user_id,
             &station_id,
             &capture_id,
@@ -531,52 +601,144 @@ pub async fn upload_capture(
             &foil_file,
             &mode,
         )?;
-        st.pending_notify.notify_one();
-        return Ok((
-            StatusCode::ACCEPTED,
-            Json(json!({
-                "success": true,
-                "capture": pending_id,
-                "status": "queued",
-                "capture_id": capture_id,
-                "file": filename,
-            })),
-        ));
+        Ok(())
+    })();
+    if let Err(e) = queued {
+        // Not queued: on record as failed, so the station's next try is read again
+        let _ = st.db.settle_capture(
+            &station_id,
+            &capture_id,
+            "error",
+            &capture_answer::error(record.number, &record.sync_key, &e.message),
+        );
+        return Err(e);
     }
+    st.pending_notify.notify_one();
 
-    let out = process_capture_for_user(
-        &st,
-        &target_user_id,
-        &user_store,
-        &station_id,
-        capture_id,
-        &mode,
-        bytes,
-        foil_bytes,
-    )
-    .await?;
-
-    let capture_num = out
-        .tray_item
-        .as_ref()
-        .map(|t| t.id)
-        .or_else(|| out.review_item.as_ref().map(|r| r.id))
-        .unwrap_or(1);
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "success": true,
-            "capture": capture_num,
-            "status": out.status,
-            "capture_id": out.capture_id,
-            "file": out.file,
-            "identify": out.identify_json,
-            "added": out.added,
-            "tray_item": out.tray_item,
-            "review_item": out.review_item,
-            "tray_count": out.tray_count,
-            "review_count": out.review_count,
-        })),
-    ))
+    // Wait as long as the station asked for the answer (the queue reads it either way)
+    let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(wait_secs);
+    loop {
+        if let Some(rec) = st.db.get_station_capture(&station_id, record.number)? {
+            if rec.state != "pending" || tokio::time::Instant::now() >= deadline {
+                return Ok(capture_response(&rec));
+            }
+        } else {
+            return Ok((StatusCode::ACCEPTED, Json(capture_answer::pending(record.number))));
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
 }
+
+/// What became of a station's capture: its answer once read (200), `pending` while it is being
+/// read (202), 404 when this server has no record of it (never sent, or forgotten after 30 days).
+pub async fn probe_capture(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((station_id, number)): Path<(String, i64)>,
+) -> Result<impl IntoResponse, ApiError> {
+    entitled_station(&st, &headers, &station_id)?;
+    let rec = st
+        .db
+        .get_station_capture(&station_id, number)?
+        .ok_or_else(|| ApiError::not_found("No such capture (answers are kept for 30 days)"))?;
+    Ok(capture_response(&rec))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SyncQuery {
+    pub sync_key: Option<String>,
+}
+
+/// Where a capture's copy is now, for a phone's list of the cards it scanned
+/// (GET; DELETE also removes it). `{"success": true, "state": ...}`:
+/// - `pending`: still being read (DELETE removes nothing yet: ask again)
+/// - `scanned`: in the scanned cards (staged)
+/// - `review`: waiting in the review queue
+/// - `resolved`: in neither: moved into the collection, added straight to it, skipped,
+///   removed or cleared here
+/// - `removed`: DELETE took it out of the scanned cards or the review queue just now
+///
+/// The state is the one of this moment: a card approved from review is `scanned`, and
+/// `resolved` once it is in the collection. DELETE removes this capture's copy and no other,
+/// and **never anything in the collection**. Refused rather than answered `resolved`: a capture
+/// with no record (404) or one whose reading failed (409); with `?sync_key=` a number that now
+/// names another capture is refused too (409).
+pub async fn sync_capture(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    method: axum::http::Method,
+    Path((station_id, number)): Path<(String, i64)>,
+    axum::extract::Query(q): axum::extract::Query<SyncQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    entitled_station(&st, &headers, &station_id)?;
+    let remove = method == axum::http::Method::DELETE;
+    let rec = st
+        .db
+        .get_station_capture(&station_id, number)?
+        .ok_or_else(|| ApiError::not_found("No such capture (answers are kept for 30 days)"))?;
+    if let Some(key) = q.sync_key.as_deref().filter(|k| !k.is_empty()) {
+        if key != rec.sync_key {
+            return Err(ApiError::conflict("That capture number now names another capture"));
+        }
+    }
+    match rec.state.as_str() {
+        "pending" => return Ok(Json(json!({ "success": true, "state": "pending" }))),
+        "error" => {
+            return Err(ApiError::conflict(
+                "This capture's reading failed: it cannot be followed (send it again)",
+            ))
+        }
+        _ => {}
+    }
+    let user_store = st.user_store(&rec.user_id).map_err(ApiError::internal)?;
+    let cdb = CollectionDb::open(&user_store.collection_db())?;
+    let (tray_id, review_id) = cdb.capture_rows(&rec.capture_id)?;
+    if let Some(rid) = review_id {
+        if !remove {
+            return Ok(Json(json!({ "success": true, "state": "review" })));
+        }
+        let rev = cdb.discard_review_item(rid)?;
+        st.station_hub.send_review_done(&rev.station_id, &rev.capture_id);
+        st.event_hub.emit_to_user(&rec.user_id, "review_changed", json!({ "removed": rid }));
+        return Ok(Json(json!({ "success": true, "state": "removed" })));
+    }
+    if let Some(tid) = tray_id {
+        let staged = cdb
+            .get_tray_item(tid, &st.cards_db)?
+            .filter(|t| t.committed_inventory_id.is_none());
+        if staged.is_some() {
+            if !remove {
+                return Ok(Json(json!({ "success": true, "state": "scanned" })));
+            }
+            // Only the staged row: undo_inventory=false never touches the collection
+            cdb.remove_tray_item(tid, false)?;
+            st.event_hub.emit_to_user(&rec.user_id, "tray_changed", json!({ "removed": tid }));
+            return Ok(Json(json!({ "success": true, "state": "removed" })));
+        }
+    }
+    Ok(Json(json!({ "success": true, "state": "resolved" })))
+}
+
+/// A station takes back its last card (the newest one it staged, or added straight to the
+/// collection when staging is off - as the app's own Undo does). `{"success", "name", "message"}`.
+pub async fn undo_station_capture(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(station_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let station = entitled_station(&st, &headers, &station_id)?;
+    // The workspace its cards go to now: its owner, or whoever has claimed it
+    let Some(user_id) = station.owner_user_id.clone().or(station.active_user_id.clone()) else {
+        return Ok(Json(json!({ "success": false, "name": null, "message": "Nothing to undo" })));
+    };
+    let user_store = st.user_store(&user_id).map_err(ApiError::internal)?;
+    let cdb = CollectionDb::open(&user_store.collection_db())?;
+    match cdb.undo_last_scan_for_station(&station_id)? {
+        Some(item) => {
+            st.event_hub.emit_to_user(&user_id, "tray_changed", json!({ "removed": item.id }));
+            Ok(Json(json!({ "success": true, "name": item.card_name, "message": null })))
+        }
+        None => Ok(Json(json!({ "success": false, "name": null, "message": "Nothing to undo" }))),
+    }
+}
+

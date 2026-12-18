@@ -2822,6 +2822,13 @@ function connectEvents() {
       loadScanTelemetry();
     } catch { /* ignore */ }
   });
+  // A station (the Android app) removed one of its cards, or took back its last one
+  for (const name of ['tray_changed', 'review_changed']) {
+    S.sse.addEventListener(name, () => {
+      S.colLoaded = false;
+      loadScanState();
+    });
+  }
   S.sse.addEventListener('duplicate_scan', (m) => {
     try {
       const ev = JSON.parse(m.data);

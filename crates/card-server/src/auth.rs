@@ -219,7 +219,8 @@ impl From<crate::db::DbError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut body = json!({ "success": false, "error": self.message });
+        // "message" too: the Android app and the stations read a refusal's text from it
+        let mut body = json!({ "success": false, "error": self.message, "message": self.message });
         if let Some(code) = self.code {
             body["code"] = json!(code);
         }

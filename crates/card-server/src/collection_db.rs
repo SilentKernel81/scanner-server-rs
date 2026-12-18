@@ -2526,6 +2526,50 @@ impl CollectionDb {
         Ok(item)
     }
 
+    /// Where a capture's card is now, found by its capture_id: its staged row (`scan_tray`,
+    /// newest first: a direct-add history row has `committed_inventory_id`) and its review item.
+    pub fn capture_rows(&self, capture_id: &str) -> Result<(Option<i64>, Option<i64>), DbError> {
+        let tray: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM scan_tray WHERE capture_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![capture_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let review: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM review_queue WHERE capture_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![capture_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok((tray, review))
+    }
+
+    /// One staged row, by id.
+    pub fn get_tray_item(&self, id: i64, cards_db: &CardsDb) -> Result<Option<ScanTrayItem>, DbError> {
+        Ok(self.list_scan_tray(cards_db)?.into_iter().find(|t| t.id == id))
+    }
+
+    /// Undo a station's last card: the newest staged row it made (and, for a card added
+    /// directly to the collection, that copy), as the app's own Undo does for every station.
+    pub fn undo_last_scan_for_station(&self, station_id: &str) -> Result<Option<ScanTrayItem>, DbError> {
+        let last_id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM scan_tray WHERE station_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![station_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match last_id {
+            Some(id) => Ok(Some(self.remove_tray_item(id, true)?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn undo_last_scan(&self) -> Result<Option<ScanTrayItem>, DbError> {
         let last_id: Option<i64> = self
             .conn

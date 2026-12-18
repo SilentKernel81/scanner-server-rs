@@ -501,7 +501,7 @@ async fn async_wait0_station_upload_returns_202_and_drains_via_pending_worker() 
     let up_bytes = axum::body::to_bytes(up_res.into_body(), 65536).await.unwrap();
     let up_json: serde_json::Value = serde_json::from_slice(&up_bytes).unwrap();
     assert!(up_json["capture"].is_i64(), "card-station requires integer capture id");
-    assert_eq!(up_json["status"], "queued");
+    assert_eq!(up_json["status"], "pending"); // the phone's and the legacy name (was "queued")
 
     // 4. Wait up to 3s for background worker to drain pending_captures into review queue
     for _ in 0..30 {

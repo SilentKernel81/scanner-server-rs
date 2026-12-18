@@ -16,7 +16,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 |---|---|---|---|
 | 0 | Remove Raspberry Pi leftovers | S | ☑ |
 | 1 | Data-correctness fixes | M | ☑ |
-| 2 | Capture registry: dedup, outcomes, phone answer, sync, undo | L | ☐ |
+| 2 | Capture registry: dedup, outcomes, phone answer, sync, undo | L | ☑ |
 | 3 | Picture index download/transfer (Android standalone) | M | ☐ |
 | 4 | Full backups + instance lock | M | ☐ |
 | 5 | Station stubs + lost toggles | M | ☐ |
@@ -58,69 +58,42 @@ The Rust code never implemented a Pi camera or GPIO dropper. Only the dropper se
 - Tests: `crates/card-server/tests/collection_integrity.rs` (5). Checked that they fail with the fixes removed.
 - Migration tried on a copy of the in-use `data/users/<id>/collection.db`: counts unchanged (6,427 entries / 12,920 copies / 58 decks), integrity ok, idempotent.
 
-## Phase 2: Capture registry
+## Phase 2: Capture registry ✔ done 2026-12-17
 
-Upload dedup, the outcome probe, the phone's answer, capture sync and per-station undo are one design problem: **a durable record per capture with a stable per-station number.** Today:
-- `pending_captures` rows are deleted after processing (`db.rs:1161`).
-- The answer's `capture` comes from three unrelated id spaces, or a literal `1`.
-- A retried upload is inserted again.
-
-Legacy reference: `server/stations_api.py` (`station_capture`, `capture_outcome_response`, `station_capture_sync`), `core/pending.py`, and `docs/PROGRAM_DOCUMENTATION.md` (uploads and outcomes).
-
-**Schema (`server.db`, new table; no migration of an existing one):**
-```sql
-CREATE TABLE station_captures (
-  station_id   TEXT NOT NULL,
-  number       INTEGER NOT NULL,          -- per-station counter, 1, 2, 3 ...
-  capture_id   TEXT NULL,                 -- the station's own id (dedup key)
-  sync_key     TEXT NOT NULL,             -- random, handed to the phone
-  user_id      TEXT NOT NULL,             -- whose collection it went to
-  state        TEXT NOT NULL,             -- pending | settled | error
-  outcome_json TEXT NULL,                 -- the answer, phone shape
-  created_at   INTEGER NOT NULL,
-  settled_at   INTEGER NULL,
-  PRIMARY KEY (station_id, number)
-);
-CREATE UNIQUE INDEX station_captures_cid ON station_captures(station_id, capture_id) WHERE capture_id IS NOT NULL;
-```
-- Retention: prune settled rows after N days (legacy `pending.KEEP_DAYS`) in the existing schedule loop.
-- `pending_captures` gets a `number` column, or references the registry. Old duplicate `capture_id`s there don't matter, because the unique index is on the new table.
-
-**Work:**
-1. **Upload** (`routes/stations.rs::upload_capture`):
-   - Look up `(station_id, capture_id)` first. If the row exists, return its stored outcome (or `pending`, 202) with **the same `number`**, and process nothing.
-   - Otherwise insert the row (number = max+1 for the station, in the same transaction), then queue or process it.
-2. **Outcome probe** (`probe_capture`):
-   - If the row is pending, answer 202 `pending`.
-   - If it's settled, answer the stored outcome.
-   - If it's unknown, answer 404.
-   - The Rust station's `uploader.rs` should probe before re-sending after a timeout, as legacy `send_until_settled` does.
-3. **One answer shape for phones and stations.** Map the internal statuses as follows:
-
-   | Internal status | Phone status |
-   |---|---|
-   | `staged` (in the scanned-cards tray) | `added` |
-   | `review` | `review` |
-   | `queued` | `pending` |
-   | `card_back` | `card_back` |
-   | `duplicate_skipped` | an agreed status: legacy behaviour, or `review` plus a `reason` |
-
-   - Add `card{name,set,number,finish}`, `read{name,number,set,reader}`, `sync_key`, `reason` and `message`.
-   - Keep the Rust-only fields (`identify`, `tray_item`, …) as extras; the phone ignores unknown keys.
-   - Check that the Rust station still reads `capture` (int) and `status`.
-4. **Note the key wherever the result lands:** `scan_tray.capture_id`, `review_queue.capture_id`, and `inventory_captures.capture_key` when a card moves into the collection. Every path that moves a copy (tray → collection, review → tray, to-review) must carry it along.
-5. **`GET/DELETE /api/stations/{id}/captures/{n}/sync`:** answer `pending` / `scanned` / `review` / `resolved` / `removed`, following the legacy docstring:
-   - `?sync_key=` makes the question exact.
-   - Answer 404 for an unknown capture and 409 for one that can't be followed. Never answer `resolved` for those.
-   - DELETE removes only that capture's copy, and never anything in the collection.
-6. **`POST /api/stations/{id}/undo`:** undo that station's last added card (legacy `station_undo`).
-7. **Tests:**
-   - A repeat upload returns the same number and doesn't add a second copy.
-   - The probe answers correctly in each state.
-   - Each sync state.
-   - A sync DELETE never touches the collection.
-   - A golden JSON test of the answer against the phone's fields.
-- **Done when:** the Android app (client mode) scans, shows `added` / `review` correctly, and its list can delete a copy. Test against a throwaway server data dir.
+- **`server.db`, two new tables:**
+  - `station_captures` holds one row per capture: per-station `number`, `capture_id` (UNIQUE per station), `sync_key`, `user_id`, `state` pending/settled/error, the answer, and timestamps.
+  - `station_capture_counters` hands out numbers, which never go back even after pruning.
+  - Settled rows are kept 30 days (`STATION_CAPTURE_KEEP_SECS`).
+  - No existing table changed. Tried on a copy of the in-use `server.db`: counts unchanged, integrity ok.
+- **Upload** (`routes/stations.rs::upload_capture`):
+  - A capture goes on record before anything is saved. A repeat gets the same number and answer and is neither queued nor read again. A repeat of a capture whose reading *failed* is read again (legacy replayed the error, and the phone retries errors forever).
+  - Every capture goes through the durable queue. `wait` is seconds, default 30, max 120, as in legacy; the upload answers what is known by then, or 202 `pending`.
+  - `queued` is now `pending`.
+- **Queue worker** (`pending.rs::run_capture_job`):
+  - It settles the record with the answer, or `error`.
+  - A capture that already has a tray or review row (read before a restart) is answered from those rows and not read twice.
+  - Adding straight to the collection plus its history row is now one transaction.
+  - A card that failed to be added goes to review instead of vanishing.
+- **Answer** (`capture_answer.rs`) has the phone's shape: `added` / `review` / `pending` / `card_back` plus `card{}`, `read{}`, `reason`, `sync_key`; the server's fields ride along, with `internal_status`.
+  - `staged` → `added`.
+  - **`duplicate_skipped` → `review` with its reason**, because an unknown status would make the phone resend forever (decision 8).
+  - `card_back` is sent to every sender; the Rust station never sees settled answers (`wait=0`), and the current app accepts it.
+- **`GET /api/stations/{id}/captures/{n}`:** 202 pending, the answer, or 404.
+- **`GET/DELETE /api/stations/{id}/captures/{n}/sync`:** `pending` / `scanned` / `review` / `resolved` / `removed`.
+  - Read from the live tray and review rows, by `capture_id`.
+  - `?sync_key=` mismatch or a failed capture → 409.
+  - **Never touches the collection.** With staging off the card is already in the collection, so it's `resolved`.
+- **`POST /api/stations/{id}/undo`:** the station's newest staged row, using the same rules as the app's Undo, so with staging off it takes the copy back out of the collection.
+- **Station tokens:**
+  - A personal token now only acts for its owner's stations (upload, probe, sync, undo). A shared, admin-issued token acts for any station.
+  - Before, any valid token could upload into another user's station.
+  - The in-use data's station (`omarchy`) is owned, with a live personal token, so it is unaffected.
+- **Error bodies** carry `message` too (the phone shows it). The web app reloads the scan state on `tray_changed` / `review_changed`.
+- **Tests:**
+  - `tests/station_captures.rs` (7) and `capture_answer` unit tests (2). Mutation-checked: without dedup, or with the token check off, they fail.
+  - `station_hub_and_ocr` now runs the worker and checks a real card (Gandalf's Sanction) answers `added` with `card{}`.
+  - The tests run one server at a time on CPU OCR: parallel WebGPU sessions in one test process crashed ONNX Runtime (SIGSEGV).
+- **Not tested: the Android app itself.** The answer is checked against the fields `ServerOutcome.parse` reads. The Rust station's uploader doesn't probe before resending; the server's dedup makes a resend harmless.
 
 ## Phase 3: Picture index download and transfer
 
@@ -267,6 +240,6 @@ Legacy reference: `server/program.py` (`--app`, `--no-browser`, `--no-station`, 
 5. **Storage compress** and **high-res capture copies**. [no, unless asked]
 6. **The training / detector tools** (`label_frames`, `train_corner_net`, `score_detector`). [no; keep them in the legacy repo]
 7. **Bulk merge of an entry a trade holds** (Phase 1.2): refuse, or move the hold to the merged entry? [refuse]
-8. **`duplicate_skipped` on the phone** (Phase 2.3): show it as review, or add a new phone status? [review + reason, so no app release is needed]
+8. **`duplicate_skipped` on the phone** (Phase 2): implemented as review + its reason, because an unknown status makes the phone resend forever. A new phone status would need an app release. [review + reason; open to change]
 9. ~~Login in the standalone program~~. **Decided: normal user workspaces and login**, no automatic sign-in (Phase 12.3).
 10. ~~The standalone's own camera~~. **Decided: shared** (any signed-in user claims it; Phase 12.4).

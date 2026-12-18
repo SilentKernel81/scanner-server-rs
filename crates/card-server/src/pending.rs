@@ -8,9 +8,82 @@ use crate::backups;
 use crate::collection_db::CollectionDb;
 use crate::prices::AutoScheduleConfig;
 use crate::routes::scan::{process_saved_capture_for_user, prune_old_captures};
+use crate::capture_answer;
+use crate::db::PendingCapture;
 use crate::state::AppState;
+use crate::user_store::UserStore;
 use serde_json::json;
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+/// Read one queued capture and put its answer on record (`station_captures`).
+/// A capture that was already read before a restart (its staged or review row exists, found by
+/// its capture_id) is not read again: those rows are its answer. A capture queued before the
+/// registry existed has no record and is just read.
+async fn run_capture_job(
+    state: &AppState,
+    job: &PendingCapture,
+    user_store: &UserStore,
+    img_path: &Path,
+    foil_bytes: Option<Vec<u8>>,
+) {
+    let record = state
+        .db
+        .find_station_capture(&job.station_id, &job.capture_id)
+        .ok()
+        .flatten();
+    let settle = |st: &str, answer: serde_json::Value| {
+        if record.is_some() {
+            if let Err(e) = state.db.settle_capture(&job.station_id, &job.capture_id, st, &answer) {
+                tracing::warn!("Capture {} ({}): answer not kept ({e})", job.id, job.capture_id);
+            }
+        }
+    };
+    let (number, sync_key) = record
+        .as_ref()
+        .map(|r| (r.number, r.sync_key.clone()))
+        .unwrap_or((0, String::new()));
+
+    if let Ok(cdb) = CollectionDb::open(&user_store.collection_db()) {
+        if let Ok((tray_id, review_id)) = cdb.capture_rows(&job.capture_id) {
+            let tray = tray_id.and_then(|id| cdb.get_tray_item(id, &state.cards_db).ok().flatten());
+            let review = review_id.and_then(|id| cdb.get_review_item(id).ok().flatten());
+            if let Some(answer) = capture_answer::from_rows(tray.as_ref(), review.as_ref(), number, &sync_key) {
+                tracing::info!("Capture {} ({}) was already read: not read again", job.id, job.capture_id);
+                settle("settled", answer);
+                return;
+            }
+        }
+    }
+
+    let bytes = match std::fs::read(img_path) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("Pending capture {} image {} missing: {e}", job.id, img_path.display());
+            settle("error", capture_answer::error(number, &sync_key, "The capture's picture is missing on the server - send it again"));
+            return;
+        }
+    };
+    match process_saved_capture_for_user(
+        state,
+        &job.user_id,
+        user_store,
+        &job.station_id,
+        job.capture_id.clone(),
+        job.file.clone(),
+        &job.mode,
+        bytes,
+        foil_bytes,
+    )
+    .await
+    {
+        Ok(out) => settle("settled", capture_answer::from_outcome(&out, number, &sync_key)),
+        Err(e) => {
+            tracing::warn!("Pending capture {} ({}) failed: {}", job.id, job.capture_id, e.message);
+            settle("error", capture_answer::error(number, &sync_key, &e.message));
+        }
+    }
+}
 
 fn due_for_schedule(state: &AppState, key: &str, every_hours: u64, now_ts: i64) -> bool {
     if every_hours == 0 {
@@ -76,6 +149,9 @@ fn run_due_schedules(state: &AppState) {
     }
 }
 
+/// How long a settled capture's answer is kept on record.
+pub const STATION_CAPTURE_KEEP_SECS: i64 = 30 * 24 * 3600;
+
 /// Spawn the background worker that drains `pending_captures` until cancelled,
 /// periodically enforces per-user capture retention cleanup (every 6 hours),
 /// and checks configured Auto-Schedules every 5 minutes.
@@ -107,6 +183,13 @@ pub fn spawn_pending_worker(state: AppState) -> tokio::task::JoinHandle<()> {
                             tracing::info!("Pruned {total_pruned} expired capture image(s)");
                         }
                     }
+                    // Answers about captures are kept 30 days: long enough for a phone that was
+                    // away to ask what became of its cards (legacy kept them for days, too)
+                    match st_prune.db.prune_station_captures(STATION_CAPTURE_KEEP_SECS) {
+                        Ok(n) if n > 0 => tracing::info!("Forgot {n} settled station capture(s) older than 30 days"),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("Pruning station captures failed: {e}"),
+                    }
                 })
                 .await;
             }
@@ -120,37 +203,7 @@ pub fn spawn_pending_worker(state: AppState) -> tokio::task::JoinHandle<()> {
                             } else {
                                 std::fs::read(user_store.captures_dir().join(&job.foil_file)).ok()
                             };
-                            match std::fs::read(&img_path) {
-                                Ok(bytes) => {
-                                    if let Err(e) = process_saved_capture_for_user(
-                                        &state,
-                                        &job.user_id,
-                                        &user_store,
-                                        &job.station_id,
-                                        job.capture_id.clone(),
-                                        job.file.clone(),
-                                        &job.mode,
-                                        bytes,
-                                        foil_bytes,
-                                    )
-                                    .await
-                                    {
-                                        tracing::warn!(
-                                            "Pending capture {} ({}) failed: {:?}",
-                                            job.id,
-                                            job.capture_id,
-                                            e
-                                        );
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        "Pending capture {} image {} missing: {e}",
-                                        job.id,
-                                        img_path.display()
-                                    );
-                                }
-                            }
+                            run_capture_job(&state, &job, &user_store, &img_path, foil_bytes).await;
                             // Clean up temporary foil crop once processed
                             if !job.foil_file.is_empty() {
                                 let _ = std::fs::remove_file(

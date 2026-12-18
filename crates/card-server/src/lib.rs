@@ -1,6 +1,7 @@
 pub mod arena;
 pub mod auth;
 pub mod backups;
+pub mod capture_answer;
 pub mod cards_db;
 pub mod collection_db;
 pub mod db;
@@ -345,6 +346,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/stations/{id}/captures/{number}",
             get(routes::stations::probe_capture),
+        )
+        .route(
+            "/api/stations/{id}/captures/{number}/sync",
+            get(routes::stations::sync_capture).delete(routes::stations::sync_capture),
+        )
+        .route(
+            "/api/stations/{id}/undo",
+            post(routes::stations::undo_station_capture),
         )
         .route(
             "/api/admin/stations/{id}/owner",

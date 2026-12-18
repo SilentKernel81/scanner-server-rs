@@ -16,14 +16,16 @@ any related name, so it's likely but not proven.
 
 | # | Legacy guarantee | Rust state |
 |---|---|---|
-| 1.1 | **An upload counts once.** `capture_id` is checked against `seen_captures` / `settled_captures`, and the station asks for the outcome before it re-sends. | **[read]** `upload_capture` → `enqueue_pending_capture` inserts with no `capture_id` lookup, and the table has no UNIQUE on it. `probe_capture` (`GET .../captures/{n}`) **always answers 404**. `card-station/uploader.rs` re-sends the same `capture_id` after a send error or a 90 s timeout. **Result:** if the server got the card but the answer was lost, the card is added twice. |
-| 1.2 | **Moving scanned cards to the collection is all or nothing** (note-first `pending_moves` / `arrived_moves`). | **[read]** `commit_scan_tray` runs no transaction. It adds each item to the inventory and deletes the tray rows only at the end. If anything fails partway (card 5 of 10), cards 1–4 are both in the collection and still in the tray, and **the next commit adds them again**. Both tables are in `collection.db`, so one transaction fixes it. |
-| 1.3 | **Copies an open trade holds can't be removed** (DB triggers cover every path). | **[read]** Rust uses checks in code, not triggers. Delete, quantity edit, batch removal and bulk delete check. **Bulk change of location/condition/finish doesn't:** when the new key matches an existing row, it merges into that row and `DELETE`s the held entry without a check. |
+| 1.1 | ✔ *Fixed in Phase 2.* **An upload counts once.** `capture_id` is checked against `seen_captures` / `settled_captures`, and the station asks for the outcome before it re-sends. | **[read]** `upload_capture` → `enqueue_pending_capture` inserts with no `capture_id` lookup, and the table has no UNIQUE on it. `probe_capture` (`GET .../captures/{n}`) **always answers 404**. `card-station/uploader.rs` re-sends the same `capture_id` after a send error or a 90 s timeout. **Result:** if the server got the card but the answer was lost, the card is added twice. |
+| 1.2 | ✔ *Fixed in Phase 1.* **Moving scanned cards to the collection is all or nothing** (note-first `pending_moves` / `arrived_moves`). | **[read]** `commit_scan_tray` runs no transaction. It adds each item to the inventory and deletes the tray rows only at the end. If anything fails partway (card 5 of 10), cards 1–4 are both in the collection and still in the tray, and **the next commit adds them again**. Both tables are in `collection.db`, so one transaction fixes it. |
+| 1.3 | ✔ *Fixed in Phase 1.* **Copies an open trade holds can't be removed** (DB triggers cover every path). | **[read]** Rust uses checks in code, not triggers. Delete, quantity edit, batch removal and bulk delete check. **Bulk change of location/condition/finish doesn't:** when the new key matches an existing row, it merges into that row and `DELETE`s the held entry without a check. |
 | 1.4 | **One server per data folder** (`data/app.lock` flock). | **[grep]** No instance lock. |
 | 1.5 | **Full backup** = every DB + pictures, behind a maintenance barrier. | **[read]** `backups::create_backup` only `VACUUM INTO`s `collection.db`. It doesn't include `arena_inventory.db`, capture photos, or `server.db` (users, station/API tokens). `/api/admin/backups/all` just runs that per user. |
 | 1.6 | **Cross-site requests refused** (`access.py`: Origin / `Sec-Fetch-Site` check). | **[read]** The only protection is a `SameSite=Lax` cookie. That's acceptable for POSTs, but there's no Origin check. Lower priority. |
 
 ## 2. Android app compatibility
+
+✔ *Upload answer, probe, sync and undo done in Phase 2* (the app itself untested); the picture index download is Phase 3.
 
 The phone calls 6 server endpoints. **[read]**
 

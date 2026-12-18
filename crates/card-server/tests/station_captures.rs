@@ -1,0 +1,415 @@
+//! Station captures on record (porting plan, Phase 2), through the HTTP routes the stations and
+//! the Android app use:
+//! - an upload sent again (same capture_id) is the same capture: same number, same answer,
+//!   no second card; a capture whose reading failed is read again when sent again;
+//! - `GET .../captures/{n}` answers pending / the settled answer / 404;
+//! - the answer has the fields the phone parses (`ServerOutcome.parse`);
+//! - `.../captures/{n}/sync` follows the copy (review -> scanned -> removed / resolved) and never
+//!   touches the collection; `?sync_key=` makes the question exact;
+//! - `POST .../undo` takes back the station's last card;
+//! - one user's station token can't act on another user's station;
+//! - a queued capture already read before a restart is answered from its rows, not read again.
+//! Everything runs on a temporary data folder.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use card_server::collection_db::CollectionDb;
+use card_server::scryfall::{write_cards_db_atomic, ScryfallCard};
+use card_server::state::AppState;
+use card_server::{build_router, pending::spawn_pending_worker};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use tower::ServiceExt;
+
+/// One server at a time: each starts its own ONNX sessions, and several on the GPU at once in
+/// one test process crash ONNX Runtime's WebGPU backend (seen: SIGSEGV). A server has one.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Server {
+    dir: PathBuf,
+    state: AppState,
+    app: axum::Router,
+    worker: tokio::task::JoinHandle<()>,
+    cookie: String,
+    token: String,
+    // Last: released after Drop has stopped the worker and removed the folder
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.worker.abort();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn call(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Body,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn call_json(app: &axum::Router, method: Method, uri: &str, cookie: &str, body: Value) -> (StatusCode, Value) {
+    call(
+        app,
+        method,
+        uri,
+        &[("cookie", cookie), ("content-type", "application/json")],
+        Body::from(body.to_string()),
+    )
+    .await
+}
+
+fn cookie_of(res: &axum::response::Response) -> String {
+    res.headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+async fn personal_token(app: &axum::Router, cookie: &str) -> String {
+    let (st, tok) = call_json(app, Method::POST, "/api/station-tokens", cookie, json!({"label": "Desk", "shared": false})).await;
+    assert_eq!(st, StatusCode::CREATED);
+    tok["token"].as_str().unwrap().to_string()
+}
+
+impl Server {
+    async fn start(prefix: &str) -> Self {
+        let serial = SERIAL.lock().await;
+        // The CPU reader: same answers, no GPU needed on the machine running the tests
+        std::env::set_var("OCR_PROVIDER", "cpu");
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let catalog: Vec<ScryfallCard> = serde_json::from_str(
+            r#"[{"id": "c-bolt", "name": "Lightning Bolt", "set": "sta", "set_name": "Mystical Archive",
+                 "collector_number": "42", "rarity": "rare", "type_line": "Instant", "finishes": ["nonfoil", "foil"],
+                 "prices": {"usd": "2.50"}}]"#,
+        )
+        .unwrap();
+        write_cards_db_atomic(&dir.join("cards_database.db"), &catalog, None).unwrap();
+        let state = AppState::open(&dir).unwrap();
+        let worker = spawn_pending_worker(state.clone());
+        let app = build_router(state.clone());
+        let boot = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/bootstrap")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"username":"admin","display_name":"Admin","password":"secretpassword123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(boot.status(), StatusCode::CREATED);
+        let cookie = cookie_of(&boot);
+        let token = personal_token(&app, &cookie).await;
+        Server { dir, state, app, worker, cookie, token, _serial: serial }
+    }
+
+    /// Upload a plain picture (it can't be read, so it goes to review) as `capture_id`.
+    async fn upload(&self, station: &str, capture_id: &str, wait: &str) -> (StatusCode, Value) {
+        self.upload_with(station, capture_id, wait, &self.token).await
+    }
+
+    async fn upload_with(&self, station: &str, capture_id: &str, wait: &str, token: &str) -> (StatusCode, Value) {
+        let img = image::RgbImage::from_pixel(32, 44, image::Rgb([40, 80, 120]));
+        let mut jpg = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg)
+            .unwrap();
+        let b = "----stationcapturetest";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"wait\"\r\n\r\n{wait}\r\n\
+                 --{b}\r\nContent-Disposition: form-data; name=\"capture_id\"\r\n\r\n{capture_id}\r\n\
+                 --{b}\r\nContent-Disposition: form-data; name=\"accepts\"\r\n\r\ncard_back\r\n\
+                 --{b}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"card.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&jpg);
+        body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+        call(
+            &self.app,
+            Method::POST,
+            &format!("/api/stations/{station}/captures"),
+            &[("X-Station-Token", token), ("content-type", &format!("multipart/form-data; boundary={b}"))],
+            Body::from(body),
+        )
+        .await
+    }
+
+    async fn station_get(&self, uri: &str) -> (StatusCode, Value) {
+        call(&self.app, Method::GET, uri, &[("X-Station-Token", &self.token)], Body::empty()).await
+    }
+
+    async fn station_send(&self, method: Method, uri: &str) -> (StatusCode, Value) {
+        call(&self.app, method, uri, &[("X-Station-Token", &self.token)], Body::empty()).await
+    }
+
+    async fn scan_state(&self) -> Value {
+        call(&self.app, Method::GET, "/api/scan/state", &[("cookie", &self.cookie)], Body::empty()).await.1
+    }
+
+    fn inventory_rows(&self) -> i64 {
+        let admin = self.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+        let store = self.state.user_store(&admin.id).unwrap();
+        rusqlite::Connection::open(store.collection_db())
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM inventory", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn admin_collection(&self) -> CollectionDb {
+        let admin = self.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+        let store = self.state.user_store(&admin.id).unwrap();
+        CollectionDb::open(&store.collection_db()).unwrap()
+    }
+}
+
+/// The fields `ServerOutcome.parse` (Android) reads, with the types it reads them as.
+fn assert_phone_answer(a: &Value) {
+    let status = a["status"].as_str().expect("status");
+    assert!(["added", "review", "pending", "card_back"].contains(&status), "phone-unknown status {status}");
+    assert!(a["capture"].is_i64(), "capture must be an integer: {a}");
+    if status != "pending" {
+        assert!(a["sync_key"].as_str().is_some_and(|k| !k.is_empty()), "sync_key: {a}");
+    }
+    if status == "review" {
+        assert!(a["reason"].is_string(), "reason: {a}");
+        let read = a["read"].as_object().expect("read object");
+        for k in ["name", "number", "set"] {
+            assert!(read.get(k).is_some_and(Value::is_string), "read.{k}: {a}");
+        }
+    }
+    if status == "added" {
+        let card = a["card"].as_object().expect("card object");
+        for k in ["name", "set", "number", "finish"] {
+            assert!(card.get(k).is_some_and(Value::is_string), "card.{k}: {a}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_upload_sent_again_is_the_same_capture() {
+    let s = Server::start("cap-repeat").await;
+    let (st1, a1) = s.upload("desk-1", "phone-cap-1", "10").await;
+    assert_eq!(st1, StatusCode::OK, "{a1}");
+    assert_eq!(a1["status"], "review");
+    assert_phone_answer(&a1);
+    assert_eq!(a1["capture"], 1);
+
+    // The phone got no answer and sends it again: the same capture, not a second card
+    let (st2, a2) = s.upload("desk-1", "phone-cap-1", "10").await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(a2["capture"], 1);
+    assert_eq!(a2["sync_key"], a1["sync_key"]);
+    assert!(a2.get("recovered").is_none(), "answered from the record, not queued and read again: {a2}");
+    assert_eq!(s.state.db.pending_capture_count(), 0, "nothing queued for the repeat");
+    assert_eq!(s.scan_state().await["review_count"], 1);
+
+    // A new capture gets the next number
+    let (_, a3) = s.upload("desk-1", "phone-cap-2", "10").await;
+    assert_eq!(a3["capture"], 2);
+    assert_eq!(s.scan_state().await["review_count"], 2);
+
+    // The outcome can be asked for later; an unknown number is 404 with a message the phone shows
+    let (st4, a4) = s.station_get("/api/stations/desk-1/captures/1").await;
+    assert_eq!(st4, StatusCode::OK);
+    assert_eq!(a4["sync_key"], a1["sync_key"]);
+    let (st5, a5) = s.station_get("/api/stations/desk-1/captures/99").await;
+    assert_eq!(st5, StatusCode::NOT_FOUND);
+    assert!(a5["message"].as_str().is_some_and(|m| !m.is_empty()), "{a5}");
+}
+
+#[tokio::test]
+async fn wait_zero_answers_pending_and_the_probe_settles() {
+    let s = Server::start("cap-pending").await;
+    let (st, a) = s.upload("desk-1", "station-cap-1", "0").await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    assert_eq!(a["status"], "pending");
+    assert_phone_answer(&a);
+    let n = a["capture"].as_i64().unwrap();
+    let mut settled = Value::Null;
+    for _ in 0..60 {
+        let (code, ans) = s.station_get(&format!("/api/stations/desk-1/captures/{n}")).await;
+        if code == StatusCode::OK {
+            settled = ans;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(settled["status"], "review", "{settled}");
+    assert_phone_answer(&settled);
+}
+
+#[tokio::test]
+async fn a_capture_whose_reading_failed_is_read_again_when_sent_again() {
+    let s = Server::start("cap-retry").await;
+    let (_, a1) = s.upload("desk-1", "cap-x", "10").await;
+    // As if its reading had failed
+    s.state
+        .db
+        .settle_capture("desk-1", "cap-x", "error", &json!({"success": false, "status": "error"}))
+        .unwrap();
+    let admin_cdb = s.admin_collection();
+    let rid = admin_cdb.capture_rows("cap-x").unwrap().1.unwrap();
+    admin_cdb.discard_review_item(rid).unwrap();
+
+    let (st2, a2) = s.upload("desk-1", "cap-x", "10").await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(a2["status"], "review", "read again: {a2}");
+    assert_eq!(a2["capture"], a1["capture"], "still the same capture");
+    assert_eq!(s.scan_state().await["review_count"], 1);
+}
+
+#[tokio::test]
+async fn sync_follows_the_copy_and_never_touches_the_collection() {
+    let s = Server::start("cap-sync").await;
+    let (_, a) = s.upload("desk-1", "cap-s", "10").await;
+    let n = a["capture"].as_i64().unwrap();
+    let key = a["sync_key"].as_str().unwrap().to_string();
+    let sync = format!("/api/stations/desk-1/captures/{n}/sync");
+
+    assert_eq!(s.station_get(&sync).await.1["state"], "review");
+
+    // A number that now names another capture is refused, not answered
+    let (bad, _) = s.station_get(&format!("{sync}?sync_key=not-the-key")).await;
+    assert_eq!(bad, StatusCode::CONFLICT);
+
+    // Approved into the scanned cards: the same capture is "scanned" there
+    let rid = s.scan_state().await["review"][0]["id"].as_i64().unwrap();
+    let (ok, body) = call_json(
+        &s.app,
+        Method::POST,
+        &format!("/api/review/{rid}/approve"),
+        &s.cookie,
+        json!({"card_id": "c-bolt", "finish": "regular", "destination": "tray"}),
+    )
+    .await;
+    assert_eq!(ok, StatusCode::OK, "{body}");
+    assert_eq!(s.station_get(&format!("{sync}?sync_key={key}")).await.1["state"], "scanned");
+
+    // DELETE takes it out of the scanned cards, and only that
+    let (_, del) = s.station_send(Method::DELETE, &format!("{sync}?sync_key={key}")).await;
+    assert_eq!(del["state"], "removed");
+    assert_eq!(s.scan_state().await["tray"].as_array().unwrap().len(), 0);
+    assert_eq!(s.station_get(&sync).await.1["state"], "resolved");
+
+    // A card that went into the collection is "resolved", and DELETE leaves it there
+    let (_, b) = s.upload("desk-1", "cap-t", "10").await;
+    let n2 = b["capture"].as_i64().unwrap();
+    let rid2 = s.scan_state().await["review"][0]["id"].as_i64().unwrap();
+    call_json(&s.app, Method::POST, &format!("/api/review/{rid2}/approve"), &s.cookie,
+        json!({"card_id": "c-bolt", "finish": "regular", "destination": "tray"})).await;
+    let (c, _) = call_json(&s.app, Method::POST, "/api/scan/tray/commit", &s.cookie, json!({})).await;
+    assert_eq!(c, StatusCode::OK);
+    let before = s.inventory_rows();
+    let (_, del2) = s.station_send(Method::DELETE, &format!("/api/stations/desk-1/captures/{n2}/sync")).await;
+    assert_eq!(del2["state"], "resolved");
+    assert_eq!(s.inventory_rows(), before, "the collection is never touched");
+}
+
+#[tokio::test]
+async fn undo_takes_back_the_stations_last_card() {
+    let s = Server::start("cap-undo").await;
+    s.upload("desk-1", "cap-u", "10").await;
+    let rid = s.scan_state().await["review"][0]["id"].as_i64().unwrap();
+    call_json(&s.app, Method::POST, &format!("/api/review/{rid}/approve"), &s.cookie,
+        json!({"card_id": "c-bolt", "finish": "regular", "destination": "tray"})).await;
+
+    let (st, a) = s.station_send(Method::POST, "/api/stations/desk-1/undo").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(a["success"], true);
+    assert_eq!(a["name"], "Lightning Bolt");
+    let (_, again) = s.station_send(Method::POST, "/api/stations/desk-1/undo").await;
+    assert_eq!(again["success"], false);
+    assert_eq!(again["message"], "Nothing to undo");
+}
+
+#[tokio::test]
+async fn another_users_token_cannot_act_on_this_station() {
+    let s = Server::start("cap-tokens").await;
+    let (_, a) = s.upload("desk-1", "cap-a", "10").await;
+    let n = a["capture"].as_i64().unwrap();
+
+    let (created, _) = call_json(&s.app, Method::POST, "/api/admin/users", &s.cookie,
+        json!({"username": "bob", "display_name": "Bob", "password": "bobspassword123", "role": "member"})).await;
+    assert_eq!(created, StatusCode::CREATED);
+    let login = s
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"username":"bob","password":"bobspassword123"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bob_cookie = cookie_of(&login);
+    let bob_token = personal_token(&s.app, &bob_cookie).await;
+
+    for (method, uri) in [
+        (Method::GET, format!("/api/stations/desk-1/captures/{n}")),
+        (Method::GET, format!("/api/stations/desk-1/captures/{n}/sync")),
+        (Method::DELETE, format!("/api/stations/desk-1/captures/{n}/sync")),
+        (Method::POST, "/api/stations/desk-1/undo".to_string()),
+    ] {
+        let (code, _) = call(&s.app, method.clone(), &uri, &[("X-Station-Token", &bob_token)], Body::empty()).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    let (up, _) = s.upload_with("desk-1", "cap-bob", "10", &bob_token).await;
+    assert_eq!(up, StatusCode::FORBIDDEN, "no cards into another user's station");
+    assert_eq!(s.scan_state().await["review_count"], 1, "admin's review queue untouched");
+}
+
+#[tokio::test]
+async fn a_capture_read_before_a_restart_is_not_read_twice() {
+    let s = Server::start("cap-recover").await;
+    let admin = s.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+    s.state.db.upsert_station("desk-1", "desk-1", Some(&admin.id)).unwrap();
+    s.state.db.register_capture("desk-1", "cap-r", &admin.id, "key-r").unwrap();
+    // Its result was written, then the server stopped before the queue row was removed
+    let cdb = s.admin_collection();
+    cdb.add_review_item("cap-r", "desk-1", "cap-r.jpg", "not read", "", "", "", "regular", "").unwrap();
+    let store = s.state.user_store(&admin.id).unwrap();
+    std::fs::write(store.captures_dir().join("cap-r.jpg"), b"not a picture").unwrap();
+    s.state.db.enqueue_pending_capture(&admin.id, "desk-1", "cap-r", "cap-r.jpg", "", "auto").unwrap();
+    s.state.pending_notify.notify_one();
+
+    let mut answer = Value::Null;
+    for _ in 0..60 {
+        let (code, a) = s.station_get("/api/stations/desk-1/captures/1").await;
+        if code == StatusCode::OK {
+            answer = a;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(answer["status"], "review", "{answer}");
+    assert_eq!(answer["recovered"], true);
+    assert_eq!(answer["sync_key"], "key-r");
+    assert_eq!(s.scan_state().await["review_count"], 1, "not queued for review a second time");
+}

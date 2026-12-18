@@ -349,6 +349,9 @@ pub async fn process_saved_capture_for_user(
                 }),
             );
             if action == "skip" {
+                if let Some(obj) = identify_json.as_object_mut() {
+                    obj.insert("reason".into(), json!(format!("{msg} - skipped, not added again")));
+                }
                 let _ = std::fs::remove_file(user_store.captures_dir().join(&filename));
                 st.station_hub.send_review_done(station_id, &capture_id);
                 let (tray_count, review_count) = cdb.tray_and_review_counts();
@@ -423,22 +426,43 @@ pub async fn process_saved_capture_for_user(
                 },
                 tags: None,
             };
-            if let Ok(item) = cdb.add_inventory(&input, &st.cards_db) {
-                let t = cdb
-                    .record_scan_tray(
+            // The copy and its history row (which carries the capture_id) are written together:
+            // a capture read again after a crash finds the row and is not added twice.
+            let added = cdb.atomically(|| {
+                let item = cdb.add_inventory(&input, &st.cards_db)?;
+                let t = cdb.record_scan_tray(
+                    &capture_id,
+                    station_id,
+                    &filename,
+                    card,
+                    &prefs.default_condition,
+                    &foil_str,
+                    &match_source,
+                    Some(item.id),
+                )?;
+                Ok((item, t))
+            });
+            match added {
+                Ok((item, t)) => {
+                    added_item = Some(item);
+                    tray_item = Some(t);
+                    status_label = "added";
+                }
+                Err(e) => {
+                    // Not lost: it waits in review instead (it used to say "review" with nothing queued)
+                    tracing::warn!("Adding {} ({capture_id}) to the collection failed: {e}", card.name);
+                    review_item = Some(cdb.add_review_item(
                         &capture_id,
                         station_id,
                         &filename,
-                        card,
-                        &prefs.default_condition,
+                        &format!("could not add to the collection: {e}"),
+                        &card.name,
+                        &card.set_code,
+                        &card.collector_number,
                         &foil_str,
-                        &match_source,
-                        Some(item.id),
-                    )
-                    .ok();
-                added_item = Some(item);
-                tray_item = t;
-                status_label = "added";
+                        &provider_used,
+                    )?);
+                }
             }
         }
         // Matched card completed — tell station dropper it may advance to next card
