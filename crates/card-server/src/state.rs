@@ -28,6 +28,8 @@ pub struct AppState {
     pub shop_prices: ShopPricesDb,
     pub price_updater: ShopPriceUpdater,
     pub duplicate_guard: Arc<DuplicateGuard>,
+    /// Writers hold it shared; a backup snapshot or a restore holds it alone (see `maintenance`).
+    pub maintenance: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl AppState {
@@ -53,6 +55,7 @@ impl AppState {
             shop_prices,
             price_updater: ShopPriceUpdater::default(),
             duplicate_guard: Arc::new(DuplicateGuard::default()),
+            maintenance: Arc::new(tokio::sync::RwLock::new(())),
         })
     }
 

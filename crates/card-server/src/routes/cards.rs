@@ -586,3 +586,48 @@ pub async fn admin_index_import(
         "sync": st.index_updater.status(),
     })))
 }
+
+/// `GET /api/admin/server-backup`: the whole server as one zip (see `server_backup`). The
+/// databases and photos are taken with every write held back (seconds); the zip is then
+/// written, and sent as it is read.
+pub async fn admin_server_backup(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> Result<axum::response::Response, ApiError> {
+    use crate::{maintenance, server_backup};
+    let staging = st
+        .data_dir
+        .join(format!(".server-backup-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let cleanup = crate::files::RemoveOnDrop(staging.clone());
+    let hold = maintenance::exclusive(&st).await.ok_or_else(maintenance::busy)?;
+    let (data_dir, stage) = (st.data_dir.clone(), staging.clone());
+    let info = tokio::task::spawn_blocking(move || server_backup::snapshot(&data_dir, &stage))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError::internal(format!("The backup failed: {e}")))?;
+    drop(hold);
+
+    let out = st
+        .data_dir
+        .join(format!(".server-backup-{}.zip.tmp", uuid::Uuid::new_v4().simple()));
+    let out_cleanup = crate::files::RemoveOnDrop(out.clone());
+    let (data_dir, stage, zip_path) = (st.data_dir.clone(), staging.clone(), out.clone());
+    let info = tokio::task::spawn_blocking(move || server_backup::pack(&data_dir, &stage, info, &zip_path))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError::internal(format!("The backup failed: {e}")))?;
+    drop(cleanup);
+    tracing::info!(
+        "Server backup: {} user(s), {} photo(s), picture index {:?}",
+        info.users.len(),
+        info.users.iter().map(|u| u.photos).sum::<u64>(),
+        info.index_printings
+    );
+    let name = format!(
+        "scanner-server-backup-{}.zip",
+        chrono::Utc::now().format("%Y-%m-%d_%H-%M")
+    );
+    let resp = crate::routes::files::file_download(&out, &name, "application/zip", true)?;
+    out_cleanup.disarm();
+    Ok(resp)
+}

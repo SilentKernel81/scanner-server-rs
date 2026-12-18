@@ -5,14 +5,18 @@ pub mod capture_answer;
 pub mod cards_db;
 pub mod collection_db;
 pub mod db;
+pub mod files;
 pub mod identify;
+pub mod instance;
 pub mod legality;
+pub mod maintenance;
 pub mod pending;
 pub mod precons;
 pub mod prices;
 pub mod reading;
 pub mod routes;
 pub mod scryfall;
+pub mod server_backup;
 pub mod state;
 pub mod station_hub;
 pub mod trades;
@@ -143,6 +147,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::cards::admin_storage_cleanup),
         )
         .route(
+            "/api/admin/server-backup",
+            get(routes::cards::admin_server_backup),
+        )
+        .route(
             "/api/admin/backups/all",
             post(routes::cards::admin_backup_all),
         )
@@ -200,7 +208,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/backups/upload",
-            post(routes::backups::upload_backup),
+            post(routes::backups::upload_backup).layer(axum::extract::DefaultBodyLimit::max(
+                backups::UPLOAD_MAX_BYTES as usize,
+            )),
         )
         .route(
             "/api/backups/{id}/download",
@@ -373,5 +383,9 @@ pub fn build_router(state: AppState) -> Router {
             "/api/admin/stations/{id}/owner",
             patch(routes::stations::set_station_owner),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            maintenance::write_gate,
+        ))
         .with_state(state)
 }

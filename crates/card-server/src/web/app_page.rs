@@ -770,7 +770,7 @@ const APP_HTML: &str = r#"<!doctype html>
                   </select>
                 </div>
                 <div class="admin-schedule-row">
-                  <div><strong>Auto-Backup All Users</strong><div class="muted">Take a consistent SQLite snapshot of every user's collection &amp; decks.</div></div>
+                  <div><strong>Auto-Backup All Users</strong><div class="muted">Back up every user's collections, decks and photos (the last 7 scheduled backups are kept).</div></div>
                   <select id="sched-backup">
                     <option value="0">Off (Manual only)</option>
                     <option value="6">Every 6 hours</option>
@@ -800,6 +800,10 @@ const APP_HTML: &str = r#"<!doctype html>
                 <button id="btn-admin-cleanup">Run Capture Retention Cleanup Now</button>
                 <button class="primary" id="btn-admin-backup-all">Backup All Users Now</button>
                 <button id="btn-admin-open-backups">Manage My Backups</button>
+              </div>
+              <div class="row" style="margin-top:0.6rem">
+                <a class="btn" id="btn-server-backup" href="/api/admin/server-backup" download>Download server backup</a>
+                <span class="muted">Everything needed to set this server up again: every user's collections and photos, accounts, stations, settings and the picture index (not the card catalog, which downloads again). Writes pause for a few seconds while it is taken. To restore it, stop the server and run <code>card-server --data-dir &lt;new empty folder&gt; restore-server-backup &lt;file&gt;</code>.</span>
               </div>
             </div>
 

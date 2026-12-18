@@ -306,7 +306,7 @@ async fn section_b_c_d_full_server_workflow() {
     assert_eq!(st, StatusCode::CREATED);
     let bk_id = bk_res["backup"]["id"].as_str().unwrap().to_string();
 
-    // Download raw SQLite bytes
+    // Download: a zip holding the collection (and the Arena collection and photos, when there are)
     let req = Request::builder()
         .method(Method::GET)
         .uri(format!("/api/backups/{bk_id}/download"))
@@ -316,7 +316,13 @@ async fn section_b_c_d_full_server_workflow() {
     let dl_resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(dl_resp.status(), StatusCode::OK);
     let sqlite_bytes = to_bytes(dl_resp.into_body(), usize::MAX).await.unwrap();
-    assert!(sqlite_bytes.starts_with(b"SQLite format 3\0"));
+    assert!(sqlite_bytes.starts_with(b"PK\x03\x04"));
+    let names: Vec<String> = zip::ZipArchive::new(std::io::Cursor::new(sqlite_bytes.to_vec()))
+        .unwrap()
+        .file_names()
+        .map(|n| n.unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"collection.db".to_string()), "{names:?}");
 
     // Delete Sol Ring, then restore via multipart upload!
     let (st, _, _) = send_req(&app, Method::DELETE, &format!("/api/collection/{sol_id}"), Some(&ck), None, None).await;
@@ -324,7 +330,7 @@ async fn section_b_c_d_full_server_workflow() {
 
     let boundary = "----CardBackupBoundary";
     let mut mp = Vec::new();
-    mp.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"restore.db\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+    mp.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"restore.zip\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
     mp.extend_from_slice(&sqlite_bytes);
     mp.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let up_req = Request::builder()

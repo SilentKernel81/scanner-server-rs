@@ -9,3 +9,4 @@ pub mod shares;
 pub mod stations;
 pub mod trades;
 pub mod users;
+pub mod files;

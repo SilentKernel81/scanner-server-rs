@@ -33,13 +33,13 @@ data/
         ├── captures/          # Cropped card thumbnails
         ├── captures_full/     # High-res card captures
         ├── review/            # Cards awaiting user review
-        └── backups/           # Per-user collection backups
+        └── backups/           # Per-user backups: one folder each (collection.db, arena_inventory.db, photo links, info.json)
 ```
 
 ### Why SQLite-per-user?
 - **Zero migration:** Existing single-user production databases (`scan_inventory.db`, `arena_inventory.db`, `decks.db`, `others.db`, `captures/`, etc.) adopt directly into `data/users/<first_admin_id>/` on first bootstrap.
 - **Structural isolation:** Every authenticated request resolves a scoped handle to only that user's folder — a missing `WHERE user_id = ?` clause can never leak another user's collection, trades, or capture images.
-- **Clean per-user backups/exports:** Each user can back up, restore, or export their own collection independently without locking other users.
+- **Clean per-user backups/exports:** Each user can back up, restore, or export their own collection independently. A restore pauses every user's writes for the moment it takes (the maintenance gate); reads go on.
 
 ---
 

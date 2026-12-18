@@ -619,6 +619,10 @@ pub async fn upload_capture(
         .ensure_dirs()
         .map_err(|e| fail(ApiError::internal(format!("failed preparing user dirs: {e}"))))?;
 
+    // The files and the queue entry are written under the maintenance gate, which is let go
+    // before the wait for the answer below (a backup or a restore waits for it)
+    let writing = crate::maintenance::writing(&st).await;
+
     // Persist optional full-camera diagnostic frame if station sent one
     if let Some(ref fb) = frame_bytes {
         let frames_dir = user_store.captures_dir().join("frames");
@@ -651,6 +655,7 @@ pub async fn upload_capture(
         )?;
         Ok(())
     })();
+    drop(writing);
     if let Err(e) = queued {
         return Err(fail(e));
     }

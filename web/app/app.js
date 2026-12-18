@@ -1225,9 +1225,9 @@ async function openBackupsModal() {
         </div>
         <div class="row" style="margin-bottom:0.85rem;flex-wrap:wrap">
           <button class="primary" id="bk-create">Create Snapshot Now</button>
-          <button id="bk-upload-btn">Upload &amp; Restore (.db)</button>
-          <input type="file" id="bk-upload-input" accept=".db,.sqlite,.sqlite3" hidden>
-          <span class="muted">Online SQLite snapshot of your collection &amp; decks.</span>
+          <button id="bk-upload-btn">Upload &amp; Restore…</button>
+          <input type="file" id="bk-upload-input" accept=".zip,.db,.sqlite,.sqlite3" hidden>
+          <span class="muted">Your collection, decks, trades, scanned cards, Arena collection and capture photos. A backup downloaded here (.zip, or an older .db) restores on any server.</span>
         </div>
         <div id="bk-list"><div class="muted">Loading...</div></div>
       </div>
@@ -1243,11 +1243,15 @@ async function openBackupsModal() {
     el.innerHTML = res.backups.map((b) => {
       const kb = ((b.bytes ?? b.size_bytes ?? 0) / 1024).toFixed(1);
       const counts = b.cards != null ? ` · ${b.cards.toLocaleString()} cards, ${b.decks || 0} decks` : '';
+      const arena = b.arena != null ? ` · ${b.arena.toLocaleString()} Arena` : '';
+      const photos = b.photos ? ` · ${b.photos.toLocaleString()} photos` : '';
+      const kind = b.kind === 'automatic' ? ' · before a restore' : b.kind === 'scheduled' ? ' · scheduled' : '';
+      const old = b.format === 1 ? ' · collection only (older backup)' : '';
       return `
       <div class="row-between" style="padding:0.55rem 0;border-bottom:1px solid var(--border)">
         <div style="min-width:0">
           <div style="font-weight:700">${esc(b.id)}</div>
-          <div class="muted" style="font-size:0.78rem">${kb} KB${counts}${b.note ? ` · ${esc(b.note)}` : ''}</div>
+          <div class="muted" style="font-size:0.78rem">${kb} KB${counts}${arena}${photos}${kind}${old}${b.note ? ` · ${esc(b.note)}` : ''}</div>
         </div>
         <div class="row">
           <a class="button sm" href="/api/backups/${encodeURIComponent(b.id)}/download" style="text-decoration:none;padding:0.28rem 0.55rem;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.78rem">Download</a>
@@ -1258,10 +1262,10 @@ async function openBackupsModal() {
     }).join('');
     el.querySelectorAll('[data-restore]').forEach((btn) => {
       btn.onclick = async () => {
-        if (!confirm(`Restore backup ${btn.dataset.restore}? (A safety snapshot will be taken first.)`)) return;
+        if (!confirm(`Restore backup ${btn.dataset.restore}? What you have now is backed up first, so this can be undone.`)) return;
         try {
-          await api(`/api/backups/${encodeURIComponent(btn.dataset.restore)}/restore`, { method: 'POST' });
-          toast('Backup restored!');
+          const res = await api(`/api/backups/${encodeURIComponent(btn.dataset.restore)}/restore`, { method: 'POST' });
+          toast(`Backup restored. What you had before is in the backup ${res.previous ? res.previous.id : ''}`);
           S.colLoaded = false;
           loadCollection(true);
           load();
@@ -1290,12 +1294,12 @@ async function openBackupsModal() {
     const file = ev.target.files[0];
     ev.target.value = '';
     if (!file) return;
-    if (!confirm(`Restore uploaded backup "${file.name}"? A safety snapshot of your current collection will be created first.`)) return;
+    if (!confirm(`Restore the backup "${file.name}"? What you have now is backed up first, so this can be undone.`)) return;
     const fd = new FormData();
     fd.append('file', file, file.name);
     try {
       const res = await api('/api/backups/upload', { method: 'POST', body: fd });
-      toast(`Restored ${res.cards} cards & ${res.decks} decks from ${file.name}`);
+      toast(`Restored ${res.cards.toLocaleString()} cards & ${res.decks} decks` + (res.arena != null ? `, ${res.arena.toLocaleString()} Arena cards` : '') + (res.photos ? `, ${res.photos.toLocaleString()} photos` : '') + ` from ${file.name}`);
       S.colLoaded = false;
       loadCollection(true);
       load();

@@ -133,11 +133,14 @@ fn run_due_schedules(state: &AppState) {
         let _ = state.db.set_server_setting("schedule_last_backup_ts", &json!(now_ts));
         let st_bak = state.clone();
         tokio::task::spawn_blocking(move || {
+            // Not inside a request: the shared side of the gate is taken here, for the run
+            let gate = st_bak.maintenance.clone();
+            let _writing = gate.blocking_read();
             if let Ok(users) = st_bak.db.list_users() {
                 let mut count = 0usize;
                 for u in users {
                     if let Ok(store) = st_bak.user_store(&u.id) {
-                        if backups::create_backup(&store, "Scheduled auto-backup").is_ok() {
+                        if backups::create_backup_kind(&store, "Scheduled", backups::Kind::Scheduled, None).is_ok() {
                             count += 1;
                         }
                     }
@@ -168,7 +171,9 @@ pub fn spawn_pending_worker(state: AppState) -> tokio::task::JoinHandle<()> {
             if last_prune.elapsed() >= Duration::from_secs(6 * 3600) {
                 last_prune = Instant::now();
                 let st_prune = state.clone();
+                let writing = crate::maintenance::writing(&state).await;
                 let _ = tokio::task::spawn_blocking(move || {
+                    let _writing = writing;
                     if let Ok(users) = st_prune.db.list_users() {
                         let mut total_pruned = 0usize;
                         for u in users {
@@ -196,6 +201,8 @@ pub fn spawn_pending_worker(state: AppState) -> tokio::task::JoinHandle<()> {
             }
             match state.db.next_pending_capture() {
                 Ok(Some(job)) => {
+                    // A capture is read and filed whole between two backups, never across one
+                    let writing = crate::maintenance::writing(&state).await;
                     match state.user_store(&job.user_id) {
                         Ok(user_store) => {
                             let img_path = user_store.captures_dir().join(&job.file);
@@ -231,6 +238,7 @@ pub fn spawn_pending_worker(state: AppState) -> tokio::task::JoinHandle<()> {
                         }
                     }
                     let _ = state.db.delete_pending_capture(job.id);
+                    drop(writing);
                     continue;
                 }
                 Ok(None) => {}
