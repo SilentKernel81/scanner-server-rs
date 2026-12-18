@@ -14,7 +14,9 @@ pub mod maintenance;
 pub mod others;
 pub mod pending;
 pub mod precons;
+pub mod origin;
 pub mod recommendations;
+pub mod support;
 pub mod deck_ideas;
 pub mod prices;
 pub mod reading;
@@ -154,6 +156,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/admin/server-backup",
             get(routes::cards::admin_server_backup),
         )
+        .route("/api/admin/support", get(routes::cards::admin_support_preview))
+        .route("/api/admin/support/bundle", get(routes::cards::admin_support_bundle))
         .route(
             "/api/admin/backups/all",
             post(routes::cards::admin_backup_all),
@@ -442,5 +446,7 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             maintenance::write_gate,
         ))
+        // Outermost: a page of another origin is refused before anything else runs
+        .layer(axum::middleware::from_fn(origin::reject_other_sites))
         .with_state(state)
 }

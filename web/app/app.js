@@ -3553,6 +3553,16 @@ if ($('btn-admin-backup-all')) {
     } catch (e) { toast(e.message, true); }
   };
 }
+if ($('btn-support-preview')) {
+  $('btn-support-preview').onclick = async () => {
+    try {
+      const res = await api('/api/admin/support');
+      const size = (b) => b == null ? '' : ` (${b < 1024 ? b + ' B' : (b / 1024).toFixed(0) + ' KB'})`;
+      $('support-preview').innerHTML = `<div>The file will hold:</div><ul style="margin:0.3rem 0">${
+        (res.files || []).map(f => `<li><code>${esc(f.name)}</code>${size(f.bytes)}</li>`).join('')}</ul>`;
+    } catch (e) { toast(e.message); }
+  };
+}
 if ($('btn-admin-open-backups')) {
   $('btn-admin-open-backups').onclick = openBackupsModal;
 }

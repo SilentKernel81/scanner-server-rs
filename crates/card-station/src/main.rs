@@ -134,26 +134,29 @@ fn lock_instance(data_dir: &Path) -> Result<File, String> {
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
     let cli = Cli::parse();
     let top_dir = detect_top_dir();
     let user_dir = detect_user_dir(&top_dir);
     let data_dir = user_dir.join("data");
 
     if cli.quit {
+        card_log::init_stdout();
         quit_running(&data_dir);
         return;
     }
 
     let _instance_lock = match lock_instance(&data_dir) {
-        Ok(f) => f,
+        Ok(f) => {
+            // Logs beside the station's data from here on (only the running station writes them)
+            card_log::init(
+                &data_dir.join("logs"),
+                "station",
+                &[("station.log", tracing::level_filters::LevelFilter::INFO)],
+            );
+            f
+        }
         Err(e) => {
+            card_log::init_stdout();
             tracing::info!("{e}");
             if !cli.no_browser && cli.setup_port > 0 {
                 tray::open_url(&format!("http://127.0.0.1:{}", cli.setup_port));

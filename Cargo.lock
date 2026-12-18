@@ -316,6 +316,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "card-log"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "card-mcp"
 version = "0.1.0"
 dependencies = [
@@ -352,6 +362,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "card-cv",
+ "card-log",
  "card-ocr",
  "chrono",
  "clap",
@@ -361,6 +372,7 @@ dependencies = [
  "image",
  "ort",
  "rand 0.8.8",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",
@@ -383,6 +395,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "card-cv",
+ "card-log",
  "chrono",
  "clap",
  "futures-util",

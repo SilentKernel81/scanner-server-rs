@@ -24,7 +24,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 7 | Deck features: EDHREC, ideas, URL import, Arena deck cost | L | ☑ |
 | 8 | Smaller collection/station gaps | M | ☑ |
 | 9 | Vision AI: on request only ("Search with AI"); management dropped | S | ☑ |
-| 10 | Operations: logs, support bundle, compress | M | ☐ |
+| 10 | Operations: logs, support bundle, Origin check (compress not needed) | M | ☑ |
 | 11 | Docs, dead code, packaging | M | ☐ |
 | 12 | Standalone desktop program (AppImage: server + station in one) | L | ☐ |
 
@@ -283,7 +283,43 @@ Legacy reference: `core/api_keys.py`, `core/prompts.py`, `server/ai_events.py`, 
 2. List the models per provider; discover local Ollama models (`/api/tags`).
 3. Editable prompt with "test on a capture" and "reset to default". Store it in server settings; keep `MTG_PROMPT` as the default.
 
-## Phase 10: Operations
+## Phase 10: Operations ✔ 2026-12-18
+
+What was done:
+- **Log files** (new crate `card-log`). Each program writes size-capped files with fixed names in its log folder, 5 MB each plus two older parts (`.1`, `.2`), whole lines only and no colour codes:
+  - the server writes `data/logs/app.log` (INFO and up) and `errors.log` (warnings and errors);
+  - the station writes `station.log` in its data folder.
+  - The files open only after the program holds its folder's lock, so a refused second copy never writes into the running one's logs. A restore, or `--quit`, prints only.
+  - A panic is appended to `crash-server.log` / `crash-station.log`, with the time, version, thread, place and backtrace, and then handled as before. It is tested in a child process. Backups already leave `logs/` out.
+- **Support file** (admin: "What goes in?" then "Download support file"; `GET /api/admin/support` previews it, `GET /api/admin/support/bundle` downloads it; `support.rs`). It is ported from legacy `core/support.py` and its tests, with the same three rules:
+  1. Only what is named goes in:
+     - files: `manifest.json`, `server.json` (the old diagnostics JSON), `settings.json`, `stations.json` and `databases.json` (sizes and row counts per database, the server's and each person's, opened read-only);
+     - logs from a fixed list, the newest 2 MB of each.
+  2. Secrets are removed by their exact value, read from `server.db`:
+     - password hashes, session hashes, share tokens, station and API token hashes, station sync keys, and any `*key*`/`*token*` field in the settings;
+     - secret environment values.
+  3. Secrets are also removed by shape. The shapes are the legacy ones (`sk-…`, `AIza…`, auth headers, URL logins and queries), plus 64-hex tokens (the database keeps only their hashes, so a raw token in a log is known by its shape alone), `/share/<token>` paths and `sync_key`. The finished zip is then searched for every value, and if one survives there is no file.
+  - New with workspaces: people appear as `person-1`, `person-2` (usernames, display names and ids are all replaced), and logins, tokens and links are only counted.
+  - Addresses, MACs, this computer's name, the home folder and the data folder become aliases, as in legacy.
+  - What still shows: card and camera names. A station named after the computer shows as `host-1`.
+- **Requests from other web pages** (`origin.rs`, outermost layer, as legacy `access.py`):
+  - A request that changes something and carries an `Origin` other than its `Host` (or `X-Forwarded-Host`) is refused with 403. So is `Origin: null`.
+  - So is any `/api/` request the browser marks `Sec-Fetch-Site: cross-site`, and the station socket opened by another page.
+  - The `SameSite=Lax` cookie alone let in another program on the same machine (another port); this closes that.
+  - Clients that send no Origin (stations, the phone, API tokens, `card-mcp`) pass, and so does a link into a share page.
+  - Not ported: legacy's check of the Host name itself (DNS rebinding). The session cookie is bound to the server's own address, so a rebinding page gets no session.
+- **Not done:** storage compress. `captures_full` is empty, so there is nothing to compress; it belongs to the open photo-size question.
+- **Tests:**
+  - `card-log` unit tests: rotation, the crash log, and the panic hook in a child process.
+  - `support` unit tests: the legacy cases, plus tokens and people.
+  - `origin` unit test.
+  - `tests/operations.rs`:
+    - every kind of secret is planted in the databases and in a log line, and none appears in any file of the zip; members are refused;
+    - a foreign POST is refused and writes nothing; same-origin and no-Origin requests pass; a cross-site API read is refused; a share link from another site and a station upload pass.
+  - Mutation check: 13 mutants, all caught.
+  - Tried on a scratch copy of the local data with the release build: logs written, the bundle with no hash, token, id, name or home folder in it, 403/403/200 over real HTTP.
+
+The original plan:
 
 1. Log files: a `tracing-appender` rolling file in `data/logs/` (app + errors), alongside stdout. Add a panic hook that writes `crash-server.log`, with the same pattern in the station.
 2. Support bundle (admin): a preview, then a zip of plain text. Include the build, OS, safe settings, stations, per-user row counts and the tails of the logs. Leave out keys, tokens and password hashes. Port the legacy allow-list from `core/support.py`.

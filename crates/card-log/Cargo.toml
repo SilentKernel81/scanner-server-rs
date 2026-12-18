@@ -1,0 +1,12 @@
+[package]
+name = "card-log"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+chrono.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

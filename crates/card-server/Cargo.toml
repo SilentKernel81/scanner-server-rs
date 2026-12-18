@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+card-log = { path = "../card-log" }
 argon2.workspace = true
 axum.workspace = true
 base64.workspace = true
@@ -21,6 +22,7 @@ reqwest.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+regex.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

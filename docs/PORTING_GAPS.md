@@ -21,7 +21,7 @@ any related name, so it's likely but not proven.
 | 1.3 | ✔ *Fixed in Phase 1.* **Copies an open trade holds can't be removed** (DB triggers cover every path). | **[read]** Rust uses checks in code, not triggers. Delete, quantity edit, batch removal and bulk delete check. **Bulk change of location/condition/finish doesn't:** when the new key matches an existing row, it merges into that row and `DELETE`s the held entry without a check. |
 | 1.4 | ✔ *Fixed in Phase 4* (`data/server.lock`). **One server per data folder** (`data/app.lock` flock). | **[grep]** No instance lock. |
 | 1.5 | ✔ *Fixed in Phase 4* (user backups with Arena and photos; admin server backup; maintenance gate). **Full backup** = every DB + pictures, behind a maintenance barrier. | **[read]** `backups::create_backup` only `VACUUM INTO`s `collection.db`. It doesn't include `arena_inventory.db`, capture photos, or `server.db` (users, station/API tokens). `/api/admin/backups/all` just runs that per user. |
-| 1.6 | **Cross-site requests refused** (`access.py`: Origin / `Sec-Fetch-Site` check). | **[read]** The only protection is a `SameSite=Lax` cookie. That's acceptable for POSTs, but there's no Origin check. Lower priority. |
+| 1.6 | ✔ (Phase 10) **Cross-site requests refused** (`access.py`: Origin / `Sec-Fetch-Site` check). | **[read]** The only protection is a `SameSite=Lax` cookie. That's acceptable for POSTs, but there's no Origin check. Lower priority. |
 
 ## 2. Android app compatibility
 
@@ -67,8 +67,8 @@ The phone calls 6 server endpoints. **[read]**
 - **Per-station undo** (§2).
 
 ### Operations
-- **Support bundle** (`/api/support/preview`, `/bundle`), **storage compress**. **[read]**
-- **Log files** (`app.log`, `errors.log`, `crash-*.log`, `ai.log`, …). **[grep]** The server logs through `tracing` to stdout. `reading.jsonl` *is* ported.
+- ✔ (Phase 10) **Support bundle**: `/api/admin/support`, `/api/admin/support/bundle`. **Storage compress**: not ported, since `captures_full` is empty (it belongs to the open photo-size question). **[read]**
+- ✔ (Phase 10) **Log files**: `app.log`, `errors.log`, `crash-server.log`, `station.log`, `crash-station.log`. **[grep]** The server logs through `tracing` to stdout. `reading.jsonl` *is* ported.
 
 ## 4. Settings that lost their control
 

@@ -884,11 +884,13 @@ const APP_HTML: &str = r#"<!doctype html>
             </div>
 
             <div class="panel">
-              <h2>Server Diagnostics Bundle</h2>
-              <p class="muted" style="margin-top:0">Downloads a sanitized JSON report (catalog counts, index health, price source, schedules, pipeline config). API keys, passwords, and tokens are never included.</p>
+              <h2>Support File</h2>
+              <p class="muted" style="margin-top:0">One zip of plain text for whoever helps you with a problem: the build, the system, settings, stations, database row counts and the newest part of each log. Keys, passwords, tokens, share links, people's names, network addresses and this computer's name are removed; card names and camera names stay. Nothing is sent anywhere: you download it and decide.</p>
               <div class="row">
-                <a class="btn" href="/api/admin/diagnostics">Download Diagnostics (.json)</a>
+                <button id="btn-support-preview">What goes in?</button>
+                <a class="btn primary" id="btn-support-bundle" href="/api/admin/support/bundle" download>Download support file</a>
               </div>
+              <div id="support-preview" class="muted" style="margin-top:0.5rem"></div>
             </div>
           </div>
         </div>

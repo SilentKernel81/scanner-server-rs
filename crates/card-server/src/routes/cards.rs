@@ -399,13 +399,29 @@ pub async fn admin_diagnostics(
     State(st): State<AppState>,
     admin: AdminUser,
 ) -> impl IntoResponse {
+    let diag = diagnostics(&st, &admin.user.id);
+    let body = serde_json::to_string_pretty(&diag).unwrap_or_else(|_| "{}".to_string());
+    (
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"card-scanner-diagnostics.json\"".to_string(),
+            ),
+        ],
+        body,
+    )
+}
+
+/// The server's health as it runs (also `server.json` in the support file).
+fn diagnostics(st: &AppState, admin_id: &str) -> serde_json::Value {
     let users_count = st.db.list_users().map(|u| u.len()).unwrap_or(0);
     let stations_count = st
         .db
-        .list_visible_stations(&admin.user.id, true)
+        .list_visible_stations(admin_id, true)
         .map(|s| s.len())
         .unwrap_or(0);
-    let diag = json!({
+    json!({
         "generated_at": chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         "server": "card-server-rs",
         "ort_available": card_cv::ort_loader::find_ort_dylib().is_some(),
@@ -419,18 +435,7 @@ pub async fn admin_diagnostics(
         "shop_prices": st.shop_prices.stats(),
         "schedules": AutoScheduleConfig::load(&st.db),
         "reading_pipeline": ReadingPipelineConfig::load(&st.db),
-    });
-    let body = serde_json::to_string_pretty(&diag).unwrap_or_else(|_| "{}".to_string());
-    (
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=\"card-scanner-diagnostics.json\"".to_string(),
-            ),
-        ],
-        body,
-    )
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -630,4 +635,44 @@ pub async fn admin_server_backup(
     let resp = crate::routes::files::file_download(&out, &name, "application/zip", true)?;
     out_cleanup.disarm();
     Ok(resp)
+}
+
+/// `GET /api/admin/support`: what the support file would hold (names and log sizes), before it
+/// is made.
+pub async fn admin_support_preview(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let dir = st.data_dir.clone();
+    let files = tokio::task::spawn_blocking(move || crate::support::preview(&dir))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "files": files, "readme": crate::support::README })))
+}
+
+/// `GET /api/admin/support/bundle`: the support file (plain text in a zip, secrets removed; see
+/// `support`). Made on request, kept nowhere.
+pub async fn admin_support_bundle(
+    State(st): State<AppState>,
+    admin: AdminUser,
+) -> Result<axum::response::Response, ApiError> {
+    let dir = st.data_dir.clone();
+    let server = diagnostics(&st, &admin.user.id);
+    let bytes = tokio::task::spawn_blocking(move || {
+        let (entries, secrets) = crate::support::collect(&dir, &server);
+        crate::support::write_bundle(&entries, &secrets)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    tracing::info!("Support file made ({} bytes)", bytes.len());
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", crate::support::bundle_name())),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
