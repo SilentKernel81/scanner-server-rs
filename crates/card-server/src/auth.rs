@@ -209,6 +209,9 @@ impl From<crate::db::DbError> for ApiError {
             crate::db::DbError::Conflict(m) => Self::conflict(m),
             crate::db::DbError::Forbidden(m) => Self::forbidden(m),
             crate::db::DbError::BadRequest(m) => Self::bad_request(m),
+            crate::db::DbError::Sql(err) if crate::collection_db::is_trade_held_violation(&err) => {
+                Self::conflict(crate::collection_db::TRADE_HELD_MESSAGE)
+            }
             crate::db::DbError::Sql(err) => Self::internal(err.to_string()),
         }
     }

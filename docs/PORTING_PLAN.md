@@ -15,7 +15,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | Phase | What | Size | Status |
 |---|---|---|---|
 | 0 | Remove Raspberry Pi leftovers | S | ☑ |
-| 1 | Data-correctness fixes | M | ☐ |
+| 1 | Data-correctness fixes | M | ☑ |
 | 2 | Capture registry: dedup, outcomes, phone answer, sync, undo | L | ☐ |
 | 3 | Picture index download/transfer (Android standalone) | M | ☐ |
 | 4 | Full backups + instance lock | M | ☐ |
@@ -40,16 +40,23 @@ The Rust code never implemented a Pi camera or GPIO dropper. Only the dropper se
 - Test `dropper_legacy_gpio_keys` (`card-station/src/main.rs`).
 - `docs/ARCHITECTURE.md` §6 states the station hardware and the Pi decision.
 
-## Phase 1: Data-correctness fixes
+## Phase 1: Data-correctness fixes ✔ done 2026-12-17
 
-Small, independent fixes, each with a regression test in `crates/card-server/tests/`.
-
-1. **`commit_scan_tray` in one transaction** (`collection_db.rs`). The adds to `inventory`, `record_batch` and the `scan_tray` deletes all go in one `rusqlite` transaction; any error rolls everything back. Test: force a failure on item N and assert that neither the collection nor the tray changed.
-2. **Held copies on bulk merge** (`bulk_inventory`, the `location|condition|finish` branch). Before merging row A into an existing row B and deleting A, check `open_trade_held_qty(A)`. Simplest option: refuse with a Conflict naming the card. Moving the trade's hold to B instead would be friendlier, but only do that if `trade_cards` references can be moved safely. Run the whole bulk call in one transaction: refuse up front, as legacy `bulk_update` does, never halfway through.
-3. **Audit every other `DELETE FROM inventory` / `quantity -`** (`grep` across `collection_db.rs`, `trades.rs`, `arena.rs`, the import and undo paths) for the held check.
-   - Consider a SQLite trigger as a backstop, as legacy does (`TRADE_HELD`). A trigger catches future code paths too.
-   - That's a migration (see the rules above).
-- **Done when:** the three tests pass, and the audit list is written into the commit message.
+- `CollectionDb::atomically`: `BEGIN IMMEDIATE` outermost, `SAVEPOINT` when nested; commit or roll back as one.
+- These now run in one transaction: `commit_scan_tray`, `bulk_inventory`, `remove_tray_item`, `confirm_trade`, `remove_batch`.
+- **Bulk merge** (location/condition/finish onto an existing key) refuses an entry an open trade holds (decision 7: refuse).
+  - Before the fix, the target row got the extra copies, and then the foreign key failed the `DELETE`, **so copies were duplicated**.
+- **Undoing a staged card** (`remove_tray_item(.., undo_inventory)`) refuses to take held copies and no longer ignores SQL errors (`let _ =`).
+- **Backstop triggers** on `inventory`: `inventory_keeps_trade_held_qty` (an UPDATE below the held quantity) and `inventory_keeps_trade_held_entry` (a DELETE of a held entry).
+  - Confirm still works, because it releases its entries first.
+  - A refusal maps to HTTP 409 with one message (`TRADE_HELD_MESSAGE`).
+- Audited the rest:
+  - These already checked the hold: delete, quantity edit, batch removal, bulk delete.
+  - Trade quantities are capped at what's owned.
+  - `record_batch` sums repeated entries, so batch removal counts correctly.
+  - `arena.rs` replaces a separate DB with no trades.
+- Tests: `crates/card-server/tests/collection_integrity.rs` (5). Checked that they fail with the fixes removed.
+- Migration tried on a copy of the in-use `data/users/<id>/collection.db`: counts unchanged (6,427 entries / 12,920 copies / 58 decks), integrity ok, idempotent.
 
 ## Phase 2: Capture registry
 

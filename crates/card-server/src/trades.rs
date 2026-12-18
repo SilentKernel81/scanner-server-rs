@@ -195,7 +195,12 @@ impl CollectionDb {
 
     /// Undo an entire scan/import batch by subtracting its added copies from `inventory`
     /// (refusing if any affected entry is held by an open trade beyond its remaining copies).
+    /// Remove a batch of added cards, all of them or none.
     pub fn remove_batch(&self, batch: &str) -> Result<(usize, i64), DbError> {
+        self.atomically(|| self.remove_batch_inner(batch))
+    }
+
+    fn remove_batch_inner(&self, batch: &str) -> Result<(usize, i64), DbError> {
         let rows: Vec<(i64, i64)> = {
             let mut st = self.conn().prepare(
                 "SELECT inventory_id, quantity FROM inventory_batches WHERE batch = ?1",
@@ -527,7 +532,17 @@ impl CollectionDb {
 
     /// Confirm an open trade: verifies fingerprint, snapshots every card to JSON, deducts quantities
     /// from `inventory`, and moves the trade into confirmed history.
+    /// Confirm an open trade as one unit: a failure part-way leaves the trade open and the collection unchanged.
     pub fn confirm_trade(
+        &self,
+        trade_id: i64,
+        fingerprint: &str,
+        cards_db: &CardsDb,
+    ) -> Result<TradeDetail, DbError> {
+        self.atomically(|| self.confirm_trade_inner(trade_id, fingerprint, cards_db))
+    }
+
+    fn confirm_trade_inner(
         &self,
         trade_id: i64,
         fingerprint: &str,

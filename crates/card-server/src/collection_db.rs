@@ -291,6 +291,18 @@ pub struct ApproveReviewInput {
     pub destination: Option<String>,
 }
 
+/// The message the trade-hold triggers abort with (see `migrate`).
+pub const TRADE_HELD_MARKER: &str = "trade_held:";
+
+/// Whether a SQLite error is one of the trade-hold triggers refusing a change.
+pub fn is_trade_held_violation(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.contains(TRADE_HELD_MARKER))
+}
+
+/// What a person is told when a change would take copies an open trade holds.
+pub const TRADE_HELD_MESSAGE: &str =
+    "This card is set aside in an open trade — remove it from the trade (or cancel the trade) first";
+
 fn now_iso() -> String {
     chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
@@ -448,9 +460,61 @@ impl CollectionDb {
                 quantity INTEGER NOT NULL CHECK (typeof(quantity) = 'integer' AND quantity > 0),
                 card TEXT,
                 UNIQUE(trade_id, inventory_id)
-            );",
+            );
+
+            -- Copies an open trade holds stay in the collection until the trade is confirmed or
+            -- cancelled, whatever code path tries to remove them (a trade lets go of its entry
+            -- first: confirm sets trade_cards.inventory_id = NULL before taking the copies).
+            CREATE TRIGGER IF NOT EXISTS inventory_keeps_trade_held_qty
+            BEFORE UPDATE OF quantity ON inventory
+            WHEN NEW.quantity < (
+                SELECT COALESCE(SUM(tc.quantity), 0)
+                FROM trade_cards tc JOIN trades t ON t.id = tc.trade_id
+                WHERE t.status = 'open' AND tc.inventory_id = NEW.id)
+            BEGIN
+                SELECT RAISE(ABORT, 'trade_held: copies are set aside in an open trade');
+            END;
+            CREATE TRIGGER IF NOT EXISTS inventory_keeps_trade_held_entry
+            BEFORE DELETE ON inventory
+            WHEN EXISTS (
+                SELECT 1 FROM trade_cards tc JOIN trades t ON t.id = tc.trade_id
+                WHERE t.status = 'open' AND tc.inventory_id = OLD.id)
+            BEGIN
+                SELECT RAISE(ABORT, 'trade_held: copies are set aside in an open trade');
+            END;",
         )?;
         Ok(())
+    }
+
+    /// Run `f` as one unit: everything it writes is committed together, or nothing is when it
+    /// fails. Outermost call: `BEGIN IMMEDIATE` (takes the write lock up front, so a read
+    /// followed by a write can't fail half-way on another connection's commit). Nested calls
+    /// become SAVEPOINTs, so a function using this can call another that also does.
+    pub fn atomically<T>(&self, f: impl FnOnce() -> Result<T, DbError>) -> Result<T, DbError> {
+        let outermost = self.conn.is_autocommit();
+        let (begin, commit, rollback) = if outermost {
+            ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+        } else {
+            (
+                "SAVEPOINT atomically",
+                "RELEASE atomically",
+                "ROLLBACK TO atomically; RELEASE atomically",
+            )
+        };
+        self.conn.execute_batch(begin)?;
+        match f() {
+            Ok(value) => match self.conn.execute_batch(commit) {
+                Ok(()) => Ok(value),
+                Err(e) => {
+                    let _ = self.conn.execute_batch(rollback);
+                    Err(DbError::Sql(e))
+                }
+            },
+            Err(e) => {
+                let _ = self.conn.execute_batch(rollback);
+                Err(e)
+            }
+        }
     }
 
     /// Copy legacy `inventory`, `inventory_captures`, `decks`, and `deck_cards` out of a
@@ -1095,6 +1159,7 @@ impl CollectionDb {
         );
         match res {
             Ok(_) => self.get_inventory_item(id, cards_db)?.ok_or(DbError::NotFound),
+            Err(e) if is_trade_held_violation(&e) => Err(DbError::Conflict(TRADE_HELD_MESSAGE.into())),
             Err(rusqlite::Error::SqliteFailure(err, _))
                 if err.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
@@ -1122,7 +1187,16 @@ impl CollectionDb {
         Ok(())
     }
 
+    /// Apply a bulk action to every selected entry, or to none when one is refused.
     pub fn bulk_inventory(
+        &self,
+        input: &BulkInventoryInput,
+        cards_db: &CardsDb,
+    ) -> Result<usize, DbError> {
+        self.atomically(|| self.bulk_inventory_inner(input, cards_db))
+    }
+
+    fn bulk_inventory_inner(
         &self,
         input: &BulkInventoryInput,
         cards_db: &CardsDb,
@@ -1184,6 +1258,14 @@ impl CollectionDb {
                         )
                         .optional()?;
                     if let Some(target_id) = existing {
+                        // Merging deletes this entry: refuse when a trade holds copies of it
+                        // (the whole bulk change rolls back, so nothing was half-applied).
+                        if self.open_trade_held_qty(id) > 0 {
+                            return Err(DbError::Conflict(format!(
+                                "{} would merge into another entry, but it is set aside in an open trade — remove it from the trade first",
+                                cur.card_name
+                            )));
+                        }
                         self.conn.execute(
                             "UPDATE inventory SET quantity = quantity + ?1 WHERE id = ?2",
                             params![cur.quantity, target_id],
@@ -2367,7 +2449,12 @@ impl CollectionDb {
         Ok(items)
     }
 
+    /// Remove a staged card (and, with `undo_inventory`, the copy it already added) as one unit.
     pub fn remove_tray_item(&self, id: i64, undo_inventory: bool) -> Result<ScanTrayItem, DbError> {
+        self.atomically(|| self.remove_tray_item_inner(id, undo_inventory))
+    }
+
+    fn remove_tray_item_inner(&self, id: i64, undo_inventory: bool) -> Result<ScanTrayItem, DbError> {
         let item = self
             .conn
             .query_row(
@@ -2415,15 +2502,21 @@ impl CollectionDb {
                     )
                     .optional()?;
                 if let Some(q) = cur_qty {
+                    let held = self.open_trade_held_qty(inv_id);
+                    if (q - item.quantity).max(0) < held {
+                        return Err(DbError::Conflict(format!(
+                            "{} is set aside in an open trade — remove it from the trade before undoing this scan",
+                            item.card_name
+                        )));
+                    }
                     if q <= item.quantity {
-                        let _ = self
-                            .conn
-                            .execute("DELETE FROM inventory WHERE id = ?1", params![inv_id]);
+                        self.conn
+                            .execute("DELETE FROM inventory WHERE id = ?1", params![inv_id])?;
                     } else {
-                        let _ = self.conn.execute(
+                        self.conn.execute(
                             "UPDATE inventory SET quantity = quantity - ?1 WHERE id = ?2",
                             params![item.quantity, inv_id],
-                        );
+                        )?;
                     }
                 }
             }
@@ -2575,7 +2668,18 @@ impl CollectionDb {
     /// Move staged (uncommitted) Scanned Inventory entries into `inventory` (merging matching rows),
     /// assigning `location` (when non-empty) and optional `condition` override, and remove moved rows from `scan_tray`.
     /// When `station_id` is provided, only that station's staged cards are moved.
+    /// Move the staged cards into the collection, all of them or none (one transaction).
     pub fn commit_scan_tray(
+        &self,
+        location: Option<&str>,
+        condition: Option<&str>,
+        station_id: Option<&str>,
+        cards_db: &CardsDb,
+    ) -> Result<(usize, i64), DbError> {
+        self.atomically(|| self.commit_scan_tray_inner(location, condition, station_id, cards_db))
+    }
+
+    fn commit_scan_tray_inner(
         &self,
         location: Option<&str>,
         condition: Option<&str>,
