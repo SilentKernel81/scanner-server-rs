@@ -2528,20 +2528,24 @@ impl CollectionDb {
 
     /// Where a capture's card is now, found by its capture_id: its staged row (`scan_tray`,
     /// newest first: a direct-add history row has `committed_inventory_id`) and its review item.
-    pub fn capture_rows(&self, capture_id: &str) -> Result<(Option<i64>, Option<i64>), DbError> {
+    pub fn capture_rows(
+        &self,
+        station_id: &str,
+        capture_id: &str,
+    ) -> Result<(Option<i64>, Option<i64>), DbError> {
         let tray: Option<i64> = self
             .conn
             .query_row(
-                "SELECT id FROM scan_tray WHERE capture_id = ?1 ORDER BY id DESC LIMIT 1",
-                params![capture_id],
+                "SELECT id FROM scan_tray WHERE station_id = ?1 AND capture_id = ?2 ORDER BY id DESC LIMIT 1",
+                params![station_id, capture_id],
                 |r| r.get(0),
             )
             .optional()?;
         let review: Option<i64> = self
             .conn
             .query_row(
-                "SELECT id FROM review_queue WHERE capture_id = ?1 ORDER BY id DESC LIMIT 1",
-                params![capture_id],
+                "SELECT id FROM review_queue WHERE station_id = ?1 AND capture_id = ?2 ORDER BY id DESC LIMIT 1",
+                params![station_id, capture_id],
                 |r| r.get(0),
             )
             .optional()?;

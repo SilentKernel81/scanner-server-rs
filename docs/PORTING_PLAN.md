@@ -66,6 +66,7 @@ The Rust code never implemented a Pi camera or GPIO dropper. Only the dropper se
   - Settled rows are kept 30 days (`STATION_CAPTURE_KEEP_SECS`).
   - No existing table changed. Tried on a copy of the in-use `server.db`: counts unchanged, integrity ok.
 - **Upload** (`routes/stations.rs::upload_capture`):
+  - A capture on record is answered before anything else, also after a shared station is released. One on record but in no queue (the server stopped in between, or its job was dropped) is read when sent again, not left `pending` forever. A failure after the record (folders, saving, queueing, an unknown workspace in the worker) is put on record as failed, so the next try reads it.
   - A capture goes on record before anything is saved. A repeat gets the same number and answer and is neither queued nor read again. A repeat of a capture whose reading *failed* is read again (legacy replayed the error, and the phone retries errors forever).
   - Every capture goes through the durable queue. `wait` is seconds, default 30, max 120, as in legacy; the upload answers what is known by then, or 202 `pending`.
   - `queued` is now `pending`.
@@ -77,10 +78,11 @@ The Rust code never implemented a Pi camera or GPIO dropper. Only the dropper se
 - **Answer** (`capture_answer.rs`) has the phone's shape: `added` / `review` / `pending` / `card_back` plus `card{}`, `read{}`, `reason`, `sync_key`; the server's fields ride along, with `internal_status`.
   - `staged` → `added`.
   - **`duplicate_skipped` → `review` with its reason**, because an unknown status would make the phone resend forever (decision 8).
+  - Reader names in the phone's words: `ocr` → `light-ocr`, `tiebreak` → `picture+strip` (it would say "AI (...)" otherwise).
   - `card_back` is sent to every sender; the Rust station never sees settled answers (`wait=0`), and the current app accepts it.
 - **`GET /api/stations/{id}/captures/{n}`:** 202 pending, the answer, or 404.
 - **`GET/DELETE /api/stations/{id}/captures/{n}/sync`:** `pending` / `scanned` / `review` / `resolved` / `removed`.
-  - Read from the live tray and review rows, by `capture_id`.
+  - Read from the live tray and review rows, by station and `capture_id`.
   - `?sync_key=` mismatch or a failed capture → 409.
   - **Never touches the collection.** With staging off the card is already in the collection, so it's `resolved`.
 - **`POST /api/stations/{id}/undo`:** the station's newest staged row, using the same rules as the app's Undo, so with staging off it takes the copy back out of the collection.
@@ -90,9 +92,9 @@ The Rust code never implemented a Pi camera or GPIO dropper. Only the dropper se
   - The in-use data's station (`omarchy`) is owned, with a live personal token, so it is unaffected.
 - **Error bodies** carry `message` too (the phone shows it). The web app reloads the scan state on `tray_changed` / `review_changed`.
 - **Tests:**
-  - `tests/station_captures.rs` (7) and `capture_answer` unit tests (2). Mutation-checked: without dedup, or with the token check off, they fail.
+  - `tests/station_captures.rs` (9) and `capture_answer` unit tests (3). Mutation-checked: without dedup, with the token check off, or without the never-queued recovery, they fail.
   - `station_hub_and_ocr` now runs the worker and checks a real card (Gandalf's Sanction) answers `added` with `card{}`.
-  - The tests run one server at a time on CPU OCR: parallel WebGPU sessions in one test process crashed ONNX Runtime (SIGSEGV).
+  - The tests run one server at a time on CPU OCR. Several test servers in one process, each with its own OCR on WebGPU at once, crashed ONNX Runtime (SIGSEGV). Either measure alone stopped it in 12 runs. A real server can't do this: its OCR runs under one lock, and the foil model is CPU-only.
 - **Not tested: the Android app itself.** The answer is checked against the fields `ServerOutcome.parse` reads. The Rust station's uploader doesn't probe before resending; the server's dedup makes a resend harmless.
 
 ## Phase 3: Picture index download and transfer

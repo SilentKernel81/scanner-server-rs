@@ -1210,6 +1210,19 @@ impl ServerDb {
         Ok(())
     }
 
+    /// Whether the queue still holds a job for this station's capture.
+    pub fn has_queued_capture(&self, station_id: &str, capture_id: &str) -> Result<bool, DbError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM pending_captures WHERE station_id = ?1 AND capture_id = ?2 LIMIT 1",
+                params![station_id, capture_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     pub fn pending_capture_count(&self) -> i64 {
         let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT COUNT(*) FROM pending_captures", [], |r| r.get(0))

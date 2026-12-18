@@ -541,36 +541,73 @@ pub async fn upload_capture(
         .db
         .upsert_station(&station_id, &station_name, token_owner.as_deref())?;
 
-    // Resolve target user: personal station -> owner; shared station -> active claimer
-    let target_user_id = match station.owner_user_id.as_deref() {
-        Some(owner) => owner.to_string(),
-        None => station.active_user_id.clone().ok_or_else(|| {
-            ApiError::conflict("Shared station is not claimed by any user; claim it before scanning")
-        })?,
-    };
-
-    // On record before anything is saved or read: a repeat is answered, not read again
-    let sync_key = uuid::Uuid::new_v4().simple().to_string();
-    let record = match st
-        .db
-        .register_capture(&station_id, &capture_id, &target_user_id, &sync_key)?
-    {
-        CaptureRegistration::Known(rec) => {
+    // A capture on record is answered before anything else - also once a shared station has
+    // been released - unless it was never queued (or its job was lost): then it is read now.
+    // A repeat of a capture whose reading failed is read again too (register_capture).
+    let known = st.db.find_station_capture(&station_id, &capture_id)?;
+    if let Some(rec) = &known {
+        let unread = rec.state == "pending" && !st.db.has_queued_capture(&station_id, &capture_id)?;
+        if rec.state == "settled" || (rec.state == "pending" && !unread) {
             tracing::info!(
                 "Station {station_id} sent capture {capture_id} again: answered as capture {}",
                 rec.number
             );
-            return Ok(capture_response(&rec));
+            return Ok(capture_response(rec));
         }
-        CaptureRegistration::New(rec) | CaptureRegistration::Retried(rec) => rec,
+    }
+
+    let record = match known.filter(|r| r.state == "pending") {
+        // On record but in no queue (stopped between the two, or its job was dropped)
+        Some(rec) => {
+            tracing::warn!(
+                "Station {station_id} capture {capture_id} was on record but not queued: reading it now"
+            );
+            rec
+        }
+        None => {
+            // Resolve target user: personal station -> owner; shared station -> active claimer
+            let target_user_id = match station.owner_user_id.as_deref() {
+                Some(owner) => owner.to_string(),
+                None => station.active_user_id.clone().ok_or_else(|| {
+                    ApiError::conflict(
+                        "Shared station is not claimed by any user; claim it before scanning",
+                    )
+                })?,
+            };
+            // On record before anything is saved or read: a repeat is answered, not read again
+            let sync_key = uuid::Uuid::new_v4().simple().to_string();
+            match st
+                .db
+                .register_capture(&station_id, &capture_id, &target_user_id, &sync_key)?
+            {
+                CaptureRegistration::Known(rec) => {
+                    // Sent twice at once: the other request is reading it
+                    return Ok(capture_response(&rec));
+                }
+                CaptureRegistration::New(rec) | CaptureRegistration::Retried(rec) => rec,
+            }
+        }
     };
     // A capture read again goes to the workspace it was first sent to
     let target_user_id = record.user_id.clone();
+    // From here on, a failure is put on record, so the station's next try is read again
+    let fail = |e: ApiError| -> ApiError {
+        let _ = st.db.settle_capture(
+            &station_id,
+            &capture_id,
+            "error",
+            &capture_answer::error(record.number, &record.sync_key, &e.message),
+        );
+        e
+    };
 
-    let user_store = st.user_store(&target_user_id).map_err(ApiError::internal)?;
+    let user_store = st
+        .user_store(&target_user_id)
+        .map_err(ApiError::internal)
+        .map_err(fail)?;
     user_store
         .ensure_dirs()
-        .map_err(|e| ApiError::internal(format!("failed preparing user dirs: {e}")))?;
+        .map_err(|e| fail(ApiError::internal(format!("failed preparing user dirs: {e}"))))?;
 
     // Persist optional full-camera diagnostic frame if station sent one
     if let Some(ref fb) = frame_bytes {
@@ -604,14 +641,7 @@ pub async fn upload_capture(
         Ok(())
     })();
     if let Err(e) = queued {
-        // Not queued: on record as failed, so the station's next try is read again
-        let _ = st.db.settle_capture(
-            &station_id,
-            &capture_id,
-            "error",
-            &capture_answer::error(record.number, &record.sync_key, &e.message),
-        );
-        return Err(e);
+        return Err(fail(e));
     }
     st.pending_notify.notify_one();
 
@@ -692,7 +722,7 @@ pub async fn sync_capture(
     }
     let user_store = st.user_store(&rec.user_id).map_err(ApiError::internal)?;
     let cdb = CollectionDb::open(&user_store.collection_db())?;
-    let (tray_id, review_id) = cdb.capture_rows(&rec.capture_id)?;
+    let (tray_id, review_id) = cdb.capture_rows(&station_id, &rec.capture_id)?;
     if let Some(rid) = review_id {
         if !remove {
             return Ok(Json(json!({ "success": true, "state": "review" })));

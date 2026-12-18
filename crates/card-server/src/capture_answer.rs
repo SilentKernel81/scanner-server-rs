@@ -33,12 +33,25 @@ fn card_of_tray(t: &ScanTrayItem) -> Value {
     })
 }
 
+/// A reader's name in the words the Android app knows (`ServerOutcome.readerLabel`): it calls
+/// anything else "AI (...)". The engine's own name stays in `identify`.
+fn phone_reader(reader: &str) -> Value {
+    match reader.trim() {
+        "" => Value::Null,
+        // The full-card OCR read it (legacy's name for that reader)
+        "ocr" => json!("light-ocr"),
+        // The collector line settled a tie between pictures
+        "tiebreak" => json!("picture+strip"),
+        other => json!(other),
+    }
+}
+
 fn read_of_review(r: &ReviewQueueItem) -> Value {
     json!({
         "name": r.ocr_name,
         "number": r.ocr_number,
         "set": r.ocr_set,
-        "reader": if r.provider.is_empty() { Value::Null } else { json!(r.provider) },
+        "reader": phone_reader(&r.provider),
     })
 }
 
@@ -50,8 +63,7 @@ pub fn from_outcome(out: &CaptureOutcome, number: i64, sync_key: &str) -> Value 
         .get("reader")
         .or_else(|| out.identify_json.get("provider"))
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(|s| json!(s))
+        .map(phone_reader)
         .unwrap_or(Value::Null);
     let mut answer = json!({
         "success": true,
@@ -129,7 +141,7 @@ pub fn from_rows(
             "internal_status": if t.committed_inventory_id.is_some() { "added" } else { "staged" },
             "capture_id": t.capture_id,
             "card": card_of_tray(t),
-            "read": { "name": t.card_name, "number": t.card_number, "set": t.set_code, "reader": t.match_source },
+            "read": { "name": t.card_name, "number": t.card_number, "set": t.set_code, "reader": phone_reader(&t.match_source) },
             "tray_item": t,
             "recovered": true,
         }));
@@ -212,6 +224,15 @@ mod tests {
             );
             assert_eq!(a["read"]["reader"], "picture+strip");
         }
+    }
+
+    /// Readers the phone doesn't know would show as "AI (...)": no AI read these.
+    #[test]
+    fn readers_are_named_in_the_phones_words() {
+        for (engine, phone) in [("ocr", "light-ocr"), ("tiebreak", "picture+strip"), ("picture", "picture"), ("picture+strip", "picture+strip")] {
+            assert_eq!(phone_reader(engine), json!(phone), "{engine}");
+        }
+        assert_eq!(phone_reader(""), Value::Null);
     }
 
     /// The phone sends anything it doesn't know again forever: a skipped duplicate is "review" with its reason.

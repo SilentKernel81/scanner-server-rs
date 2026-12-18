@@ -45,7 +45,7 @@ async fn run_capture_job(
         .unwrap_or((0, String::new()));
 
     if let Ok(cdb) = CollectionDb::open(&user_store.collection_db()) {
-        if let Ok((tray_id, review_id)) = cdb.capture_rows(&job.capture_id) {
+        if let Ok((tray_id, review_id)) = cdb.capture_rows(&job.station_id, &job.capture_id) {
             let tray = tray_id.and_then(|id| cdb.get_tray_item(id, &state.cards_db).ok().flatten());
             let review = review_id.and_then(|id| cdb.get_review_item(id).ok().flatten());
             if let Some(answer) = capture_answer::from_rows(tray.as_ref(), review.as_ref(), number, &sync_key) {
@@ -216,6 +216,17 @@ pub fn spawn_pending_worker(state: AppState) -> tokio::task::JoinHandle<()> {
                                 "Pending capture {} user_store error: {e}",
                                 job.id
                             );
+                            // On record as failed, so the station's next try is read again
+                            if let Ok(Some(rec)) =
+                                state.db.find_station_capture(&job.station_id, &job.capture_id)
+                            {
+                                let _ = state.db.settle_capture(
+                                    &job.station_id,
+                                    &job.capture_id,
+                                    "error",
+                                    &capture_answer::error(rec.number, &rec.sync_key, &e),
+                                );
+                            }
                         }
                     }
                     let _ = state.db.delete_pending_capture(job.id);

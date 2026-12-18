@@ -272,7 +272,7 @@ async fn a_capture_whose_reading_failed_is_read_again_when_sent_again() {
         .settle_capture("desk-1", "cap-x", "error", &json!({"success": false, "status": "error"}))
         .unwrap();
     let admin_cdb = s.admin_collection();
-    let rid = admin_cdb.capture_rows("cap-x").unwrap().1.unwrap();
+    let rid = admin_cdb.capture_rows("desk-1", "cap-x").unwrap().1.unwrap();
     admin_cdb.discard_review_item(rid).unwrap();
 
     let (st2, a2) = s.upload("desk-1", "cap-x", "10").await;
@@ -412,4 +412,43 @@ async fn a_capture_read_before_a_restart_is_not_read_twice() {
     assert_eq!(answer["recovered"], true);
     assert_eq!(answer["sync_key"], "key-r");
     assert_eq!(s.scan_state().await["review_count"], 1, "not queued for review a second time");
+}
+
+#[tokio::test]
+async fn a_capture_on_record_but_never_queued_is_read_when_sent_again() {
+    let s = Server::start("cap-stuck").await;
+    let admin = s.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+    s.state.db.upsert_station("desk-1", "desk-1", Some(&admin.id)).unwrap();
+    // The server stopped between putting it on record and queueing it
+    s.state.db.register_capture("desk-1", "cap-lost", &admin.id, "key-lost").unwrap();
+
+    let (code, a) = s.upload("desk-1", "cap-lost", "10").await;
+    assert_eq!(code, StatusCode::OK, "read now, not 'pending' forever: {a}");
+    assert_eq!(a["status"], "review");
+    assert_eq!(a["capture"], 1);
+    assert_eq!(a["sync_key"], "key-lost");
+    assert_eq!(s.scan_state().await["review_count"], 1);
+}
+
+#[tokio::test]
+async fn a_repeat_is_answered_after_a_shared_station_is_released() {
+    let s = Server::start("cap-released").await;
+    let (c, tok) = call_json(&s.app, Method::POST, "/api/station-tokens", &s.cookie, json!({"label": "Hall", "shared": true})).await;
+    assert_eq!(c, StatusCode::CREATED, "{tok}");
+    let shared = tok["token"].as_str().unwrap().to_string();
+    // Seen once, then claimed
+    let (first, _) = s.upload_with("hall", "warmup", "10", &shared).await;
+    assert_eq!(first, StatusCode::CONFLICT, "unclaimed shared station refuses cards");
+    let (claim, body) = call_json(&s.app, Method::POST, "/api/stations/hall/claim", &s.cookie, json!({})).await;
+    assert_eq!(claim, StatusCode::OK, "{body}");
+    let (_, a1) = s.upload_with("hall", "cap-h", "10", &shared).await;
+    assert_eq!(a1["status"], "review", "{a1}");
+    let (rel, body) = call_json(&s.app, Method::POST, "/api/stations/hall/release", &s.cookie, json!({})).await;
+    assert_eq!(rel, StatusCode::OK, "{body}");
+
+    let (again, a2) = s.upload_with("hall", "cap-h", "10", &shared).await;
+    assert_eq!(again, StatusCode::OK, "answered from the record: {a2}");
+    assert_eq!(a2["capture"], a1["capture"]);
+    let (new, _) = s.upload_with("hall", "cap-new", "10", &shared).await;
+    assert_eq!(new, StatusCode::CONFLICT, "a new card still needs a claim");
 }
