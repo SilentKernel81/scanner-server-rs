@@ -91,6 +91,7 @@ fn seed_catalog(data_dir: &Path) {
     add("c-large-bear", "Large Bear", "Creature — Bear", "common", ARENA_LEGAL);
     add("c-elves", "Wood Elves", "Creature — Elf Scout", "common", ARENA_LEGAL);
     add("c-bolt", "Lightning Bolt", "Instant", "uncommon", PAPER_ONLY);
+    add("c-fable", "Fable of the Mirror-Breaker // Reflection of Kiki-Jiki", "Enchantment — Saga // Enchantment Creature — Goblin Shaman", "rare", PAPER_ONLY);
 }
 
 /// The printing Archidekt names for Hedron Archive in deck 4302529 (kept when it is the card)
@@ -121,6 +122,14 @@ async fn sitesim_answer(axum::extract::State(sim): axum::extract::State<Sitesim>
         "/edhrec/commanders/aragorn-king-of-gondor.json" => json_of(fixture("edhrec_aragorn-king-of-gondor.json")),
         // A pair is filed under the other order
         "/edhrec/commanders/pair-one-pair-two.json" => json_of(json!({"redirect": "/commanders/aragorn-king-of-gondor"}).to_string()),
+        // EDHREC names adventure / modal / transforming cards by their front face alone
+        "/edhrec/commanders/front-test.json" => json_of(
+            json!({"container": {"json_dict": {"cardlists": [{"header": "Top Cards", "cardviews": [
+                {"name": "Fable of the Mirror-Breaker", "num_decks": 30, "potential_decks": 60, "synergy": 0.2},
+                {"name": "Sol Ring", "num_decks": 60, "potential_decks": 60, "synergy": 0.0}
+            ]}]}}})
+            .to_string(),
+        ),
         "/edhrec/commanders/broken-commander.json" => (StatusCode::INTERNAL_SERVER_ERROR, "oops").into_response(),
         "/archidekt/v3/" => json_of(fixture("archidekt_search_ordinary-bear.json")),
         "/archidekt/4302529/" => json_of(fixture("archidekt_deck_4302529.json")),
@@ -340,6 +349,13 @@ async fn suggestions_for_a_commander() {
     assert!(names_in(&v).contains(&"Sol Ring".to_string()), "{v}");
     assert!(s.asked().iter().any(|u| u.ends_with("/commanders/pair-one-pair-two.json")));
 
+    // A card EDHREC names by its front face is found, and owned
+    s.own("Fable of the Mirror-Breaker // Reflection of Kiki-Jiki", 1);
+    let front = s.deck("Front", "commander", "paper", &[("Front Test", 1, "commander")]).await;
+    let (_, v) = s.get(&format!("/api/decks/{front}/suggestions")).await;
+    let fable = suggested(&v, "Fable of the Mirror-Breaker // Reflection of Kiki-Jiki");
+    assert_eq!((fable["owned"].as_i64(), fable["card_id"].as_str()), (Some(1), Some("c-fable")), "{v}");
+
     // A site that fails: 502 naming it, and the rest of the page works
     let broken = s.deck("Broken", "commander", "paper", &[("Broken Commander", 1, "commander")]).await;
     let (st, v) = s.get(&format!("/api/decks/{broken}/suggestions")).await;
@@ -362,7 +378,7 @@ async fn a_deck_from_a_url() {
     assert_eq!(st, StatusCode::CREATED, "{v}");
     assert_eq!(v["deck"]["name"], "Plargg Shifting Shadow");
     assert_eq!(v["deck"]["format"], "commander");
-    assert_eq!(v["deck"]["card_count"], 9, "the deck as made, with its cards");
+    assert_eq!(v["deck"]["card_count"], 7, "the deck as made, its 2 maybeboard cards considered, not counted");
     assert!(v["unknown"].as_array().unwrap().contains(&json!("Rugged Prairie")), "{v}");
     assert!(s.asked().last().unwrap().ends_with("/archidekt/4302529/"), "only the id was taken: {:?}", s.asked());
     let id = v["deck"]["id"].as_i64().unwrap();
@@ -375,6 +391,18 @@ async fn a_deck_from_a_url() {
     assert_eq!(card("Rugged Prairie")["card_id"], Value::Null, "kept as written");
     assert_eq!(card("Hedron Archive")["card_id"], "c-hedron-other", "the site's printing isn't in the card data: the card's own");
     assert_eq!(cards.iter().map(|c| c["quantity"].as_i64().unwrap()).sum::<i64>(), 9);
+    // The considered cards are neither missing, priced, nor checked
+    let deck = &d["detail"]["deck"];
+    assert_eq!((deck["card_count"].as_i64(), deck["missing_count"].as_i64()), (Some(7), Some(7)), "{deck}");
+    let legality = d["detail"]["legality"].to_string();
+    assert!(!legality.contains("Bottled Cloister"), "a considered card is not checked: {legality}");
+    assert!(legality.contains("2 card(s) in the side board are being considered"), "{legality}");
+    // A card both in the deck and considered is one copy, not two (singleton)
+    let (st, v) = s.send(Method::POST, &format!("/api/decks/{id}/cards"), json!({"card_name": "War Room", "quantity": 1, "board": "side"})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(!v["detail"]["legality"].to_string().contains("Too many copies of War Room"), "{}", v["detail"]["legality"]);
+    let (_, v) = s.send(Method::POST, &format!("/api/decks/{id}/cards"), json!({"card_name": "War Room", "quantity": 2, "board": "main"})).await;
+    assert!(v["detail"]["legality"].to_string().contains("Too many copies of War Room"), "the check still works: {}", v["detail"]["legality"]);
 
     // Into an existing deck, replacing it; the printing the site names is kept when it is the card
     Connection::open(s.data.join("cards_database.db"))
@@ -628,4 +656,23 @@ async fn a_deck_from_a_url_waits_for_a_backup_only_to_write() {
     drop(hold);
     let (st, v, _) = req.await.unwrap();
     assert_eq!(st, StatusCode::CREATED, "{v}");
+    let id = v["deck"]["id"].as_i64().unwrap();
+
+    // Both kinds of import into a deck wait for a backup too (the route is exempt from the gate)
+    let count = |s: &Server| -> i64 {
+        Connection::open(s.user_root().join("collection.db")).unwrap().query_row("SELECT COALESCE(SUM(quantity), 0) FROM deck_cards", [], |r| r.get(0)).unwrap()
+    };
+    for body in [json!({"url": "https://archidekt.com/decks/4302529"}), json!({"text": "3 Sol Ring"})] {
+        let before = count(&s);
+        let hold = s.state.maintenance.clone().write_owned().await;
+        let (app, cookie, uri) = (s.app.clone(), s.cookie.clone(), format!("/api/decks/{id}/import"));
+        let req = tokio::spawn(async move { call(&app, Method::POST, &uri, Some(&cookie), Some(body)).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(count(&s), before, "nothing written while the gate is held");
+        assert!(!req.is_finished());
+        drop(hold);
+        let (st, v, _) = req.await.unwrap();
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert!(count(&s) > before);
+    }
 }

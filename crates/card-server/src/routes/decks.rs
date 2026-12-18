@@ -64,7 +64,14 @@ pub async fn create_deck(
         (None, None) => "commander".into(),
     };
     let name = match (req.name.trim(), &site) {
-        ("", Some(site)) => site.name.chars().take(80).collect(),
+        ("", Some(site)) => {
+            // The site's name, cut to 80 bytes on a character boundary
+            let mut n = site.name.trim().to_string();
+            while n.len() > 80 {
+                n.pop();
+            }
+            if n.trim().is_empty() { "New deck".to_string() } else { n.trim().to_string() }
+        }
         (name, _) => name.to_string(),
     };
     let (entries, unknown) = match &site {

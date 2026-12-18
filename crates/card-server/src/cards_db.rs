@@ -444,6 +444,45 @@ impl CardsDb {
         out
     }
 
+    /// Cards of two-part names ("A // B") by their front face alone (lower case): adventure,
+    /// modal and transforming cards, which other sites (EDHREC) name by the front. One query.
+    pub fn lookup_by_front_names(&self, fronts: &[String]) -> HashMap<String, CardInfo> {
+        let mut out: HashMap<String, CardInfo> = HashMap::new();
+        let unique: Vec<String> = {
+            let mut seen = HashSet::new();
+            fronts
+                .iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                .collect()
+        };
+        if unique.is_empty() {
+            return out;
+        }
+        let Some(conn) = self.open_ro() else {
+            return out;
+        };
+        let cols = Self::select_cols(&conn);
+        for chunk in unique.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT {cols} FROM cards WHERE instr(name, ' // ') > 0
+                   AND LOWER(substr(name, 1, instr(name, ' // ') - 1)) IN ({placeholders})
+                 ORDER BY CASE WHEN COALESCE(image_uri,'') != '' THEN 0 ELSE 1 END, released_at DESC"
+            );
+            if let Ok(mut stmt) = conn.prepare(&sql) {
+                let vals: Vec<rusqlite::types::Value> = chunk.iter().map(|s| rusqlite::types::Value::Text(s.clone())).collect();
+                if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(vals), row_to_card) {
+                    for card in rows.flatten() {
+                        let key = card.name.split(" // ").next().unwrap_or(&card.name).to_ascii_lowercase();
+                        out.entry(key).or_insert(card);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn price_for_finish(card: &CardInfo, finish: &str) -> Option<f64> {
         match finish.to_ascii_lowercase().as_str() {
             "foil" => card.price_usd_foil.or(card.price_usd),

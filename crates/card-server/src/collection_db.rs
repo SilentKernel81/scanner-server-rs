@@ -1587,14 +1587,14 @@ impl CollectionDb {
     pub fn list_decks(&self, kind_filter: Option<&str>) -> Result<Vec<DeckSummary>, DbError> {
         let sql = if kind_filter.is_some() {
             "SELECT d.id, d.game, d.name, d.format, d.notes, d.cover, d.kind, d.exact_set,
-                    COALESCE((SELECT SUM(quantity) FROM deck_cards dc WHERE dc.deck_id = d.id), 0),
+                    COALESCE((SELECT SUM(quantity) FROM deck_cards dc WHERE dc.deck_id = d.id AND NOT (dc.board = 'side' AND LOWER(d.format) IN ('commander','edh','brawl','standardbrawl','historicbrawl','oathbreaker'))), 0),
                     d.created_at, d.updated_at
              FROM decks d
              WHERE d.kind = ?1
              ORDER BY d.updated_at DESC, d.id DESC"
         } else {
             "SELECT d.id, d.game, d.name, d.format, d.notes, d.cover, d.kind, d.exact_set,
-                    COALESCE((SELECT SUM(quantity) FROM deck_cards dc WHERE dc.deck_id = d.id), 0),
+                    COALESCE((SELECT SUM(quantity) FROM deck_cards dc WHERE dc.deck_id = d.id AND NOT (dc.board = 'side' AND LOWER(d.format) IN ('commander','edh','brawl','standardbrawl','historicbrawl','oathbreaker'))), 0),
                     d.created_at, d.updated_at
              FROM decks d
              ORDER BY d.updated_at DESC, d.id DESC"
@@ -1718,6 +1718,8 @@ impl CollectionDb {
                         .as_ref()
                         .and_then(|id| catalog.get(id))
                         .or_else(|| by_name.get(&c.card_name.to_ascii_lowercase()));
+                    // A commander deck's side board: cards being considered, not part of the deck
+                    let considered = c.board == "side" && crate::legality::is_commander_format(&d.format);
                     let mut owned = owned_map
                         .get(&c.card_name.to_ascii_lowercase())
                         .copied()
@@ -1727,8 +1729,10 @@ impl CollectionDb {
                         owned = owned.max(c.quantity);
                     }
                     let have = owned.min(c.quantity);
-                    owned_total += have;
-                    missing_total += (c.quantity - have).max(0);
+                    if !considered {
+                        owned_total += have;
+                        missing_total += (c.quantity - have).max(0);
+                    }
                     if let Some(info) = info {
                         for ch in info.color_identity.chars() {
                             match ch {
@@ -1740,7 +1744,7 @@ impl CollectionDb {
                                 _ => {}
                             }
                         }
-                        if include_prices && !is_arena {
+                        if include_prices && !is_arena && !considered {
                             if let Some(p) = info.price_usd {
                                 val_total += p * c.quantity as f64;
                             }
@@ -1832,7 +1836,7 @@ impl CollectionDb {
             .conn
             .query_row(
                 "SELECT d.id, d.game, d.name, d.format, d.notes, d.cover, d.kind, d.exact_set,
-                        COALESCE((SELECT SUM(quantity) FROM deck_cards dc WHERE dc.deck_id = d.id), 0),
+                        COALESCE((SELECT SUM(quantity) FROM deck_cards dc WHERE dc.deck_id = d.id AND NOT (dc.board = 'side' AND LOWER(d.format) IN ('commander','edh','brawl','standardbrawl','historicbrawl','oathbreaker'))), 0),
                         d.created_at, d.updated_at
                  FROM decks d WHERE d.id = ?1",
                 params![deck_id],
@@ -1997,9 +2001,13 @@ impl CollectionDb {
                 .get(&c.card_name.to_ascii_lowercase())
                 .map(|uses| uses.iter().filter(|u| u.deck_id != deck_id).cloned().collect())
                 .unwrap_or_default();
+            // A commander deck's side board: cards being considered, not part of the deck
+            let considered = c.board == "side" && crate::legality::is_commander_format(&deck.format);
             let have = c.owned_quantity.min(c.quantity);
-            owned_total += have;
-            missing_total += (c.quantity - have).max(0);
+            if !considered {
+                owned_total += have;
+                missing_total += (c.quantity - have).max(0);
+            }
 
             if let Some(info) = info {
                 if !info.image_uri.is_empty() {
@@ -2051,7 +2059,7 @@ impl CollectionDb {
                 }
                 if show_prices {
                     c.price_usd = info.price_usd;
-                    if let Some(p) = info.price_usd {
+                    if let (Some(p), false) = (info.price_usd, considered) {
                         total_val += p * c.quantity as f64;
                     }
                 }
@@ -2338,7 +2346,8 @@ impl CollectionDb {
         let mut out = String::new();
         let kind_low = kind.to_ascii_lowercase();
         if kind_low == "buylist" {
-            for c in &detail.cards {
+            let commander = crate::legality::is_commander_format(&detail.deck.format);
+            for c in detail.cards.iter().filter(|c| !(commander && c.board == "side")) {
                 let missing = (c.quantity - c.owned_quantity).max(0);
                 if missing > 0 {
                     out.push_str(&format!("{missing} {}\n", c.card_name));

@@ -112,6 +112,9 @@ pub fn check_deck_legality(
             .or_else(|| catalog_by_name.get(&c.card_name.to_ascii_lowercase()))
     };
 
+    // A commander deck's side board holds cards being considered: not part of the deck, so
+    // neither counted nor checked (legacy's "considering" list)
+    let considered = |c: &DeckCardItem| is_commander && c.board == "side";
     for c in cards {
         match c.board.as_str() {
             "commander" => {
@@ -124,6 +127,9 @@ pub fn check_deck_legality(
             }
             "side" => side_count += c.quantity,
             _ => main_count += c.quantity,
+        }
+        if considered(c) {
+            continue;
         }
         *total_by_name
             .entry(c.card_name.to_ascii_lowercase())
@@ -143,7 +149,7 @@ pub fn check_deck_legality(
                 issues.push(format!("Commander deck must be exactly 100 cards (currently {total_main})"));
             }
             if side_count > 0 {
-                warnings.push(format!("Commander has no sideboard ({side_count} card(s) in sideboard)"));
+                warnings.push(format!("{side_count} card(s) in the side board are being considered: not part of the deck"));
             }
         }
         "brawl" => {
@@ -167,7 +173,7 @@ pub fn check_deck_legality(
 
     // 2. Per-card copy limits, color identity & banned/restricted checks
     let mut checked_names: HashSet<String> = HashSet::new();
-    for c in cards {
+    for c in cards.iter().filter(|c| !considered(c)) {
         let low = c.card_name.to_ascii_lowercase();
         if !checked_names.insert(low.clone()) {
             continue;

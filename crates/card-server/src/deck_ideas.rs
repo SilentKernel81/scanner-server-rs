@@ -26,13 +26,20 @@ pub fn by_front(owned: &HashMap<String, i64>) -> HashMap<String, i64> {
     out
 }
 
-/// The card data's card for each name (the full name, else its front face): one query.
+/// The card data's card for each name, keyed by [`front_key`]: by the full name, then (for
+/// the names not found) as the front face of a two-part card. EDHREC names adventure, modal and
+/// transforming cards by their front alone (226 of 9,177 names in the old server's cached pages).
 pub fn cards_by_names(cards_db: &CardsDb, names: &[String]) -> HashMap<String, CardInfo> {
-    let mut wanted: Vec<String> = names.to_vec();
-    wanted.extend(names.iter().filter(|n| n.contains(" // ")).map(|n| n.split(" // ").next().unwrap_or(n).to_string()));
-    let found = cards_db.lookup_by_names(&wanted);
     let mut out = HashMap::new();
-    for card in found.into_values() {
+    for card in cards_db.lookup_by_names(names).into_values() {
+        out.entry(front_key(&card.name)).or_insert(card);
+    }
+    let fronts: Vec<String> = names
+        .iter()
+        .filter(|n| !out.contains_key(&front_key(n)))
+        .map(|n| n.split(" // ").next().unwrap_or(n).to_string())
+        .collect();
+    for card in cards_db.lookup_by_front_names(&fronts).into_values() {
         out.entry(front_key(&card.name)).or_insert(card);
     }
     out
