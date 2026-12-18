@@ -47,8 +47,9 @@ pub fn write(format: &str, rows: &[CsvRow]) -> String {
         "moxfield" => {
             out.push_str("Count,Tradelist Count,Name,Edition,Condition,Language,Foil,Tags,Last Modified,Collector Number,Alter,Proxy,Purchase Price\n");
             for i in rows {
+                // A surge foil (legacy's finish, kept in an adopted others.db) is a foil
                 let foil = match i.finish.as_str() {
-                    "foil" => "foil",
+                    "foil" | "surge" => "foil",
                     "etched" => "etched",
                     _ => "",
                 };
@@ -70,7 +71,7 @@ pub fn write(format: &str, rows: &[CsvRow]) -> String {
             out.push_str("Quantity,Name,Finish,Condition,Date Added,Language,Purchase Price,Tags,Edition Name,Edition Code,Collector Number,Scryfall ID\n");
             for i in rows {
                 let fin = match i.finish.as_str() {
-                    "foil" => "Foil",
+                    "foil" | "surge" => "Foil",
                     "etched" => "Etched",
                     _ => "Normal",
                 };

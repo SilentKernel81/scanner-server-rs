@@ -39,14 +39,21 @@ pub struct ImportReq {
 pub async fn import(
     State(st): State<AppState>,
     auth: AuthUser,
-    Json(req): Json<ImportReq>,
+    Json(mut req): Json<ImportReq>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let filename = req.filename.trim();
+    let filename = req.filename.trim().to_string();
+    let filename = filename.as_str();
     if !filename.is_empty() && !filename.to_ascii_lowercase().ends_with(".csv") {
         return Err(ApiError::bad_request("Only CSV files are supported"));
     }
-    let source = prices::active_price_source(&st.db);
-    let read = others::read_collection_file(&req.csv, &st.cards_db, &st.shop_prices, source.id)?;
+    // Read (a pass over the card data) on a blocking thread and without the maintenance gate:
+    // a backup waiting for the gate is not held up by a big file; only the write takes it
+    let source = prices::active_price_source(&st.db).id;
+    let (cards_db, shops) = (st.cards_db.clone(), st.shop_prices.clone());
+    let csv = std::mem::take(&mut req.csv);
+    let read = tokio::task::spawn_blocking(move || others::read_collection_file(&csv, &cards_db, &shops, source))
+        .await
+        .map_err(|e| ApiError::bad_request(format!("The file could not be read: {e}")))??;
     if req.replace && read.rejected > 0 {
         let shown: Vec<&str> = read.left_out.iter().take(5).map(String::as_str).collect();
         return Err(ApiError::bad_request(format!(
@@ -66,6 +73,7 @@ pub async fn import(
             if shown.is_empty() { String::new() } else { format!(" (not found in the card data: {})", shown.join(", ")) }
         )));
     }
+    let _writing = crate::maintenance::writing(&st).await;
     let db = open(&auth)?;
     let done = db.import_collection(&req.name, read.cards, read.format, filename, req.replace)?;
     if !read.left_out.is_empty() {

@@ -488,6 +488,10 @@ fn a_legacy_others_db_opens_as_it_is() {
     assert_eq!((total, cards[0].name.as_str(), cards[0].key()), (1, "Rare Thing", "abc|near mint|surge".to_string()));
     let list = db.buy_list().unwrap();
     assert_eq!((list[0].name.as_str(), list[0].price, list[0].most), ("Rare Thing", 30.0, Some(1)));
+    // A surge foil exports as a foil (Moxfield and Archidekt have no surge)
+    let mox = card_server::others::buy_list_file(&list, "moxfield");
+    assert!(mox.contains(",Near Mint,English,foil,"), "{mox}");
+    assert!(card_server::others::buy_list_file(&list, "archidekt").contains("1,Rare Thing,Foil,"));
     // The same card bought again merges with the legacy row (same key)
     db.buy(1, &[(1, 1)]).unwrap();
     assert_eq!(db.buy_list().unwrap().len(), 1);

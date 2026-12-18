@@ -2961,6 +2961,8 @@ impl CollectionDb {
                 tags: input.tags.clone(),
             };
             let inv = self.add_inventory(&add, cards_db)?;
+            // The reviewed scan is this copy's scan (the sale picture shows it)
+            self.link_capture(inv.id, &rev.capture_file, &rev.station_id, &rev.capture_id)?;
             (Some(inv), None)
         };
 

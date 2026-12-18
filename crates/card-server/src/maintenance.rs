@@ -20,7 +20,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 pub const EXCLUSIVE_WAIT: Duration = Duration::from_secs(60);
 
 /// Routes the gate leaves alone: those that take the lock themselves (the restores, the
-/// station upload), and the picture index import (it never touches a user's data; its own
+/// station upload, the import of someone's collection file: read without it, written with it),
+/// and the picture index import (it never touches a user's data; its own
 /// guard keeps index builds out).
 fn exempt(method: &Method, path: &str) -> bool {
     if *method != Method::POST {
@@ -32,6 +33,7 @@ fn exempt(method: &Method, path: &str) -> bool {
         ["", "api", "backups", _, "restore"] => true,
         ["", "api", "stations", _, "captures"] => true,
         ["", "api", "admin", "index", "import"] => true,
+        ["", "api", "others", "import"] => true,
         _ => false,
     }
 }

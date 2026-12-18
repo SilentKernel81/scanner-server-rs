@@ -500,7 +500,7 @@ const APP_HTML: &str = r#"<!doctype html>
                   <option value="skip">Skip Duplicate</option>
                   <option value="pause">Pause Auto-Capture</option>
                 </select>
-                <label class="muted" title="Automatically delete old committed capture photos after N days (0 keeps forever)">Keep photos
+                <label class="muted" title="Delete capture photos after N days, except the scans of cards in your collection (a sale picture shows them; they go when the card does). 0 keeps every photo.">Keep photos
                   <input type="number" id="pref-ret-days" min="0" max="3650" value="30" style="width:62px">d
                 </label>
               </div>

@@ -591,3 +591,52 @@ async fn captures_pause_for_a_backup_and_never_hold_one_back() {
     assert!(granted, "a capture waiting for its answer held a backup back");
     assert_eq!(st, StatusCode::ACCEPTED);
 }
+
+/// Phase 6: a capture added to the collection is that copy's scan (the sale picture shows it),
+/// whether it went straight in (staging off) or through review. Needs a real card picture and
+/// the OCR models (skipped without them).
+#[tokio::test]
+async fn a_capture_added_to_the_collection_is_linked_to_its_entry() {
+    let fixture = std::path::Path::new("/home/fsibinel/Projects/scanner-server/brag-output/work/card.jpg");
+    if !(fixture.is_file()
+        && card_ocr::find_bundle(None).is_some()
+        && card_cv::ort_loader::find_ort_dylib().is_some())
+    {
+        eprintln!("skipped: no real card picture or OCR models here");
+        return;
+    }
+    let jpg = std::fs::read(fixture).unwrap();
+    let s = Server::start("cap-link").await;
+    let (st, v) = call_json(&s.app, Method::PATCH, "/api/scan/prefs", &s.cookie, json!({"staging_mode": false})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let t0 = 1_800_000_000_000_i64;
+
+    // Straight in
+    let (_, a) = s.upload_taken("desk-1", "link-1", &jpg, t0).await;
+    assert_eq!(a["status"], "added", "{a}");
+    let cdb = s.admin_collection();
+    let (entry, card_id): (i64, String) = rusqlite::Connection::open(
+        s.state.user_store(&s.state.db.find_user_by_username("admin").unwrap().unwrap().user.id).unwrap().collection_db(),
+    )
+    .unwrap()
+    .query_row("SELECT id, card_id FROM inventory LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+    .unwrap();
+    assert_eq!(cdb.entry_captures(entry).len(), 1, "the direct add links its scan");
+
+    // Taken twice faster than a drop: held for review, then approved into the collection
+    let (_, b) = s.upload_taken("desk-1", "link-2", &jpg, t0 + 300).await;
+    assert_eq!(b["status"], "review", "{b}");
+    let review = s.scan_state().await["review"][0].clone();
+    let (st, v) = call_json(
+        &s.app,
+        Method::POST,
+        &format!("/api/review/{}/approve", review["id"]),
+        &s.cookie,
+        json!({"card_id": card_id}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let scans = cdb.entry_captures(entry);
+    assert_eq!(scans.len(), 2, "the approved review links its scan too: {scans:?}");
+    assert_eq!(scans[0], review["capture_file"].as_str().unwrap(), "newest first");
+}

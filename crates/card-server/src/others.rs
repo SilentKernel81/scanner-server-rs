@@ -9,7 +9,7 @@
 //! so deleting an imported collection never changes either.
 
 use crate::card_csv::{self, CsvRow};
-use crate::cards_db::{search_key, CardInfo, CardsDb};
+use crate::cards_db::{search_key, CardsDb};
 use crate::collection_db::parse_csv_rows;
 use crate::db::DbError;
 use crate::prices::{price_for_source, ShopPricesDb};
@@ -652,36 +652,94 @@ fn finish_of(row: &HashMap<&str, &str>, cols: &Columns) -> Option<&'static str> 
     })
 }
 
-/// The card a row names: by the file's Scryfall id, then by set code + collector number as
-/// written, then written another way ("007" for 7), then by the exact name - each taken only
-/// when it is the card the row names (legacy `_collection_rows`). `.1`: found by name only.
-fn find_card(cards_db: &CardsDb, name: &str, id: &str, set: &str, number: &str) -> Option<(CardInfo, bool)> {
-    let front = |n: &str| search_key(n.split(" // ").next().unwrap_or(n));
-    let wanted = front(name);
-    let same = |c: &CardInfo| front(&c.name) == wanted;
-    if !id.is_empty() {
-        if let Some(c) = cards_db.get_by_id(id).filter(|c| same(c)) {
-            return Some((c, false));
+/// What finding a file's cards needs from the card data, read once per file: the card data has
+/// no index on set, number or name, so a lookup per row scanned the whole table (6,400 rows took
+/// five minutes). One pass over the light columns, then the cards found fetched by id.
+struct Catalog {
+    /// id -> the front face's search key (the name guard)
+    front_of: HashMap<String, String>,
+    /// (set, number), both lower case -> id
+    by_set_number: HashMap<(String, String), String>,
+    /// the full name's or the front face's search key -> (released, id), the newest printing
+    by_name: HashMap<String, (String, String)>,
+}
+
+fn front_key(name: &str) -> String {
+    search_key(name.split(" // ").next().unwrap_or(name))
+}
+
+impl Catalog {
+    fn read(cards_db: &CardsDb) -> Catalog {
+        let mut cat = Catalog { front_of: HashMap::new(), by_set_number: HashMap::new(), by_name: HashMap::new() };
+        let Ok(conn) = Connection::open_with_flags(
+            cards_db.path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) else {
+            return cat;
+        };
+        let Ok(mut st) = conn.prepare(
+            "SELECT id, name, LOWER(COALESCE(set_code,'')), LOWER(COALESCE(collector_number,'')), COALESCE(released_at,'') FROM cards",
+        ) else {
+            return cat;
+        };
+        let Ok(rows) = st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+        }) else {
+            return cat;
+        };
+        for (id, name, set, number, released) in rows.flatten() {
+            let front = front_key(&name);
+            for key in [search_key(&name), front.clone()] {
+                let newer = cat.by_name.get(&key).is_none_or(|(r, _)| released > *r);
+                if newer {
+                    cat.by_name.insert(key, (released.clone(), id.clone()));
+                }
+            }
+            cat.by_set_number.entry((set, number)).or_insert_with(|| id.clone());
+            cat.front_of.insert(id, front);
         }
+        cat
     }
-    if !set.is_empty() && !number.is_empty() {
-        if let Some(c) = cards_db.printing_named_by_line(set, number).filter(|c| same(c)) {
-            return Some((c, false));
+
+    /// The card a row names: by the file's Scryfall id, then by set code + collector number as
+    /// written, then written another way ("007" for 7), then by the name - each taken only when
+    /// it is the card the row names (legacy `_collection_rows`).
+    fn find(&self, name: &str, id: &str, set: &str, number: &str) -> Option<String> {
+        let wanted = front_key(name);
+        let same = |id: &str| self.front_of.get(id).is_some_and(|f| *f == wanted);
+        if !id.is_empty() && same(id) {
+            return Some(id.to_string());
         }
-        if let Some(c) = cards_db.get_by_set_number(set, number).filter(|c| same(c)) {
-            return Some((c, false));
+        if !set.is_empty() && !number.is_empty() {
+            let set = set.to_lowercase();
+            let number = number.to_lowercase();
+            let stripped = number.trim_start_matches('0');
+            let stripped = if stripped.is_empty() { "0" } else { stripped };
+            for n in [number.as_str(), stripped] {
+                if let Some(found) = self.by_set_number.get(&(set.clone(), n.to_string())).filter(|f| same(f)) {
+                    return Some(found.clone());
+                }
+            }
         }
+        [search_key(name), wanted.clone()]
+            .iter()
+            .find_map(|k| self.by_name.get(k))
+            .map(|(_, id)| id.clone())
+            .filter(|id| same(id))
     }
-    let by_name = cards_db.get_printings_by_name(name, 1).into_iter().next().filter(|c| same(c));
-    let by_name = by_name.or_else(|| {
-        // A double-faced card written by its front face only
-        let front_only = name.split(" // ").next().unwrap_or(name).trim().to_string();
-        cards_db
-            .search(&front_only, None, 5)
-            .into_iter()
-            .find(|c| same(c))
-    });
-    by_name.map(|c| (c, true))
+}
+
+/// A row of the file, read; its card still to be found.
+struct Row {
+    name: String,
+    id: String,
+    set: String,
+    number: String,
+    quantity: i64,
+    condition: String,
+    finish: &'static str,
+    /// This app's own row: kept as written when its card isn't in the card data.
+    written: Option<NewCard>,
 }
 
 /// Read a collection file of any program this server knows: its own export (both the legacy
@@ -702,10 +760,9 @@ pub fn read_collection_file(
             "The columns of this file are not those of a Moxfield, ManaBox, Archidekt or Card Scanner CSV",
         ));
     };
-    let mut out = ReadFile { format: cols.format, cards: Vec::new(), left_out: Vec::new(), rejected: 0 };
     let mut unnamed = 0usize;
     let mut unreadable = 0usize;
-    let mut found_cards: Vec<(usize, CardInfo)> = Vec::new();
+    let mut read: Vec<Row> = Vec::new();
     for raw in rows.iter().skip(1) {
         let row: HashMap<&str, &str> = header.iter().map(String::as_str).zip(raw.iter().map(String::as_str)).collect();
         let get = |c: &str| row.get(c).map(|s| s.trim()).unwrap_or("");
@@ -722,67 +779,79 @@ pub fn read_collection_file(
         };
         let quantity = get(cols.count).parse::<f64>().ok().map(|q| q as i64).filter(|q| *q > 0).unwrap_or(1);
         let id = if row.contains_key("scryfall id") { get("scryfall id") } else { get("card id") };
-        let set = get(cols.set);
-        let number = get(cols.number);
         let condition = if cols.own {
             let c = get("condition");
             if c.is_empty() { "Near Mint".to_string() } else { c.to_string() }
         } else {
             condition_of(get("condition")).to_string()
         };
-        match find_card(cards_db, name, id, set, number) {
-            Some((card, _by_name)) => {
-                found_cards.push((out.cards.len(), card.clone()));
-                out.cards.push(NewCard {
-                    card_id: Some(card.id.clone()),
-                    card_name: card.name.clone(),
-                    set_name: card.set_name.clone(),
-                    set_code: Some(card.set_code.clone()),
-                    card_number: card.collector_number.clone(),
-                    rarity: card.rarity.clone(),
-                    type_line: card.type_line.clone(),
-                    mana_cost: card.mana_cost.clone(),
-                    colors: card.colors.clone(),
-                    color_identity: card.color_identity.clone(),
-                    price_usd: 0.0,
-                    quantity,
-                    condition,
-                    finish: finish.to_string(),
-                });
+        let set_name = if get("set").is_empty() { get("set name") } else { get("set") };
+        let written = (cols.own && !set_name.is_empty()).then(|| {
+            let price_text = [get("price (usd)"), get("price (eur)"), get("price usd")]
+                .into_iter()
+                .find(|s| !s.is_empty())
+                .unwrap_or("0");
+            NewCard {
+                card_id: Some(id.to_string()).filter(|s| !s.is_empty()),
+                card_name: name.to_string(),
+                set_name: set_name.to_string(),
+                set_code: Some(get(cols.set).to_string()).filter(|s| !s.is_empty()),
+                card_number: get(cols.number).to_string(),
+                rarity: get("rarity").to_string(),
+                type_line: get("type").to_string(),
+                mana_cost: get("mana cost").to_string(),
+                colors: get("colors").to_string(),
+                color_identity: get("color identity").to_string(),
+                price_usd: price_text.replace(['$', '€', ','], "").trim().parse::<f64>().unwrap_or(0.0),
+                quantity,
+                condition: condition.clone(),
+                finish: finish.to_string(),
             }
-            None if cols.own && !get("set").is_empty() || cols.own && !get("set name").is_empty() => {
-                // This app's own row, its card not in the card data: kept as the file says
-                let price_text = [get("price (usd)"), get("price (eur)"), get("price usd")]
-                    .into_iter()
-                    .find(|s| !s.is_empty())
-                    .unwrap_or("0");
-                let price = price_text.replace(['$', '€', ','], "").trim().parse::<f64>().unwrap_or(0.0);
-                out.cards.push(NewCard {
-                    card_id: Some(id.to_string()).filter(|s| !s.is_empty()),
-                    card_name: name.to_string(),
-                    set_name: if get("set").is_empty() { get("set name") } else { get("set") }.to_string(),
-                    set_code: Some(set.to_string()).filter(|s| !s.is_empty()),
-                    card_number: number.to_string(),
-                    rarity: get("rarity").to_string(),
-                    type_line: get("type").to_string(),
-                    mana_cost: get("mana cost").to_string(),
-                    colors: get("colors").to_string(),
-                    color_identity: get("color identity").to_string(),
-                    price_usd: price,
-                    quantity,
-                    condition,
-                    finish: finish.to_string(),
-                });
-            }
-            None => out.left_out.push(name.to_string()),
-        }
+        });
+        read.push(Row {
+            name: name.to_string(),
+            id: id.to_string(),
+            set: get(cols.set).to_string(),
+            number: get(cols.number).to_string(),
+            quantity,
+            condition,
+            finish,
+            written,
+        });
     }
-    // The prices as the collection shows them (the price source chosen)
-    let ids: Vec<String> = found_cards.iter().map(|(_, c)| c.id.clone()).collect();
+
+    let catalog = Catalog::read(cards_db);
+    let found: Vec<Option<String>> = read.iter().map(|r| catalog.find(&r.name, &r.id, &r.set, &r.number)).collect();
+    drop(catalog);
+    let ids: Vec<String> = found.iter().flatten().cloned().collect();
+    let cards = cards_db.lookup_many(&ids);
     let shop_rows = shops.lookup_many(&ids);
-    for (i, card) in found_cards {
-        let c = &mut out.cards[i];
-        c.price_usd = price_for_source(&card, shop_rows.get(&card.id), price_source, &c.finish).unwrap_or(0.0);
+
+    let mut out = ReadFile { format: cols.format, cards: Vec::new(), left_out: Vec::new(), rejected: 0 };
+    for (row, id) in read.into_iter().zip(found) {
+        match id.and_then(|id| cards.get(&id)) {
+            Some(card) => out.cards.push(NewCard {
+                card_id: Some(card.id.clone()),
+                card_name: card.name.clone(),
+                set_name: card.set_name.clone(),
+                set_code: Some(card.set_code.clone()),
+                card_number: card.collector_number.clone(),
+                rarity: card.rarity.clone(),
+                type_line: card.type_line.clone(),
+                mana_cost: card.mana_cost.clone(),
+                colors: card.colors.clone(),
+                color_identity: card.color_identity.clone(),
+                // The price as the collection shows it (the price source chosen)
+                price_usd: price_for_source(card, shop_rows.get(&card.id), price_source, row.finish).unwrap_or(0.0),
+                quantity: row.quantity,
+                condition: row.condition,
+                finish: row.finish.to_string(),
+            }),
+            None => match row.written {
+                Some(written) => out.cards.push(written),
+                None => out.left_out.push(row.name),
+            },
+        }
     }
     let not_found = out.left_out.len();
     if unnamed > 0 {
