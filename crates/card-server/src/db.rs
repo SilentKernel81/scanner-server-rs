@@ -1124,29 +1124,53 @@ impl ServerDb {
         Ok(Some(st))
     }
 
-    /// Give a station a name of the server's (kept over the name its hello says).
+    /// Give a station a name of the server's (kept over the name its hello says), or, with an
+    /// empty name, give the naming back to the station (its next hello or capture names it).
     pub fn rename_station(&self, station_id: &str, name: &str) -> Result<(), DbError> {
         let conn = self.conn.lock().unwrap();
-        let changed = conn.execute(
-            "UPDATE stations SET name = ?1, settings_json = json_set(settings_json, '$.renamed', json('true'))
-             WHERE id = ?2",
-            params![name, station_id],
-        )?;
+        let changed = if name.is_empty() {
+            conn.execute(
+                "UPDATE stations SET settings_json = json_remove(settings_json, '$.renamed') WHERE id = ?1",
+                params![station_id],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE stations SET name = ?1, settings_json = json_set(settings_json, '$.renamed', json('true'))
+                 WHERE id = ?2",
+                params![name, station_id],
+            )?
+        };
         if changed == 0 {
             return Err(DbError::NotFound);
         }
         Ok(())
     }
 
-    /// Forget a station: its record only. Cards it scanned stay where they are (in each
-    /// workspace's tray and review queue, whoever's they are), and so do the records of its
-    /// captures (pruned with age): a station that comes back keeps counting from where it was.
+    /// Forget a station: its record and the records of its captures. The cards it scanned stay
+    /// where they are (in each workspace's tray and review queue, whoever's they are). The
+    /// capture records must go: they name the workspace each capture went to, and whoever
+    /// registers this station id next (any valid token can) must not follow, nor delete, those
+    /// cards through them. Its capture counter stays: numbers are never handed out twice.
+    /// Refused while a capture of it is still waiting to be read (it would land after).
     pub fn forget_station(&self, station_id: &str) -> Result<(), DbError> {
-        let conn = self.conn.lock().unwrap();
-        let changed = conn.execute("DELETE FROM stations WHERE id = ?1", params![station_id])?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let queued: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM pending_captures WHERE station_id = ?1",
+            params![station_id],
+            |r| r.get(0),
+        )?;
+        if queued > 0 {
+            return Err(DbError::Conflict(format!(
+                "{queued} capture(s) of this station are still being read: try again in a moment"
+            )));
+        }
+        let changed = tx.execute("DELETE FROM stations WHERE id = ?1", params![station_id])?;
         if changed == 0 {
             return Err(DbError::NotFound);
         }
+        tx.execute("DELETE FROM station_captures WHERE station_id = ?1", params![station_id])?;
+        tx.commit()?;
         Ok(())
     }
 

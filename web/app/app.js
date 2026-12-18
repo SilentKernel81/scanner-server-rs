@@ -3327,11 +3327,11 @@ async function loadAdminUsers() {
 }
 
 async function renameStation(id, current) {
-  const name = prompt('New name for this station', current || '');
-  if (name == null || !name.trim()) return false;
+  const name = prompt('New name for this station (leave empty to use the name the station gives itself)', current || '');
+  if (name == null) return false;
   try {
     await api(`/api/stations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) });
-    toast('Station renamed');
+    toast(name.trim() ? 'Station renamed' : 'The station names itself again (at its next connection)');
     return true;
   } catch (e) { toast(e.message, true); return false; }
 }

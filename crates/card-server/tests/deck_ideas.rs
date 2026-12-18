@@ -740,7 +740,13 @@ async fn printed_precons_and_owning_one() {
     let (st, _) = s.get("/api/precons/..%2Fsecret").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
-    // I own it: nothing written while a backup holds the gate (MTGJSON is asked meanwhile)
+    // I own it: nothing written while a backup holds the gate, MTGJSON asked meanwhile (the
+    // deck's page dropped from the cache, so it must be asked again)
+    Connection::open(s.data.join("web_cache.db"))
+        .unwrap()
+        .execute("DELETE FROM web_cache WHERE url LIKE '%/decks/FirstFlight_SCD.json'", [])
+        .unwrap();
+    let asked_before = s.asked().iter().filter(|u| u.ends_with("/mtgjson/decks/FirstFlight_SCD.json")).count();
     let hold = s.state.maintenance.clone().write_owned().await;
     let (app, cookie) = (s.app.clone(), s.cookie.clone());
     let req = tokio::spawn(async move {
@@ -751,6 +757,11 @@ async fn printed_precons_and_owning_one() {
         Connection::open(s.user_root().join("collection.db")).unwrap().query_row("SELECT COALESCE(SUM(quantity), 0) FROM inventory", [], |r| r.get(0)).unwrap()
     };
     assert_eq!(copies(&s), 1, "nothing written while the gate is held");
+    assert_eq!(
+        s.asked().iter().filter(|u| u.ends_with("/mtgjson/decks/FirstFlight_SCD.json")).count(),
+        asked_before + 1,
+        "MTGJSON is asked while the gate is held"
+    );
     assert!(!req.is_finished());
     drop(hold);
     let (st, v, _) = req.await.unwrap();

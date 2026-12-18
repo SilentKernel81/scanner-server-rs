@@ -6,7 +6,7 @@
 //! - share links show scans only when the owner chose so, only collection scans, only to a
 //!   link that includes the collection;
 //! - a station renamed keeps its name over the one it sends; who can rename / forget; a
-//!   forgotten station's cards stay.
+//!   forgotten station's cards stay, and whoever registers its id next can't reach them.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -398,8 +398,16 @@ async fn stations_are_renamed_and_forgotten() {
     s.upload("desk-1", "cap-b", "Desk").await;
     let (_, list) = s.get("/api/stations").await;
     assert_eq!(list["stations"][0]["name"], "Sorting table");
-    let (st, _) = s.send(Method::PATCH, "/api/stations/desk-1", json!({"name": "  "})).await;
+    let (st, _) = s.send(Method::PATCH, "/api/stations/desk-1", json!({"name": "x".repeat(61)})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // An empty name gives the naming back to the station: its next capture names it
+    let (st, _) = s.send(Method::PATCH, "/api/stations/desk-1", json!({"name": "  "})).await;
+    assert_eq!(st, StatusCode::OK);
+    s.upload("desk-1", "cap-b2", "Desk").await;
+    let (_, list) = s.get("/api/stations").await;
+    assert_eq!(list["stations"][0]["name"], "Desk");
+    let (st, _) = s.send(Method::PATCH, "/api/stations/desk-1", json!({"name": "Sorting table"})).await;
+    assert_eq!(st, StatusCode::OK);
 
     // Another user: someone's personal station is not theirs to find; a shared one is an admin's
     let (st, v) = s
@@ -419,7 +427,19 @@ async fn stations_are_renamed_and_forgotten() {
 
     // Forgotten: off the list; the cards it scanned stay where they are
     let waiting = s.review().await.len();
-    assert_eq!(waiting, 2);
+    assert_eq!(waiting, 3);
+    // Not while a capture of it is still being read
+    let admin = s.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+    let server_db = rusqlite::Connection::open(s.dir.join("server.db")).unwrap();
+    server_db
+        .execute(
+            "INSERT INTO pending_captures (user_id, station_id, capture_id, file, created_at) VALUES (?1, 'desk-1', 'queued', 'queued.jpg', 0)",
+            [&admin.id],
+        )
+        .unwrap();
+    let (st, v) = s.send(Method::DELETE, "/api/stations/desk-1", json!({})).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    server_db.execute("DELETE FROM pending_captures WHERE capture_id = 'queued'", []).unwrap();
     let (st, v) = s.send(Method::DELETE, "/api/stations/desk-1", json!({})).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let (_, list) = s.get("/api/stations").await;
@@ -431,4 +451,85 @@ async fn stations_are_renamed_and_forgotten() {
     s.upload("desk-1", "cap-c", "Desk again").await;
     let (_, list) = s.get("/api/stations").await;
     assert!(list["stations"].as_array().unwrap().iter().any(|x| x["id"] == "desk-1" && x["name"] == "Desk again"));
+}
+
+#[tokio::test]
+async fn a_forgotten_station_id_gives_nobody_the_old_cards() {
+    let s = Server::start("p8-forget-reuse").await;
+    // Bob, with a station token of his own
+    let (st, v) = s
+        .send(Method::POST, "/api/admin/users", json!({"username": "bob", "display_name": "Bob", "password": "bobpassword123", "role": "member"}))
+        .await;
+    assert!(st.is_success(), "{v}");
+    let bob = login(&s.app, "bob", "bobpassword123").await;
+    let (st, tok) = call_json(&s.app, Method::POST, "/api/station-tokens", &bob, json!({"label": "Bob's", "shared": false})).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let bob_token = tok["token"].as_str().unwrap().to_string();
+
+    for (station, shared) in [("desk-1", false), ("club-1", true)] {
+        // The admin's card from this station waits in review; the station is forgotten
+        let n = if shared {
+            s.state.db.upsert_station(station, "Club", None).unwrap();
+            let (st, _) = s.send(Method::POST, &format!("/api/stations/{station}/claim"), json!({})).await;
+            assert_eq!(st, StatusCode::OK);
+            let (st, tok) = s.send(Method::POST, "/api/station-tokens", json!({"label": "Club", "shared": true})).await;
+            assert_eq!(st, StatusCode::CREATED);
+            let shared_token = tok["token"].as_str().unwrap().to_string();
+            let a = upload_with(&s, station, "old-cap", "Club", &shared_token).await;
+            a["capture"].as_i64().unwrap()
+        } else {
+            s.upload(station, "old-cap", "Desk").await["capture"].as_i64().unwrap()
+        };
+        let waiting = s.review().await.len();
+        assert!(waiting >= 1);
+        let (st, v) = s.send(Method::DELETE, &format!("/api/stations/{station}"), json!({})).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+
+        // Bob's station takes the id: the old capture is no longer on record for anyone
+        upload_with(&s, station, "bob-cap", "Bob's desk", &bob_token).await;
+        let sync = format!("/api/stations/{station}/captures/{n}/sync");
+        let (st, _) = call(&s.app, Method::DELETE, &sync, &[("X-Station-Token", &bob_token)], Body::empty()).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{station}: the old capture's record is gone");
+        let (st, _) = call(&s.app, Method::GET, &format!("/api/stations/{station}/captures/{n}"), &[("X-Station-Token", &bob_token)], Body::empty()).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        // Sending the old capture id again is a new capture of Bob's, not the admin's answer
+        let again = upload_with(&s, station, "old-cap", "Bob's desk", &bob_token).await;
+        assert_ne!(again["capture"].as_i64(), Some(n), "{again}");
+        assert_eq!(s.review().await.len(), waiting, "{station}: the admin's cards are untouched");
+        // Bob's queue holds his own two captures of each round, nothing of the admin's
+        let (_, bob_state) = call(&s.app, Method::GET, "/api/scan/state", &[("cookie", &bob)], Body::empty()).await;
+        let rounds = if shared { 2 } else { 1 };
+        assert_eq!(bob_state["review"].as_array().unwrap().len(), 2 * rounds, "{bob_state}");
+    }
+}
+
+async fn upload_with(s: &Server, station: &str, capture_id: &str, name: &str, token: &str) -> Value {
+    let img = image::RgbImage::from_pixel(32, 44, image::Rgb([90, 30, 60]));
+    let mut jpg = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg)
+        .unwrap();
+    let b = "----phase8reuse";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"wait\"\r\n\r\n10\r\n\
+             --{b}\r\nContent-Disposition: form-data; name=\"capture_id\"\r\n\r\n{capture_id}\r\n\
+             --{b}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n{name}\r\n\
+             --{b}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"card.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&jpg);
+    body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+    let (st, v) = call(
+        &s.app,
+        Method::POST,
+        &format!("/api/stations/{station}/captures"),
+        &[("X-Station-Token", token), ("content-type", &format!("multipart/form-data; boundary={b}"))],
+        Body::from(body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    v
 }

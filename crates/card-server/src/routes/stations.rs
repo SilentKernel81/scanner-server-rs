@@ -90,7 +90,8 @@ pub struct RenameStationReq {
     pub name: String,
 }
 
-/// Rename a station (kept over the name the station itself sends).
+/// Rename a station (kept over the name the station itself sends; an empty name gives the
+/// naming back to the station).
 pub async fn rename_station(
     State(st): State<AppState>,
     auth: AuthUser,
@@ -98,9 +99,10 @@ pub async fn rename_station(
     Json(req): Json<RenameStationReq>,
 ) -> Result<impl IntoResponse, ApiError> {
     manageable_station(&st, &auth, &station_id)?;
+    // Empty: the station names itself again
     let name = req.name.trim();
-    if name.is_empty() || name.chars().count() > 60 {
-        return Err(ApiError::bad_request("A station's name is 1 to 60 characters"));
+    if name.chars().count() > 60 {
+        return Err(ApiError::bad_request("A station's name is at most 60 characters"));
     }
     st.db.rename_station(&station_id, name)?;
     let rec = st.db.get_station(&station_id)?.ok_or_else(|| ApiError::not_found("Station not found"))?;
