@@ -2462,6 +2462,7 @@ async function refreshScannedNotice() {
     const res = await api('/api/scan/state');
     SCAN.tray = res.tray || [];
     SCAN.review = res.review || [];
+    SCAN.aiSearch = !!res.ai_search;
     SCAN.stagedCopies = Number(res.staged_copies || 0);
     if (res.prefs) SCAN.prefs = res.prefs;
     updateScannedNoticeBar();
@@ -2487,6 +2488,7 @@ async function loadScanState() {
     const res = await api('/api/scan/state');
     SCAN.tray = res.tray || [];
     SCAN.review = res.review || [];
+    SCAN.aiSearch = !!res.ai_search;
     SCAN.stagedCopies = Number(res.staged_copies || 0);
     if (res.prefs) SCAN.prefs = res.prefs;
     updateQueuePill(res.pending_captures);
@@ -2951,6 +2953,7 @@ function renderReviewWorkspace() {
         <input id="rev-q" value="${esc(initialQuery)}" placeholder="Search Scryfall card name..." style="flex:1">
         <input id="rev-set" value="${esc(cur.ocr_set || '')}" placeholder="Set" style="width:76px">
         <button class="sm primary" id="rev-search-go">Search</button>
+        ${SCAN.aiSearch ? '<button class="sm" id="rev-ai" title="Send this picture to the AI provider chosen in Settings and show its guess">Search with AI</button>' : ''}
       </div>
       <div class="review-candidates" id="rev-cands"><div class="muted">Searching Scryfall...</div></div>
       <div class="row">
@@ -3007,6 +3010,33 @@ function renderReviewWorkspace() {
     renderCandList(res.cards || []);
   };
   $('rev-search-go').onclick = runRevSearch;
+  if ($('rev-ai')) {
+    $('rev-ai').onclick = async () => {
+      const btn = $('rev-ai');
+      btn.disabled = true;
+      $('rev-cands').innerHTML = '<div class="muted">Asking the AI...</div>';
+      try {
+        const res = await api(`/api/review/${cur.id}/ai`, { method: 'POST', body: '{}' });
+        const g = res.guess || {};
+        if (g.name) $('rev-q').value = g.name;
+        if (g.set_code) $('rev-set').value = g.set_code;
+        if (g.foil) $('rev-finish').value = 'foil';
+        if (res.card) {
+          renderCandList([res.card], 'AI · ');
+          if (res.disagrees != null) {
+            $('rev-cands').insertAdjacentHTML('beforeend', '<div class="muted" style="font-size:0.8rem">The picture index sees a different card: check before approving.</div>');
+          }
+        } else if (g.name || g.set_code) {
+          toast(`The AI says "${g.name || '?'}"${g.set_code ? ` (${g.set_code} #${g.collector_number || '?'})` : ''}: not found as such, searching`);
+          await runRevSearch();
+        } else {
+          $('rev-cands').innerHTML = '<div class="muted">The AI could not name this card.</div>';
+        }
+      } catch (e) {
+        $('rev-cands').innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+      } finally { btn.disabled = false; }
+    };
+  }
   $('rev-q').onkeydown = (e) => { if (e.key === 'Enter') runRevSearch(); };
   $('rev-set').onkeydown = (e) => { if (e.key === 'Enter') runRevSearch(); };
 
@@ -3574,8 +3604,8 @@ async function loadVisionAiConfig() {
     $('ai-key').value = '';
     if ($('ov-ai')) {
       $('ov-ai').textContent = v.enabled && v.provider !== 'none'
-        ? `Vision AI fallback: ${v.provider}`
-        : 'Vision AI fallback: Off (local only)';
+        ? `Search with AI: ${v.provider}`
+        : 'Search with AI: Off';
     }
   } catch { /* ignore */ }
 }

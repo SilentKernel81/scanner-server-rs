@@ -404,6 +404,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/review/{id}/approve",
             post(routes::scan::approve_review),
         )
+        .route("/api/review/{id}/ai", post(routes::scan::review_ai))
         .route(
             "/api/review/{id}/candidates",
             get(routes::scan::review_candidates),

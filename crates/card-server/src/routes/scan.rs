@@ -270,66 +270,8 @@ pub async fn process_saved_capture_for_user(
         }
     }
 
-    // Stage 3: Optional Vision AI fallback if ReadingEngine couldn't identify the card
-    if matched_card.is_none() {
-        let ai_cfg = VisionAiConfig::load(&st.db);
-        if ai_cfg.enabled && ai_cfg.provider != "none" {
-            match vision_ai::identify_with_vision_ai(&bytes, &ai_cfg, &st.cards_db).await {
-                Ok(ai_res) => {
-                    provider_used = ai_res.provider.clone();
-                    if ocr_name.is_empty() {
-                        ocr_name = ai_res.guess.name.clone();
-                    }
-                    if ocr_set.is_empty() {
-                        ocr_set = ai_res.guess.set_code.clone();
-                    }
-                    if ocr_number.is_empty() {
-                        ocr_number = ai_res.guess.collector_number.clone();
-                    }
-                    if ai_res.guess.foil {
-                        foil_str = "foil".to_string();
-                    }
-                    if let Some(card) = ai_res.matched {
-                        // Cross-check Vision AI answer against ImageIndex (DISAGREE_FROM = 0.06)
-                        let reading_check = st.reading.clone();
-                        let bytes_chk = bytes.clone();
-                        let card_chk = card.clone();
-                        let guess_name = ai_res.guess.name.clone();
-                        let disagree_gap = tokio::task::spawn_blocking(move || {
-                            reading_check.picture_disagrees_with_card(
-                                &bytes_chk,
-                                &card_chk,
-                                &guess_name,
-                            )
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-
-                        if let Some(gap) = disagree_gap {
-                            fail_reason = format!(
-                                "vision_ai_disagrees_with_picture (gap={gap:.3})"
-                            );
-                        } else {
-                            matched_card = Some(card.clone());
-                            match_source = format!("vision:{}", ai_res.provider);
-                            identify_json = json!({
-                                "matched": card,
-                                "match_kind": "vision_ai",
-                                "reader": match_source,
-                                "ocr": ai_res.guess,
-                                "provider": ai_res.provider,
-                                "elapsed_ms": 0,
-                            });
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!("Vision AI fallback failed for {capture_id}: {e}");
-                }
-            }
-        }
-    }
+    // (No Vision AI here: a card not read waits in review, where "Search with AI" asks the
+    // provider for that one card, only when someone presses it)
 
     let cdb = CollectionDb::open(&user_store.collection_db())?;
     let prefs = cdb.get_scan_prefs();
@@ -609,6 +551,8 @@ pub async fn get_scan_state(
         "staged_copies": staged_copies,
         "review_count": review_count,
         "pending_captures": st.db.pending_capture_count(),
+        // Whether the review screen offers "Search with AI"
+        "ai_search": VisionAiConfig::load(&st.db).is_usable(),
     })))
 }
 
@@ -908,6 +852,66 @@ pub async fn review_candidates(
     .flatten()
     .unwrap_or_default();
     Ok(Json(json!({ "success": true, "candidates": candidates })))
+}
+
+/// `POST /api/review/{id}/ai`: "Search with AI": the review item's picture goes to the Vision
+/// AI provider the admin chose (only when someone presses the button; scanning never sends
+/// one), and its guess comes back with the card it names, if the card data has it, and
+/// whether the picture disagrees with that card. Writes nothing (outside the write gate: a
+/// provider can take seconds).
+pub async fn review_ai(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cfg = VisionAiConfig::load(&st.db);
+    if !cfg.is_usable() {
+        return Err(ApiError::bad_request(
+            "Search with AI is off: an admin chooses a provider and turns it on in Settings",
+        ));
+    }
+    let item = {
+        let cdb = CollectionDb::open(&auth.store.collection_db())?;
+        cdb.get_review_item(id)?
+            .ok_or_else(|| ApiError::not_found("Review item not found"))?
+    };
+    let path = auth
+        .store
+        .safe_capture_path(&item.capture_file)
+        .ok_or_else(|| ApiError::not_found("Capture image not found"))?;
+    let bytes = std::fs::read(&path).map_err(|_| ApiError::not_found("Capture image not found"))?;
+    let res = vision_ai::identify_with_vision_ai(&bytes, &cfg, &st.cards_db)
+        .await
+        .map_err(|e| {
+            // A provider's error can carry the request's address, and Gemini's has the key in it
+            let key = cfg.api_key.trim();
+            let msg = if key.is_empty() { e } else { e.replace(key, "***") };
+            tracing::warn!("Search with AI failed for review item {id}: {msg}");
+            ApiError {
+                status: StatusCode::BAD_GATEWAY,
+                message: format!("The AI did not answer: {msg}"),
+                code: Some("unavailable"),
+            }
+        })?;
+    let disagrees = match res.matched.clone() {
+        Some(card) => {
+            let reading = st.reading.clone();
+            let name = res.guess.name.clone();
+            tokio::task::spawn_blocking(move || reading.picture_disagrees_with_card(&bytes, &card, &name))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    Ok(Json(json!({
+        "success": true,
+        "guess": res.guess,
+        "card": res.matched,
+        "provider": res.provider,
+        // The picture index sees another card (gap >= 0.06): say so beside the guess
+        "disagrees": disagrees,
+    })))
 }
 
 /* ---- Admin Vision AI Configuration ---- */

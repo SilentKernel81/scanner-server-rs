@@ -23,7 +23,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 6 | Other collections, buy list, trade receives, sale picture | L | ☑ |
 | 7 | Deck features: EDHREC, ideas, URL import, Arena deck cost | L | ☑ |
 | 8 | Smaller collection/station gaps | M | ☑ |
-| 9 | Vision AI management | M | ☐ |
+| 9 | Vision AI: on request only ("Search with AI"); management dropped | S | ☑ |
 | 10 | Operations: logs, support bundle, compress | M | ☐ |
 | 11 | Docs, dead code, packaging | M | ☐ |
 | 12 | Standalone desktop program (AppImage: server + station in one) | L | ☐ |
@@ -268,7 +268,15 @@ First confirm the **[grep]** items (`capture_copy`, `/api/inventory/suggested`, 
 4. Mark a precon owned (add its cards to the collection as one batch, so batch undo works).
 5. Keeping a high-res copy of each capture (`capture_copy`), if wanted. `captures_full/` already exists.
 
-## Phase 9: Vision AI management
+## Phase 9: Vision AI management ✔ changed 2026-12-18
+
+The user is phasing Vision AI out of scanning and asked for a button instead; what it came to:
+- **Scanning never sends a picture to an AI any more**: the automatic "stage 3" fallback in the capture path is gone; a card the local reader can't name waits in review.
+- **"Search with AI"** on the review screen (`POST /api/review/{id}/ai`, shown when `GET /api/scan/state` says `ai_search`): that one picture goes to the provider the admin chose; its guess fills the search, the card it names is offered as a candidate (never approved by itself), with a warning when the picture index sees another card. A provider's failure is a 502 with the API key masked (a Gemini error carries its URL, key included). Exempt from the write gate (writes nothing, can take seconds). The admin card is now "Search with AI", off by default.
+- **Dropped:** the rest of this phase (per-provider keys, model lists, Ollama discovery, the editable prompt). The single saved key is still never sent to the browser.
+- **Tests:** `search_with_ai_only_when_asked` against a stand-in OpenAI: not offered / refused when off, no request while scanning, one per press, the key masked (mutation-checked).
+
+The original plan:
 
 Legacy reference: `core/api_keys.py`, `core/prompts.py`, `server/ai_events.py`, and the `/api/ai_*` routes.
 1. Per-provider credentials. Store them masked and never send a full key to the browser; the UI can only replace or remove a key.

@@ -6,7 +6,9 @@
 //! - share links show scans only when the owner chose so, only collection scans, only to a
 //!   link that includes the collection;
 //! - a station renamed keeps its name over the one it sends; who can rename / forget; a
-//!   forgotten station's cards stay, and whoever registers its id next can't reach them.
+//!   forgotten station's cards stay, and whoever registers its id next can't reach them;
+//! - Search with AI: never asked while scanning, only by the review screen's button; its guess
+//!   names the card; a provider's failure is a 502 that never shows the key.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -532,4 +534,72 @@ async fn upload_with(s: &Server, station: &str, capture_id: &str, name: &str, to
     .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     v
+}
+
+/// A stand-in OpenAI: answers Lightning Bolt, or fails echoing the request's Authorization
+/// header (as an address with a key in it would be echoed in an error).
+async fn start_fake_openai(fail: bool) -> (std::sync::Arc<std::sync::atomic::AtomicUsize>, String) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = asked.clone();
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |headers: axum::http::HeaderMap| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                if fail {
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                    return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": format!("bad request with {auth}")})));
+                }
+                let content = r#"{"name":"Lightning Bolt","set_code":"sta","collector_number":"42","foil":false}"#;
+                (StatusCode::OK, axum::Json(json!({"choices": [{"message": {"content": content}}]})))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (asked, format!("http://{addr}/v1"))
+}
+
+#[tokio::test]
+async fn search_with_ai_only_when_asked() {
+    use std::sync::atomic::Ordering;
+    let s = Server::start("p8-ai").await;
+    let (asked, base) = start_fake_openai(false).await;
+
+    // Off: not offered, and refused
+    s.upload("desk-1", "cap-x", "Desk").await;
+    let rid = s.review().await[0]["id"].as_i64().unwrap();
+    assert_eq!(s.get("/api/scan/state").await.1["ai_search"], false);
+    let (st, _) = s.send(Method::POST, &format!("/api/review/{rid}/ai"), json!({})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, v) = s
+        .send(Method::PATCH, "/api/admin/vision-ai", json!({"enabled": true, "provider": "openai", "api_key": "sk-test-SECRET", "base_url": base}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(s.get("/api/scan/state").await.1["ai_search"], true);
+
+    // Scanning never asks it: a card not read waits in review
+    let a = s.upload("desk-1", "cap-y", "Desk").await;
+    assert_eq!(a["status"], "review", "{a}");
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "no picture sent while scanning");
+
+    // The button asks, once, and the guess names the card
+    let (st, v) = s.send(Method::POST, &format!("/api/review/{rid}/ai"), json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(v["guess"]["name"], "Lightning Bolt");
+    assert_eq!(v["card"]["id"], "c-bolt");
+    assert_eq!(s.review().await.len(), 2, "nothing approved by itself");
+
+    // A provider that fails: a 502, the key never in the message
+    let (_, bad) = start_fake_openai(true).await;
+    s.send(Method::PATCH, "/api/admin/vision-ai", json!({"base_url": bad})).await;
+    let (st, v) = s.send(Method::POST, &format!("/api/review/{rid}/ai"), json!({})).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "{v}");
+    assert!(!v.to_string().contains("sk-test-SECRET"), "{v}");
+    assert!(v.to_string().contains("***"), "{v}");
 }

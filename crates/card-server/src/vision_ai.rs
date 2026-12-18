@@ -52,6 +52,11 @@ pub struct VisionAiPublicConfig {
 }
 
 impl VisionAiConfig {
+    /// Turned on, with a provider: the review screen's "Search with AI" is offered.
+    pub fn is_usable(&self) -> bool {
+        self.enabled && !self.provider.is_empty() && self.provider != "none"
+    }
+
     pub fn to_public(&self) -> VisionAiPublicConfig {
         VisionAiPublicConfig {
             enabled: self.enabled,
@@ -91,7 +96,7 @@ pub struct VisionAiResult {
     pub provider: String,
 }
 
-/// Optional Stage 3 Vision AI fallback when local PP-OCRv6 could not identify a card.
+/// Ask the Vision AI provider for one picture (the review screen's "Search with AI").
 pub async fn identify_with_vision_ai(
     jpeg_bytes: &[u8],
     cfg: &VisionAiConfig,

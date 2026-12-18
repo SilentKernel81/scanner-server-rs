@@ -40,6 +40,8 @@ fn exempt(method: &Method, path: &str) -> bool {
         ["", "api", "decks", _, "import"] => true,
         // A printed precon owned: MTGJSON is asked first, the write takes the gate
         ["", "api", "precons", _, "own"] => true,
+        // Search with AI writes nothing (and a provider can take seconds)
+        ["", "api", "review", _, "ai"] => true,
         _ => false,
     }
 }

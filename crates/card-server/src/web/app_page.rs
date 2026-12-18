@@ -757,8 +757,8 @@ const APP_HTML: &str = r#"<!doctype html>
             </div>
 
             <div class="panel">
-              <h2><span class="step-badge">3</span> Vision AI Fallback (Optional)</h2>
-              <p class="muted" style="margin-top:0">Used only when local picture matching and OCR cannot decide a card (e.g. textless promos or heavy glare). Disabled by default.</p>
+              <h2><span class="step-badge">3</span> Search with AI (Optional)</h2>
+              <p class="muted" style="margin-top:0">Adds a "Search with AI" button to the review screen: the card's picture is sent to this provider only when someone presses it (scanning never sends one). Off by default.</p>
               <div class="admin-form-grid">
                 <div class="field"><label>Provider</label>
                   <select id="ai-provider">
@@ -774,7 +774,7 @@ const APP_HTML: &str = r#"<!doctype html>
                 <div class="field"><label>API Key <span id="ai-key-status" class="muted"></span></label><input id="ai-key" type="password" placeholder="Leave blank to keep saved key"></div>
               </div>
               <div class="row" style="margin-top:0.85rem">
-                <label class="chip-toggle"><input type="checkbox" id="ai-enabled"><span>Enable Fallback</span></label>
+                <label class="chip-toggle"><input type="checkbox" id="ai-enabled"><span>Offer Search with AI</span></label>
                 <button class="primary" id="btn-save-ai">Save Vision AI Settings</button>
               </div>
             </div>
