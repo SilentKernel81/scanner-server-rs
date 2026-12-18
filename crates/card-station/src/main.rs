@@ -70,6 +70,20 @@ struct Cli {
     quit: bool,
 }
 
+/// Before the dropper releases the next card: let a focus check or sweep end first (a card
+/// dropped meanwhile spoils it), then only if the same scanning run still wants it.
+pub(crate) async fn release_after_focus(sc: &scanner::SharedScanner, link: &server_link::ServerLink, session: u64) -> bool {
+    if !sc.wait_focus_quiet(scanner::DROP_WAIT_FOR_FOCUS).await {
+        link.send_log("Card dropper: the focus is still being adjusted - drop the next card by hand", "warning");
+        return false;
+    }
+    if session != link.current_session() || !sc.state.lock().unwrap().auto_capture_enabled {
+        tracing::info!("Card dropper: scanning stopped while the focus was adjusted - no card released");
+        return false;
+    }
+    true
+}
+
 fn quit_running(data_dir: &Path) -> bool {
     let lock_path = data_dir.join("station.lock");
     let Ok(text) = std::fs::read_to_string(&lock_path) else {
@@ -265,7 +279,11 @@ async fn main() {
                         if sess == lnk.current_session() && dr.enabled() {
                             let d = dr.clone();
                             let s = sc.clone();
+                            let l = lnk.clone();
                             handle.spawn(async move {
+                                if !release_after_focus(&s, &l, sess).await {
+                                    return;
+                                }
                                 if d.pulse("after capture").await {
                                     s.state.lock().unwrap().awaiting_new_card = false;
                                 }
@@ -296,7 +314,21 @@ async fn main() {
                                 lnk_cb.owe_drop(cid.clone(), session, dr_cb.enabled());
                             }
                             if let Some((num, cap)) = sc_cb.capture_now() {
-                                lnk_cb.emit("captured", json!({"number": num}));
+                                if sc_cb.focus_busy() {
+                                    // The beep is the signal to drop the next card by hand: not in
+                                    // the middle of the focus check this capture started (it runs
+                                    // on this thread once this returns)
+                                    let (l, s) = (lnk_cb.clone(), sc_cb.clone());
+                                    std::thread::spawn(move || {
+                                        let until = std::time::Instant::now() + scanner::BEEP_WAIT_FOR_FOCUS;
+                                        while s.focus_busy() && std::time::Instant::now() < until {
+                                            std::thread::sleep(std::time::Duration::from_millis(50));
+                                        }
+                                        l.emit("captured", json!({"number": num}));
+                                    });
+                                } else {
+                                    lnk_cb.emit("captured", json!({"number": num}));
+                                }
                                 up_cb.enqueue(
                                     cap.image_path,
                                     if fast { "auto" } else { "review" },

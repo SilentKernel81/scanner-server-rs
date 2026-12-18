@@ -178,6 +178,8 @@ Tried on the Anker PowerConf C200 (`/dev/video2`, focus 300–650) with the stat
   - **Sharpness drop** (`refocus_on_drop`, 0–0.9): the last 3 captures all below the ratio × the median of the ones before (8 at least, a median ≥ 600, once a minute at most) → a sweep. Live: the lens moved behind the station's back (`v4l2-ctl`, 416 → 470); captures at 63, 64, 65 against 3459 → sweep → 416.
   - **Drift**: while scanning, a still card blurry for 3 s → a sweep (every 15 s at most). Live: started at 470 (sharpness 60) → sweep after 3 s → captured at 4400.
   - Every job emits the new `focus_value`, so the server keeps it.
+  - **The dropper waits for them** (legacy `_release`): a card release (after a capture, after a review, at the start of a run) waits up to 20 s for a check or sweep, queued or running, then only if the same scanning run still wants a card; otherwise "drop the next card by hand". The capture beep (the signal to drop by hand) waits up to 2.5 s for the check that capture started. Without it the next card fell during every probe and spoiled it.
+  - **Now on for every station:** the station's defaults (`refocus_every` 10, `refocus_on_drop` 0.35) were stored but did nothing; they now act.
 - **Two sweep bugs found on the camera** (older than this phase):
   - The first reading came right after the long move from where autofocus had left the lens: a frame still showing the old, sharp picture won, and the lens locked at 300 with the card a blur. The lens is now parked at the start of the range first.
   - 220 ms after a move a frame still showed the position before (frames queued in the driver, and the lens itself); the lock landed a step off and the probe then disagreed with the sweep. Now 600 ms (`FOCUS_SETTLE_MS`), with frames drained as they come; sweep and probe agree. A sweep takes ~13 s.
@@ -189,10 +191,17 @@ Tried on the Anker PowerConf C200 (`/dev/video2`, focus 300–650) with the stat
   - "Refocus when cards get blurrier than N %"; "Focus check every N cards" (now 0–100, refused outside);
   - Forget Feeder. Test Drop Card was already there.
   - Setting a station that is offline is kept and answers `station_offline` instead of an error.
-- **Fixed on the way:** a restarted station lost the dropper, the capture delay and the stability count: the server kept them but its hello answer didn't hand them back. It now hands back every kept station setting.
+- **Fixed on the way:**
+  - A restarted station lost the dropper, the capture delay and the stability count: the server kept them but its hello answer didn't hand them back. It now hands back every kept station setting.
+  - The Scanner page leaked a camera stream each time it refreshed the station list (claim, release, the dropper, these switches): the browser kept the old MJPEG connection open, and after six of them every request to the server waited. The stream of the same station is now kept, and an old one is ended before a new one starts.
 - The `card_back` branch in the station's `main.rs` is live since Phase 2 and stays (the gaps doc said dead).
-- **Tests:** `focus.rs` (6: probe, check both ways, disturbed, the counts per run, the drop rule, drift), `debug_trace.rs` (2: frames before and after, the waiting dump once, the size cap); `tests/station_settings.rs` (validation, what goes to the station and what stays, offline and back in the hello); the sample-card test reads with `cards_same_way`.
-- **Untested:** stop at a card back turned off, on a real card back (no picture of one; the code path is one `if`); the dumps for `card_gone_soon_after_capture` (it needs a card taken away within 2 s of its capture).
+- **Tests:** `focus.rs` (6: probe, check both ways, disturbed, the counts per run, the drop rule, drift), `debug_trace.rs` (2: frames before and after, the waiting dump once, the size cap); `tests/station_settings.rs` (validation, what goes to the station and what stays, Forget Feeder, offline and back in the hello; mutation-checked on the hello); the sample-card test reads with `cards_same_way`.
+- **Checked live as well:** the sample card upside down, uploaded through the station route: read with "cards all the same way" off, "no card matched" with it on (so the setting reaches the reader). Every new control clicked in headless Chromium: saved, shown, and still shown after a reload.
+- **Untested:**
+  - stop at a card back turned off, on a real card back (no picture of one; the code path is one `if`);
+  - fast scan off with a real review;
+  - anything with a feeder dropping cards, including the release waiting for a focus check (no feeder here);
+  - the `card_gone_soon_after_capture` dump (it needs a card taken away within 2 s of its capture).
 
 ## Phase 6: Other collections, buy list, trade receives, sale picture
 

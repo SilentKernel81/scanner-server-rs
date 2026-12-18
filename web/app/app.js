@@ -1980,16 +1980,27 @@ function playTone(kind) {
   } catch { /* audio blocked */ }
 }
 
-function stopStream() { $('video-box').innerHTML = '<span class="muted">Stream paused</span>'; }
+// An MJPEG <img> taken out of the page is not always closed by the browser: its connection stays
+// open, and after six of them every other request to the server waited (refreshing the station
+// list restarted the stream each time). The old one is ended first; the same stream is kept.
+function endStream() {
+  const img = $('video-box').querySelector('img');
+  if (img) img.src = '';
+}
+function stopStream() { endStream(); $('video-box').innerHTML = '<span class="muted">Stream paused</span>'; }
 
 function startStream(id) {
-  if (!id) { $('video-box').innerHTML = '<span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span>'; return; }
+  if (!id) { endStream(); $('video-box').innerHTML = '<span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span>'; return; }
   const st = S.stations.find((s) => s.id === id);
   if (!st || !st.connected) {
+    endStream();
     $('video-box').innerHTML = '<span class="muted">Station is offline — waiting for connection (or click <b>Upload Photo</b>)</span>';
     return;
   }
-  $('video-box').innerHTML = `<img src="/api/stations/${encodeURIComponent(id)}/video_feed?t=${Date.now()}" alt="Live camera preview">`;
+  const running = $('video-box').querySelector('img');
+  if (running && running.dataset.station === id) return;
+  endStream();
+  $('video-box').innerHTML = `<img data-station="${esc(id)}" onerror="this.dataset.station=''" src="/api/stations/${encodeURIComponent(id)}/video_feed?t=${Date.now()}" alt="Live camera preview">`;
 }
 
 async function loadStations() {
@@ -2037,9 +2048,11 @@ function updateStationControls() {
     $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
     $('btn-autocap').classList.toggle('primary', S.autoCapture);
   }
-  // Station settings: the live state when it is connected, else what the server kept for it
-  const pick = (key, dflt) => (typeof liveState[key] === typeof dflt ? liveState[key]
-    : (typeof st.settings?.[key] === typeof dflt ? st.settings[key] : dflt));
+  // Station settings: what the server keeps for it first (a change is kept there at once; the
+  // live state only catches up at the station's next report, and showed the old value meanwhile),
+  // then the station's own value, then the default
+  const pick = (key, dflt) => (typeof st.settings?.[key] === typeof dflt ? st.settings[key]
+    : (typeof liveState[key] === typeof dflt ? liveState[key] : dflt));
   $('chk-fast-scan').checked = pick('fast_scan_mode', true);
   $('chk-debug-trace').checked = pick('debug_trace_enabled', false);
   $('chk-stop-back').checked = st.settings?.stop_at_card_back !== false;

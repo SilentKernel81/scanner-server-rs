@@ -92,7 +92,32 @@ impl ScannerState {
     }
 }
 
+/// How long a card release waits for a focus check or a sweep to end (legacy `DROP_WAIT_FOR_FOCUS`;
+/// a sweep takes ~13 s here). A card dropped meanwhile spoils the check.
+pub const DROP_WAIT_FOR_FOCUS: Duration = Duration::from_secs(20);
+/// How long the capture beep (the signal to drop the next card by hand) waits for a check that
+/// capture started (legacy: 2.5 s).
+pub const BEEP_WAIT_FOR_FOCUS: Duration = Duration::from_millis(2500);
+
 impl SharedScanner {
+    /// A focus check or sweep is running, or asked for and about to run.
+    pub fn focus_busy(&self) -> bool {
+        let st = self.state.lock().unwrap();
+        st.focus_sweep_running || st.focus_probe_running || st.pending_focus_job.is_some()
+    }
+
+    /// Wait (at most `max`) until no focus job is running or queued; `false` if one still is.
+    pub async fn wait_focus_quiet(&self, max: Duration) -> bool {
+        let until = Instant::now() + max;
+        while self.focus_busy() {
+            if Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        true
+    }
+
     pub fn new(cfg: StationRuntimeConfig, camera_source: String) -> Self {
         let state = ScannerState {
             camera_open: false,

@@ -3,7 +3,8 @@
 //! - the station's own (fast scan, debug trace) go to it; the server's reading settings (stop at a
 //!   card back, cards all the same way) stay on the server and are used when its captures are read;
 //! - set while the station is offline, they are kept and handed to it when it connects again
-//!   (a restarted station used to lose its dropper and timings).
+//!   (a restarted station used to lose its dropper and timings);
+//! - Forget Feeder: the dropper off with no feeder, sent and kept.
 
 use card_server::reading::ReadOptions;
 use card_server::routes::scan::station_read_options;
@@ -124,6 +125,15 @@ async fn settings_go_where_they_belong_and_come_back_on_reconnect() {
     assert_eq!(set(json!({"cards_same_way": false})).await.unwrap().status(), 200);
     assert!(!station_read_options(&state, "desk-cam").cards_same_way);
 
+    // A paired feeder, then Forget Feeder: the station is sent the dropper off with no feeder
+    let feeder = json!({"dropper": {"enabled": true, "feeder": {"ip": "192.168.1.77", "name": "Feeder"}, "pair_key": "0123456789abcdef0123"}});
+    assert_eq!(set(feeder).await.unwrap().status(), 200);
+    assert_eq!(next_set(&mut ws).await["dropper"]["feeder"]["ip"], "192.168.1.77");
+    let forget = json!({"dropper": {"enabled": false, "feeder": null, "pair_key": null}});
+    assert_eq!(set(forget).await.unwrap().status(), 200);
+    let got = next_set(&mut ws).await;
+    assert_eq!(got["dropper"], json!({"enabled": false, "feeder": null, "pair_key": null}), "{got}");
+
     // Offline: kept, and handed over when it connects again
     drop(ws);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -137,6 +147,8 @@ async fn settings_go_where_they_belong_and_come_back_on_reconnect() {
     assert_eq!(s["debug_trace_enabled"], true);
     assert_eq!(s["auto_capture_delay"], 2.5);
     assert!(s.get("cards_same_way").is_none());
+    assert_eq!(s["dropper"]["enabled"], false);
+    assert!(s["dropper"]["feeder"].is_null() && s["dropper"]["pair_key"].is_null(), "the feeder stays forgotten: {s}");
     assert!(s["_revision"].is_array(), "still a revisioned set: {s}");
     let _ = std::fs::remove_dir_all(&dir);
 }

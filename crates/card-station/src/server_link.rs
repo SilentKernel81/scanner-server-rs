@@ -661,7 +661,11 @@ impl ServerLink {
                                         if sess == self.current_session() && dropper.enabled() {
                                             let d = dropper.clone();
                                             let sc = scanner.clone();
+                                            let l = self.clone();
                                             tokio::spawn(async move {
+                                                if !crate::release_after_focus(&sc, &l, sess).await {
+                                                    return;
+                                                }
                                                 if d.pulse("review done").await {
                                                     sc.state.lock().unwrap().awaiting_new_card = false;
                                                 }
