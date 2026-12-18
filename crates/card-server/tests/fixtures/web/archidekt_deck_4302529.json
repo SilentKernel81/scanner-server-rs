@@ -1,0 +1,442 @@
+{
+ "id": 4302529,
+ "name": "Plargg Shifting Shadow",
+ "deckFormat": 3,
+ "categories": [
+  {
+   "id": 194540315,
+   "name": "Tutor",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 83113579,
+   "name": "Tokens",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 83113569,
+   "name": "Finisher",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37831266,
+   "name": "Pump",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37299454,
+   "name": "Equipment",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37298048,
+   "name": "Splurge maybeboard",
+   "isPremier": false,
+   "includedInDeck": false,
+   "includedInPrice": true
+  },
+  {
+   "id": 37267413,
+   "name": "Chaos Flip",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37250845,
+   "name": "Token Generator",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247735,
+   "name": "Protection",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247730,
+   "name": "Secret Commander",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247706,
+   "name": "Direct Damage",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247644,
+   "name": "To be removed",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": false
+  },
+  {
+   "id": 37247643,
+   "name": "To be added",
+   "isPremier": false,
+   "includedInDeck": false,
+   "includedInPrice": false
+  },
+  {
+   "id": 37247641,
+   "name": "Ramp",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247639,
+   "name": "Card Draw",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247591,
+   "name": "Maybeboard",
+   "isPremier": false,
+   "includedInDeck": false,
+   "includedInPrice": false
+  },
+  {
+   "id": 37247580,
+   "name": "Indestructible",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247565,
+   "name": "Removal",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247535,
+   "name": "Recursion",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247501,
+   "name": "Boardwipe",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37247325,
+   "name": "Land",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37245294,
+   "name": "Artifact",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37244805,
+   "name": "Creature",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37244770,
+   "name": "Sorcery",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37244746,
+   "name": "Instant",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37244729,
+   "name": "Enchantment",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 37244713,
+   "name": "Commander",
+   "isPremier": true,
+   "includedInDeck": true,
+   "includedInPrice": true
+  }
+ ],
+ "cards": [
+  {
+   "id": 1379609866,
+   "categories": [
+    "Commander"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "e92c8175-50be-412e-b42e-9fe92aa8d4f1",
+    "collectorNumber": "328",
+    "edition": {
+     "editioncode": "stx",
+     "editionname": "Strixhaven: School of Mages"
+    },
+    "oracleCard": {
+     "name": "Plargg, Dean of Chaos // Augusta, Dean of Order",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [
+      "Legendary"
+     ],
+     "colorIdentity": [
+      "White",
+      "Red"
+     ],
+     "manaCost": "",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 1383388187,
+   "categories": [
+    "Maybeboard"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "5bf42acc-d2d3-4165-b257-6885df2d1ba4",
+    "collectorNumber": "256",
+    "edition": {
+     "editioncode": "rav",
+     "editionname": "Ravnica: City of Guilds"
+    },
+    "oracleCard": {
+     "name": "Bottled Cloister",
+     "types": [
+      "Artifact"
+     ],
+     "superTypes": [],
+     "colorIdentity": [],
+     "manaCost": "{4}",
+     "cmc": 4
+    }
+   }
+  },
+  {
+   "id": 1386561974,
+   "categories": [
+    "Maybeboard"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "e3afc893-58bb-4620-94e9-ed544e93d830",
+    "collectorNumber": "38",
+    "edition": {
+     "editioncode": "scd",
+     "editionname": "Starter Commander Decks"
+    },
+    "oracleCard": {
+     "name": "True Conviction",
+     "types": [
+      "Enchantment"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "White"
+     ],
+     "manaCost": "{3}{W}{W}{W}",
+     "cmc": 6
+    }
+   }
+  },
+  {
+   "id": 1380137583,
+   "categories": [
+    "Land"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "ae420b3f-2f5b-4a4a-8d3a-8e6a3288c35a",
+    "collectorNumber": "288",
+    "edition": {
+     "editioncode": "znr",
+     "editionname": "Zendikar Rising"
+    },
+    "oracleCard": {
+     "name": "Needleverge Pathway // Pillarverge Pathway",
+     "types": [
+      "Land"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "White",
+      "Red"
+     ],
+     "manaCost": "",
+     "cmc": 0
+    }
+   }
+  },
+  {
+   "id": 1383103629,
+   "categories": [
+    "Land",
+    "Card Draw"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "ed5cebc0-6a58-468d-a75e-46087ea2eb46",
+    "collectorNumber": "929",
+    "edition": {
+     "editioncode": "clb",
+     "editionname": "Commander Legends: Battle for Baldur's Gate"
+    },
+    "oracleCard": {
+     "name": "War Room",
+     "types": [
+      "Land"
+     ],
+     "superTypes": [],
+     "colorIdentity": [],
+     "manaCost": "",
+     "cmc": 0
+    }
+   }
+  },
+  {
+   "id": 1383126359,
+   "categories": [
+    "Creature",
+    "Token Generator"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "568dd5a6-86f4-4039-87d7-812120c8ab94",
+    "collectorNumber": "79",
+    "edition": {
+     "editioncode": "c21",
+     "editionname": "Commander 2021"
+    },
+    "oracleCard": {
+     "name": "Triplicate Titan",
+     "types": [
+      "Creature",
+      "Artifact"
+     ],
+     "superTypes": [],
+     "colorIdentity": [],
+     "manaCost": "{9}",
+     "cmc": 9
+    }
+   }
+  },
+  {
+   "id": 1383388132,
+   "categories": [
+    "Ramp",
+    "Card Draw"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "abba5d92-3d12-4724-ba6b-2570e55ac810",
+    "collectorNumber": "359",
+    "edition": {
+     "editioncode": "moc",
+     "editionname": "March of the Machine Commander"
+    },
+    "oracleCard": {
+     "name": "Hedron Archive",
+     "types": [
+      "Artifact"
+     ],
+     "superTypes": [],
+     "colorIdentity": [],
+     "manaCost": "{4}",
+     "cmc": 4
+    }
+   }
+  },
+  {
+   "id": 1464297880,
+   "categories": [
+    "Recursion"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "08f320ca-d039-4e91-bf64-810d10d4cc8b",
+    "collectorNumber": "8",
+    "edition": {
+     "editioncode": "woc",
+     "editionname": "Wilds of Eldraine Commander"
+    },
+    "oracleCard": {
+     "name": "Unfinished Business",
+     "types": [
+      "Sorcery"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "White"
+     ],
+     "manaCost": "{3}{W}{W}",
+     "cmc": 5
+    }
+   }
+  },
+  {
+   "id": 1385355106,
+   "categories": [
+    "Land"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "ba25f6c3-c599-442a-89fc-6ae3ab20ad8f",
+    "collectorNumber": "423",
+    "edition": {
+     "editioncode": "ncc",
+     "editionname": "New Capenna Commander"
+    },
+    "oracleCard": {
+     "name": "Rugged Prairie",
+     "types": [
+      "Land"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "White",
+      "Red"
+     ],
+     "manaCost": "",
+     "cmc": 0
+    }
+   }
+  }
+ ]
+}

@@ -191,7 +191,8 @@ async fn mcp_stdio_end_to_end_readonly_and_writes() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(tool_names.len(), 11);
+    assert_eq!(tool_names.len(), 12);
+    assert!(tool_names.contains(&"suggest_for_deck"));
     assert!(!tool_names.contains(&"create_deck"));
 
     // list_decks + prices_in USD
@@ -241,7 +242,7 @@ async fn mcp_stdio_end_to_end_readonly_and_writes() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(rw_tools.len(), 14);
+    assert_eq!(rw_tools.len(), 15);
     assert!(rw_tools.contains(&"create_deck"));
     assert_eq!(wr_resps[1]["result"]["structuredContent"]["created"], true);
     assert_eq!(wr_resps[2]["result"]["structuredContent"]["deck"]["name"], "MCP Burn v2");
@@ -249,5 +250,129 @@ async fn mcp_stdio_end_to_end_readonly_and_writes() {
     assert_eq!(wr_resps[3]["result"]["structuredContent"]["changed"], false);
 
     srv.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// `suggest_for_deck` through the real server, against a stand-in EDHREC (no real network):
+/// owned copies, the other decks playing a card, `owned_only`, and `also_in_decks` on get_deck.
+#[tokio::test]
+async fn mcp_suggest_for_deck() {
+    let tmp = std::env::temp_dir().join(format!("card-mcp-suggest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    seed_catalog(&tmp);
+    let conn = Connection::open(tmp.join("cards_database.db")).unwrap();
+    for (id, name, tl) in [
+        ("c-krenko", "Krenko, Mob Boss", "Legendary Creature — Goblin Warrior"),
+        ("c-chief", "Goblin Chieftain", "Creature — Goblin"),
+    ] {
+        conn.execute(
+            "INSERT INTO cards (id, name, set_code, rarity, type_line, mana_cost, price_usd, image_uri, legalities)
+             VALUES (?1, ?2, 'tst', 'rare', ?3, '{R}', 3.0, '', '{}')",
+            params![id, name, tl],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    // The stand-in EDHREC page (EDHREC's shape: container.json_dict.cardlists[].cardviews[])
+    let page = json!({"container": {"json_dict": {"cardlists": [{"header": "Top Cards", "cardviews": [
+        {"name": "Lightning Bolt", "num_decks": 60, "potential_decks": 100, "synergy": 0.05},
+        {"name": "Goblin Chieftain", "num_decks": 40, "potential_decks": 100, "synergy": 0.31},
+        {"name": "Krenko, Mob Boss", "num_decks": 100, "potential_decks": 100, "synergy": 0.0}
+    ]}]}}});
+    let edhrec = axum::Router::new().route(
+        "/commanders/krenko-mob-boss.json",
+        axum::routing::get(move || {
+            let page = page.clone();
+            async move { axum::Json(page) }
+        }),
+    );
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site_addr = site.local_addr().unwrap();
+    let site_srv = tokio::spawn(async move { axum::serve(site, edhrec).await.unwrap() });
+
+    let mut state = AppState::open(&tmp).unwrap();
+    state.recommend = std::sync::Arc::new(card_server::recommendations::Recommendations::with_sites(
+        &tmp,
+        card_server::recommendations::Sites {
+            edhrec: format!("http://{site_addr}"),
+            archidekt: format!("http://{site_addr}/a"),
+            moxfield: format!("http://{site_addr}/m"),
+        },
+        std::time::Duration::ZERO,
+    ));
+    let pw = hash_password("password123").unwrap();
+    let user = state.db.bootstrap_first_admin("alice", "Alice", &pw).unwrap();
+    let store = state.user_store(&user.id).unwrap();
+    let cdb = CollectionDb::open(&store.collection_db()).unwrap();
+    Connection::open(store.collection_db())
+        .unwrap()
+        .execute(
+            "INSERT INTO inventory (game, card_name, set_name, quantity, timestamp) VALUES ('mtg', 'Lightning Bolt', 'M11', 4, '2026-12-18 10:00:00')",
+            [],
+        )
+        .unwrap();
+    for (deck, cards) in [
+        ("Krenko", vec![("Krenko, Mob Boss", "commander")]),
+        ("Red Burn", vec![("Lightning Bolt", "main")]),
+    ] {
+        let dk = cdb
+            .create_deck(&CreateDeckInput {
+                game: None,
+                name: deck.into(),
+                format: Some("commander".into()),
+                notes: None,
+                kind: None,
+                exact_set: None,
+            })
+            .unwrap();
+        for (name, board) in cards {
+            cdb.upsert_deck_card(
+                dk.id,
+                &UpsertDeckCardInput { card_id: None, card_name: name.into(), quantity: Some(1), board: Some(board.into()) },
+                &state.cards_db,
+            )
+            .unwrap();
+        }
+    }
+    let raw = format!("csapi_{}", generate_token());
+    state.db.create_api_token(&hash_token(&raw), &user.id, "RO", false).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = build_router(state);
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let api = ScannerApi::new(&format!("http://{addr}"), Some(raw)).unwrap();
+    let r = run_mcp_session(
+        api,
+        false,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"suggest_for_deck","arguments":{"deck":"Krenko"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suggest_for_deck","arguments":{"deck":"Krenko","owned_only":true}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"suggest_for_deck","arguments":{"deck":"Red Burn"}}}),
+        ],
+    )
+    .await;
+    let all = &r[0]["result"]["structuredContent"];
+    assert_eq!(r[0]["result"]["isError"], false, "{}", r[0]);
+    assert_eq!(all["edhrec_decks"], 100);
+    let cards = all["categories"][0]["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 2, "the commander itself is in the deck: {all}");
+    assert_eq!(cards[0]["name"], "Lightning Bolt");
+    assert_eq!(cards[0]["owned"], 4);
+    assert_eq!(cards[0]["inclusion_percent"], 60);
+    assert_eq!(cards[0]["also_in_decks"], json!(["Red Burn"]));
+    assert_eq!(cards[1]["name"], "Goblin Chieftain");
+    assert_eq!(cards[1]["owned"], 0);
+    assert_eq!(cards[1]["price"], 3.0);
+    assert!(cards[1].get("also_in_decks").is_none());
+    let owned = r[1]["result"]["structuredContent"]["categories"][0]["cards"].as_array().unwrap();
+    assert_eq!(owned.len(), 1, "owned_only");
+    assert_eq!(r[2]["result"]["structuredContent"]["message"], "Choose a commander to get suggestions");
+
+    srv.abort();
+    site_srv.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }

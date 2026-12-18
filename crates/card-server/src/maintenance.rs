@@ -20,7 +20,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 pub const EXCLUSIVE_WAIT: Duration = Duration::from_secs(60);
 
 /// Routes the gate leaves alone: those that take the lock themselves (the restores, the
-/// station upload, the import of someone's collection file: read without it, written with it),
+/// station upload, the import of someone's collection file and a deck from a URL: read without
+/// it, written with it),
 /// and the picture index import (it never touches a user's data; its own
 /// guard keeps index builds out).
 fn exempt(method: &Method, path: &str) -> bool {
@@ -34,6 +35,9 @@ fn exempt(method: &Method, path: &str) -> bool {
         ["", "api", "stations", _, "captures"] => true,
         ["", "api", "admin", "index", "import"] => true,
         ["", "api", "others", "import"] => true,
+        // A deck from another site's: the site is asked first, the write takes the gate
+        ["", "api", "decks"] => true,
+        ["", "api", "decks", _, "import"] => true,
         _ => false,
     }
 }

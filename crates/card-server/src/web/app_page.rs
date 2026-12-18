@@ -260,7 +260,8 @@ const APP_HTML: &str = r#"<!doctype html>
               </select>
             </div>
             <div class="row">
-              <button id="btn-deck-ideas" title="See preconstructed decks &amp; archetypes ranked by what you already own">What Can I Build?</button>
+              <button id="btn-deck-ideas" title="Precons, the commanders your collection builds, and decks that play a card, ranked by what you own">What Can I Build?</button>
+              <button id="btn-deck-url" title="Start a deck from a public Moxfield or Archidekt deck">+ From URL</button>
               <button class="primary" id="btn-new-deck">+ New Deck</button>
             </div>
           </div>
@@ -297,6 +298,9 @@ const APP_HTML: &str = r#"<!doctype html>
             <div class="row">
               <button class="primary" id="db-add-card">+ Add Cards</button>
               <button id="db-import">Import List</button>
+              <button id="db-suggest" title="Cards EDHREC sees played with this deck's commander">Suggestions</button>
+              <button id="db-popular" title="Public decks on Archidekt and Moxfield with this commander or of this format">Popular Decks</button>
+              <button id="db-arena" title="The deck as text for MTG Arena's Import, and what it costs in wildcards">Arena&hellip;</button>
               <select id="db-export">
                 <option value="">Export ▾</option>
                 <option value="text">Decklist (.txt)</option>

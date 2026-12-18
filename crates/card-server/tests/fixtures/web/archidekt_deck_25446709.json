@@ -1,0 +1,946 @@
+{
+ "id": 25446709,
+ "name": "Wargs & Spiders & Bears, OH MY!, S: playable",
+ "deckFormat": 1,
+ "categories": [
+  {
+   "id": 321988007,
+   "name": "Sorcery",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 321987935,
+   "name": "Land",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 321987684,
+   "name": "Enchantment",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 321987637,
+   "name": "Instant",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  },
+  {
+   "id": 321987488,
+   "name": "Creature",
+   "isPremier": false,
+   "includedInDeck": true,
+   "includedInPrice": true
+  }
+ ],
+ "cards": [
+  {
+   "id": 3376769326,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "e0c0f842-40fe-4776-a988-a35216bcfd47",
+    "collectorNumber": "132",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Old Fat Spider",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{4}{G}{G}",
+     "cmc": 6
+    }
+   }
+  },
+  {
+   "id": 3376765989,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 2,
+   "card": {
+    "uid": "3685c783-d837-4466-a960-ab3098db64c3",
+    "collectorNumber": "153",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Duskwatch Hunter",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black",
+      "Green"
+     ],
+     "manaCost": "{2}{B/G}",
+     "cmc": 3
+    }
+   }
+  },
+  {
+   "id": 3376766724,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "7d6ece3d-8e7a-41ad-974f-3c9748de4825",
+    "collectorNumber": "126",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Gigantic Big Bear",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{5}{G}{G}",
+     "cmc": 7
+    }
+   }
+  },
+  {
+   "id": 3376764063,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "804589b7-3ef9-473d-97cc-c61a2d41f70d",
+    "collectorNumber": "118",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Beorn, Reluctant Host // Till and Tend",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [
+      "Legendary"
+     ],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{4}{G} // {1}{G}",
+     "cmc": 5
+    }
+   }
+  },
+  {
+   "id": 3376764314,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "e95eba5c-e0d6-46b4-a0be-8e373b2185ea",
+    "collectorNumber": "117",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Bejeweled Warg",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{1}{G}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376764959,
+   "categories": [
+    "Enchantment"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "153ca57e-30f0-4ad7-ae9d-c55cbf0fd4c9",
+    "collectorNumber": "120",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Beorn's Hospitality",
+     "types": [
+      "Enchantment"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{1}{G}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376765142,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 2,
+   "card": {
+    "uid": "63c87009-ff1b-44b9-88b1-e26219094c67",
+    "collectorNumber": "64",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Desolation Prowler",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "{1}{B}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376767407,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 2,
+   "card": {
+    "uid": "9d9ef88f-d208-4788-9553-cd672b3be1fe",
+    "collectorNumber": "73",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Great Fierce Bee",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "{2}{B}",
+     "cmc": 3
+    }
+   }
+  },
+  {
+   "id": 3376767368,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "3ffe34d4-72f4-4562-a948-8909b9321e59",
+    "collectorNumber": "75",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Head of the Hunt",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "{2}{B}{B}",
+     "cmc": 4
+    }
+   }
+  },
+  {
+   "id": 3376772524,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "c397a298-bf7f-49d7-a26a-206ccf9e8120",
+    "collectorNumber": "150",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "The Chief Warg",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [
+      "Legendary"
+     ],
+     "colorIdentity": [
+      "Black",
+      "Green"
+     ],
+     "manaCost": "{2}{B}{G}",
+     "cmc": 4
+    }
+   }
+  },
+  {
+   "id": 3376768541,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 2,
+   "card": {
+    "uid": "8a50858a-33b5-4c45-9c31-5956ae5a33a6",
+    "collectorNumber": "128",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Little Bear",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{2}{G}",
+     "cmc": 3
+    }
+   }
+  },
+  {
+   "id": 3376768521,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "50202288-f433-4b56-8f60-349bda7b4f6b",
+    "collectorNumber": "159",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Large Bear",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black",
+      "Green"
+     ],
+     "manaCost": "{3}{B/G}{B/G}",
+     "cmc": 5
+    }
+   }
+  },
+  {
+   "id": 3376768916,
+   "categories": [
+    "Land"
+   ],
+   "quantity": 4,
+   "card": {
+    "uid": "612cf954-f86c-4629-99df-4874d56fded3",
+    "collectorNumber": "188",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Mirkwood",
+     "types": [
+      "Land"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black",
+      "Green"
+     ],
+     "manaCost": "",
+     "cmc": 0
+    }
+   }
+  },
+  {
+   "id": 3376769255,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "0feb9817-56e1-465a-851c-b2fe202aa8ae",
+    "collectorNumber": "133",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Ordinary Bear",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{3}{G}",
+     "cmc": 4
+    }
+   }
+  },
+  {
+   "id": 3376769514,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 3,
+   "card": {
+    "uid": "d3cbe830-7e95-4019-89c4-cfb36bcf00f8",
+    "collectorNumber": "78",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Nighthowl Pursuer",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "{B}",
+     "cmc": 1
+    }
+   }
+  },
+  {
+   "id": 3376769217,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 2,
+   "card": {
+    "uid": "96bc7d25-2828-478a-8fe5-a1f4ede8c9c0",
+    "collectorNumber": "130",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Nasty Little Rabbit",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{G}",
+     "cmc": 1
+    }
+   }
+  },
+  {
+   "id": 3376769283,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "3ad02b56-13ec-46ef-92bd-ae078b8bb517",
+    "collectorNumber": "2",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Old Thrush",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [],
+     "manaCost": "{2}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376770332,
+   "categories": [
+    "Instant"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "5900a0b4-aa89-4019-94c9-7e9ea3b4792e",
+    "collectorNumber": "135",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Quarrel",
+     "types": [
+      "Instant"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{1}{G}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376770568,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 3,
+   "card": {
+    "uid": "ea7b5052-b343-466d-879e-2a211657ef0a",
+    "collectorNumber": "80",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Ravening Warg",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "{1}{B}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376771221,
+   "categories": [
+    "Instant"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "16765eb2-d497-4cd6-b683-20eac2f10bbf",
+    "collectorNumber": "81",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Reverent Howl",
+     "types": [
+      "Instant"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "{2}{B}",
+     "cmc": 3
+    }
+   }
+  },
+  {
+   "id": 3376773909,
+   "categories": [
+    "Instant"
+   ],
+   "quantity": 2,
+   "card": {
+    "uid": "b06d9cee-bb0f-4fe7-ab2a-b55d36461aec",
+    "collectorNumber": "139",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Warg Tactics",
+     "types": [
+      "Instant"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{1}{G}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376774157,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "63078f42-f404-4c61-86be-45d934393b0a",
+    "collectorNumber": "141",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Wilderland Scrounger",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{4}{G}",
+     "cmc": 5
+    }
+   }
+  },
+  {
+   "id": 3376774781,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "0b4b1c59-bcec-4779-9e27-0e6f9feb4e11",
+    "collectorNumber": "3",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Troop of Ponies",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [],
+     "manaCost": "{2}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376772315,
+   "categories": [
+    "Land"
+   ],
+   "quantity": 6,
+   "card": {
+    "uid": "4031e5e4-e573-4130-8d20-4a606edef0a0",
+    "collectorNumber": "191",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Swamp",
+     "types": [
+      "Land"
+     ],
+     "superTypes": [
+      "Basic"
+     ],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "",
+     "cmc": 0
+    }
+   }
+  },
+  {
+   "id": 3376766574,
+   "categories": [
+    "Land"
+   ],
+   "quantity": 10,
+   "card": {
+    "uid": "c3e84b42-5423-4d4d-b8fc-cfbb2c53a4ca",
+    "collectorNumber": "193",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Forest",
+     "types": [
+      "Land"
+     ],
+     "superTypes": [
+      "Basic"
+     ],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "",
+     "cmc": 0
+    }
+   }
+  },
+  {
+   "id": 3376773888,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 2,
+   "card": {
+    "uid": "1ccbf823-846f-4f09-9c67-1deebb5d1d92",
+    "collectorNumber": "140",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Wargling",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{1}{G}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376763421,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 2,
+   "card": {
+    "uid": "81263d5d-e402-4813-9458-161112da27ab",
+    "collectorNumber": "116",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Attercop",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{1}{G}",
+     "cmc": 2
+    }
+   }
+  },
+  {
+   "id": 3376765452,
+   "categories": [
+    "Enchantment"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "550cd0b6-ca61-4db7-9d20-0b68c48066f9",
+    "collectorNumber": "123",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Dancing from Dark to Dawn",
+     "types": [
+      "Enchantment"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{3}{G}{G}",
+     "cmc": 5
+    }
+   }
+  },
+  {
+   "id": 3376767026,
+   "categories": [
+    "Sorcery"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "5d485d70-c7b9-40a4-9089-5e7f1c2b9213",
+    "collectorNumber": "69",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Gnashing of Teeth",
+     "types": [
+      "Sorcery"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "{1}{B}{B}",
+     "cmc": 3
+    }
+   }
+  },
+  {
+   "id": 3376765820,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "bbc634af-63d2-444a-8123-85f16fe3e364",
+    "collectorNumber": "151",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Chief Warg's Company",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black",
+      "Green"
+     ],
+     "manaCost": "{1}{B}{G}",
+     "cmc": 3
+    }
+   }
+  },
+  {
+   "id": 3495364544,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "67d52db5-597e-46d5-af39-c3a2de107d30",
+    "collectorNumber": "66",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Dreaded Bat-Cloud",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "{4}{B}",
+     "cmc": 5
+    }
+   }
+  },
+  {
+   "id": 3376764637,
+   "categories": [
+    "Creature"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "949e4c23-d0e7-4e11-abd4-33ff78b1c963",
+    "collectorNumber": "230",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Beorn the Fierce",
+     "types": [
+      "Creature"
+     ],
+     "superTypes": [
+      "Legendary"
+     ],
+     "colorIdentity": [
+      "Green"
+     ],
+     "manaCost": "{3}{G}{G}",
+     "cmc": 5
+    }
+   }
+  },
+  {
+   "id": 3523285911,
+   "categories": [
+    "Sorcery"
+   ],
+   "quantity": 1,
+   "card": {
+    "uid": "fd145e3a-c889-4390-accb-863dbcc845ce",
+    "collectorNumber": "84",
+    "edition": {
+     "editioncode": "hob",
+     "editionname": "The Hobbit"
+    },
+    "oracleCard": {
+     "name": "Stir Up Trouble",
+     "types": [
+      "Sorcery"
+     ],
+     "superTypes": [],
+     "colorIdentity": [
+      "Black"
+     ],
+     "manaCost": "{B}",
+     "cmc": 1
+    }
+   }
+  }
+ ]
+}

@@ -18,7 +18,7 @@ pub struct DeckLegalityReport {
     pub warnings: Vec<String>,
 }
 
-fn is_basic_land(type_line: &str, name: &str) -> bool {
+pub fn is_basic_land(type_line: &str, name: &str) -> bool {
     let tl = type_line.to_ascii_lowercase();
     if tl.contains("basic") && tl.contains("land") {
         return true;
@@ -60,6 +60,14 @@ fn parse_color_set(raw: &str) -> HashSet<char> {
     raw.chars()
         .filter(|c| matches!(c, 'W' | 'U' | 'B' | 'R' | 'G'))
         .collect()
+}
+
+/// Formats with a commander: their side board is a list of cards being considered, not played.
+pub fn is_commander_format(format: &str) -> bool {
+    matches!(
+        format.trim().to_ascii_lowercase().as_str(),
+        "commander" | "edh" | "brawl" | "standardbrawl" | "historicbrawl" | "oathbreaker"
+    )
 }
 
 pub fn check_deck_legality(

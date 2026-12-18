@@ -30,6 +30,10 @@ pub struct AppState {
     pub duplicate_guard: Arc<DuplicateGuard>,
     /// Writers hold it shared; a backup snapshot or a restore holds it alone (see `maintenance`).
     pub maintenance: Arc<tokio::sync::RwLock<()>>,
+    /// EDHREC / Archidekt / Moxfield, through the web cache (tests point it at a stand-in)
+    pub recommend: Arc<crate::recommendations::Recommendations>,
+    /// "What can I build?" runs, per user and kind
+    pub deck_ideas: Arc<crate::deck_ideas::Runs>,
 }
 
 impl AppState {
@@ -56,6 +60,8 @@ impl AppState {
             price_updater: ShopPriceUpdater::default(),
             duplicate_guard: Arc::new(DuplicateGuard::default()),
             maintenance: Arc::new(tokio::sync::RwLock::new(())),
+            recommend: Arc::new(crate::recommendations::Recommendations::new(data_dir)),
+            deck_ideas: Arc::default(),
         })
     }
 

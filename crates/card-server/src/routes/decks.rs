@@ -3,6 +3,7 @@ use crate::auth::{ApiError, AuthUser};
 use crate::collection_db::{
     CollectionDb, CreateDeckInput, UpdateDeckInput, UpsertDeckCardInput,
 };
+use crate::deck_ideas;
 use crate::precons;
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -33,15 +34,63 @@ pub async fn list_decks(
     Ok(Json(json!({ "success": true, "decks": decks })))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CreateDeckReq {
+    #[serde(default)]
+    pub name: String,
+    pub game: Option<String>,
+    pub format: Option<String>,
+    pub notes: Option<String>,
+    pub kind: Option<String>,
+    pub exact_set: Option<bool>,
+    /// A Moxfield or Archidekt deck to start from (its name and format when none is given)
+    pub url: Option<String>,
+}
+
+/// A new deck, empty or from another site's deck (`url`). The site is asked before anything is
+/// written, and outside the maintenance gate (exempt in `maintenance`): only the write takes it.
 pub async fn create_deck(
+    State(st): State<AppState>,
     auth: AuthUser,
-    Json(input): Json<CreateDeckInput>,
+    Json(req): Json<CreateDeckReq>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let site = match req.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        Some(url) => Some(st.recommend.deck_from_url(url).await?),
+        None => None,
+    };
+    let format = match (&site, req.format.as_deref().map(str::trim).filter(|f| !f.is_empty())) {
+        (_, Some(f)) => f.to_ascii_lowercase(),
+        (Some(site), None) => deck_ideas::deck_format_for(site.format.as_deref(), &site.entries),
+        (None, None) => "commander".into(),
+    };
+    let name = match (req.name.trim(), &site) {
+        ("", Some(site)) => site.name.chars().take(80).collect(),
+        (name, _) => name.to_string(),
+    };
+    let (entries, unknown) = match &site {
+        Some(site) => deck_ideas::resolve_entries(&st.cards_db, &site.entries, &format),
+        None => (Vec::new(), Vec::new()),
+    };
+    if site.is_some() && entries.is_empty() {
+        return Err(ApiError::bad_request("That deck has no cards"));
+    }
+    let _writing = crate::maintenance::writing(&st).await;
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
-    let deck = cdb.create_deck(&input)?;
+    let tx = cdb.conn().unchecked_transaction().map_err(crate::db::DbError::from)?;
+    let deck = cdb.create_deck(&CreateDeckInput {
+        game: req.game.clone(),
+        name,
+        format: Some(format),
+        notes: req.notes.clone(),
+        kind: req.kind.clone(),
+        exact_set: req.exact_set,
+    })?;
+    let added = if entries.is_empty() { 0 } else { cdb.import_deck_entries(deck.id, &entries, false)? };
+    tx.commit().map_err(crate::db::DbError::from)?;
+    let deck = cdb.get_deck_summary(deck.id)?.unwrap_or(deck);
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "success": true, "deck": deck })),
+        Json(json!({ "success": true, "deck": deck, "added": added, "unknown": unknown })),
     ))
 }
 
@@ -111,15 +160,38 @@ pub async fn duplicate_deck(
 
 #[derive(Debug, Deserialize)]
 pub struct ImportDeckReq {
+    #[serde(default)]
     pub text: String,
+    /// A Moxfield or Archidekt deck instead of a pasted list
+    pub url: Option<String>,
+    /// Empty the deck first (from a URL only)
+    #[serde(default)]
+    pub replace: bool,
 }
 
+/// Cards for a deck from a pasted list, or from another site's deck (`url`: asked before
+/// anything is written, outside the maintenance gate, which only the write takes).
 pub async fn import_deck_cards(
     State(st): State<AppState>,
     auth: AuthUser,
     Path(deck_id): Path<i64>,
     Json(req): Json<ImportDeckReq>,
 ) -> Result<impl IntoResponse, ApiError> {
+    if let Some(url) = req.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        let format = {
+            let cdb = CollectionDb::open(&auth.store.collection_db())?;
+            cdb.get_deck_summary(deck_id)?.ok_or_else(|| ApiError::not_found("Deck not found"))?.format
+        };
+        let site = st.recommend.deck_from_url(url).await?;
+        let (entries, unknown) = deck_ideas::resolve_entries(&st.cards_db, &site.entries, &format);
+        let _writing = crate::maintenance::writing(&st).await;
+        let cdb = CollectionDb::open(&auth.store.collection_db())?;
+        let added = cdb.import_deck_entries(deck_id, &entries, req.replace)?;
+        let arena_path = auth.store.arena_inventory_db();
+        let detail = cdb.get_deck_detail_with_arena(deck_id, &st.cards_db, Some(&arena_path), true)?;
+        return Ok(Json(json!({ "success": true, "added": added, "unknown": unknown, "name": site.name, "detail": detail })));
+    }
+    let _writing = crate::maintenance::writing(&st).await;
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
     let (added, detail) = cdb.import_decklist_text(deck_id, &req.text, &st.cards_db)?;
     Ok(Json(json!({ "success": true, "added": added, "detail": detail })))
@@ -138,7 +210,21 @@ pub async fn export_deck(
 ) -> Result<impl IntoResponse, ApiError> {
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
     let kind = query.kind.as_deref().unwrap_or("text");
-    let (filename, text) = cdb.export_deck_text(deck_id, kind, &st.cards_db)?;
+    let (filename, text) = if kind.eq_ignore_ascii_case("arena") {
+        // As Arena's Import button takes it: names only, cards not on Arena left out
+        let detail = cdb.get_deck_detail(deck_id, &st.cards_db, false)?.ok_or_else(|| ApiError::not_found("Deck not found"))?;
+        let arena_path = auth.store.arena_inventory_db();
+        let check = deck_ideas::arena_check(
+            &detail,
+            &st.cards_db,
+            &arena::owned_by_name_arena(&arena_path),
+            &arena::read_arena_summary(&arena_path),
+        );
+        let (name, _) = cdb.export_deck_text(deck_id, "text", &st.cards_db)?;
+        (name.replace(".txt", "-arena.txt"), check["text"].as_str().unwrap_or("").to_string())
+    } else {
+        cdb.export_deck_text(deck_id, kind, &st.cards_db)?
+    };
     Ok((
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
@@ -253,4 +339,159 @@ pub async fn create_deck_from_precon(
         StatusCode::CREATED,
         Json(json!({ "success": true, "deck": deck, "detail": detail })),
     ))
+}
+
+/// Copies owned per lower-case name, in the collection a deck kind is of.
+fn owned_of(auth: &AuthUser, kind: &str) -> Result<std::collections::HashMap<String, i64>, ApiError> {
+    if kind == "arena" {
+        return Ok(arena::owned_by_name_arena(&auth.store.arena_inventory_db()));
+    }
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let mut st = cdb
+        .conn()
+        .prepare("SELECT LOWER(card_name), SUM(quantity) FROM inventory GROUP BY LOWER(card_name)")
+        .map_err(crate::db::DbError::from)?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(crate::db::DbError::from)?;
+    Ok(rows.flatten().collect())
+}
+
+/// `GET /api/decks/{id}/suggestions`: EDHREC's cards for the deck's commander, with the copies
+/// owned and the other decks playing them; the deck's own cards left out.
+pub async fn deck_suggestions(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(deck_id): Path<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (detail, needed) = {
+        let cdb = CollectionDb::open(&auth.store.collection_db())?;
+        let arena_path = auth.store.arena_inventory_db();
+        let detail = cdb
+            .get_deck_detail_with_arena(deck_id, &st.cards_db, Some(&arena_path), true)?
+            .ok_or_else(|| ApiError::not_found("Deck not found"))?;
+        let needed = cdb.needed_by_name(&detail.deck.kind)?;
+        (detail, needed)
+    };
+    let owned = owned_of(&auth, &detail.deck.kind)?;
+    Ok(Json(deck_ideas::suggestions(&st.recommend, &st.cards_db, &detail, &owned, &needed).await?))
+}
+
+/// `GET /api/decks/{id}/arena`: the deck as text for Arena's Import button (names only; cards
+/// not on Arena left out), and what building it in Arena takes: the copies held, the cards to
+/// craft and their wildcards, beside the wildcards of the last Arena import.
+pub async fn deck_arena(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(deck_id): Path<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let detail = cdb
+        .get_deck_detail(deck_id, &st.cards_db, false)?
+        .ok_or_else(|| ApiError::not_found("Deck not found"))?;
+    let arena_path = auth.store.arena_inventory_db();
+    let owned = arena::owned_by_name_arena(&arena_path);
+    let summary = arena::read_arena_summary(&arena_path);
+    Ok(Json(deck_ideas::arena_check(&detail, &st.cards_db, &owned, &summary)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PopularQuery {
+    pub deck_id: Option<i64>,
+    pub format: Option<String>,
+}
+
+/// `GET /api/decks/popular`: public decks on Archidekt / Moxfield with a deck's commander
+/// (`deck_id`), or of a format.
+pub async fn popular_decks(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<PopularQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (format, commander) = match q.deck_id {
+        Some(id) => {
+            let cdb = CollectionDb::open(&auth.store.collection_db())?;
+            let detail = cdb.get_deck_detail(id, &st.cards_db, false)?.ok_or_else(|| ApiError::not_found("Deck not found"))?;
+            let commander = detail.cards.iter().find(|c| c.board == "commander").map(|c| c.card_name.clone());
+            (detail.deck.format, commander)
+        }
+        None => (q.format.unwrap_or_default().trim().to_ascii_lowercase(), None),
+    };
+    if format.is_empty() {
+        return Err(ApiError::bad_request("Unknown format"));
+    }
+    let (decks, problems) = st.recommend.popular_decks(commander.as_deref(), &format, 12, None).await;
+    Ok(Json(json!({ "success": true, "decks": decks, "problems": problems, "commander": commander })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct IdeasRunReq {
+    #[serde(default)]
+    pub stop: bool,
+    pub card: Option<String>,
+    pub format: Option<String>,
+    /// "arena": owned is counted in the Arena collection
+    pub collection: Option<String>,
+}
+
+/// `GET /api/decks/ideas/{kind}`: the user's "What can I build?" run of a kind.
+pub async fn ideas_run_state(auth: AuthUser, State(st): State<AppState>, Path(kind): Path<String>) -> Result<impl IntoResponse, ApiError> {
+    if !matches!(kind.as_str(), "commanders" | "card") {
+        return Err(ApiError::not_found("Unknown search"));
+    }
+    Ok(Json(match st.deck_ideas.get(&auth.user.id, &kind) {
+        Some(run) => deck_ideas::run_view(&run.lock().unwrap_or_else(|p| p.into_inner()), &kind),
+        None => json!({"success": true, "started": false, "running": false, "items": []}),
+    }))
+}
+
+/// `POST /api/decks/ideas/{kind}`: start a run (replacing the user's run of that kind; answers
+/// are cached, so a second run is quick), or `{"stop": true}` to end it, keeping what was found.
+///   commanders  owned legendary creatures, by the share of their EDHREC cards that is owned
+///   card        public decks playing a card in a format (Archidekt), by the share owned
+pub async fn ideas_run_start(
+    auth: AuthUser,
+    State(st): State<AppState>,
+    Path(kind): Path<String>,
+    Json(req): Json<IdeasRunReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !matches!(kind.as_str(), "commanders" | "card") {
+        return Err(ApiError::not_found("Unknown search"));
+    }
+    if req.stop {
+        if let Some(run) = st.deck_ideas.get(&auth.user.id, &kind) {
+            run.lock().unwrap_or_else(|p| p.into_inner()).stopped = true;
+        }
+        return ideas_run_state(auth, State(st), Path(kind)).await.map(IntoResponse::into_response);
+    }
+    let collection = if req.collection.as_deref() == Some("arena") { "arena" } else { "paper" };
+    let card = req.card.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+    let format = req.format.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_ascii_lowercase);
+    if kind == "card" && (card.is_none() || format.is_none()) {
+        return Err(ApiError::bad_request("Choose a format and a card"));
+    }
+    let owned = owned_of(&auth, collection)?;
+    let run = deck_ideas::Run {
+        running: true,
+        card: card.clone(),
+        format: format.clone(),
+        collection: collection.into(),
+        ..Default::default()
+    };
+    let run = st.deck_ideas.start(&auth.user.id, &kind, run);
+    let rec = st.recommend.clone();
+    if kind == "commanders" {
+        // The candidates: owned cards that can lead a deck (read now; nothing held while it runs)
+        let names: Vec<String> = owned.keys().cloned().collect();
+        let mut legends: Vec<_> = deck_ideas::cards_by_names(&st.cards_db, &names)
+            .into_values()
+            .filter(deck_ideas::can_be_commander)
+            .collect();
+        legends.sort_by(|a, b| a.name.cmp(&b.name));
+        tokio::spawn(deck_ideas::run_commanders(rec, run.clone(), legends, owned));
+    } else {
+        tokio::spawn(deck_ideas::run_card(rec, run.clone(), card.unwrap_or_default(), format.unwrap_or_default(), owned));
+    }
+    let view = deck_ideas::run_view(&run.lock().unwrap_or_else(|p| p.into_inner()), &kind);
+    Ok(Json(view).into_response())
 }

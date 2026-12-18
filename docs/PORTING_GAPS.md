@@ -50,12 +50,13 @@ The phone calls 6 server endpoints. **[read]**
 - `capture_copy` (keep a high-res copy), `/api/inventory/suggested`. **[grep]** `scan_location` *is* covered by `default_location` in scan prefs.
 
 ### Decks
-- **EDHREC card suggestions for a commander** (`/api/decks/<id>/suggestions`). **[read]** Absent from the server and the UI. `card-mcp` also lacks `suggest_for_deck`.
-- **Deck ideas beyond precons.** Legacy kinds: `commanders` (which commanders your collection builds, from EDHREC), `card` (decks using a card), popular decks from Archidekt/Moxfield. **[read]** Rust `/api/decks/ideas` scores precons only.
-- **Import a deck from a Moxfield/Archidekt URL.** **[read]** `ImportDeckReq` has only `text`.
-- **Arena wildcard cost of a user's own Arena deck** (`/api/decks/<id>/arena`). **[read]** Wildcards are only counted for precons and the account total.
-- **"Used by another deck"** (ownership across decks). **[read]** Only `card-mcp` computes it, on the client side.
+- ✔ (Phase 7) **EDHREC card suggestions for a commander** (`/api/decks/<id>/suggestions`). **[read]** Absent from the server and the UI. `card-mcp` also lacks `suggest_for_deck`.
+- ✔ (Phase 7) **Deck ideas beyond precons.** Legacy kinds: `commanders` (which commanders your collection builds, from EDHREC), `card` (decks using a card), popular decks from Archidekt/Moxfield. **[read]** Rust `/api/decks/ideas` scores precons only.
+- ✔ (Phase 7) **Import a deck from a Moxfield/Archidekt URL.** **[read]** `ImportDeckReq` has only `text`.
+- ✔ (Phase 7) **Arena wildcard cost of a user's own Arena deck** (`/api/decks/<id>/arena`). **[read]** Wildcards are only counted for precons and the account total.
+- ✔ (Phase 7) **"Used by another deck"** (ownership across decks). **[read]** Only `card-mcp` computes it, on the client side.
 - `/api/precons/<file>/own` (add a precon to the collection). **[grep]**
+- **EDHREC's average deck for a commander** (legacy `average_deck`, a new deck's source `average`). **[read]** Not ported in Phase 7.
 
 ### Reading / AI
 - **AI provider management:** listing models per provider, discovering local Ollama models, editing/testing/resetting prompts, per-provider credentials. **[read]** `vision_ai.rs` has one fixed `MTG_PROMPT` and one provider/model/key.

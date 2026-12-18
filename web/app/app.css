@@ -825,3 +825,9 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .sale-tile.is-ticked { border-color: var(--accent); background: rgba(16, 185, 129, 0.08); }
 .sale-tile img { width: 44px; height: 61px; object-fit: cover; border-radius: 4px; }
 .sale-preview canvas { width: 100%; height: auto; max-height: 72vh; object-fit: contain; border-radius: 8px; cursor: pointer; display: block; }
+
+/* Phase 7: deck ideas from other sites */
+.also-in { font-size: 0.68rem; padding: 0 0.35rem; margin-left: 0.25rem; vertical-align: middle; }
+.suggest-list { max-height: 62vh; overflow-y: auto; display: grid; gap: 0.6rem; }
+.suggest-row.added { opacity: 0.55; }
+.craft-list { margin: 0.35rem 0; padding-left: 1.2rem; max-height: 180px; overflow-y: auto; }

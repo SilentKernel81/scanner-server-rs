@@ -84,6 +84,8 @@ pub fn instructions(allow_deck_writes: bool) -> String {
          and help them build and improve decks from the cards they own.\n\
          - Start with list_decks, then get_deck for one deck. 'owned_quantity' is how many copies the user owns.\n\
          - Prefer cards the user owns; say when a suggestion would need buying and what it costs.\n\
+         - suggest_for_deck gives the cards EDHREC sees played with a deck's commander, marking which the user owns.\n\
+         - A card with also_in_decks is wanted by another of the user's decks: say so.\n\
          - propose_deck_changes checks a change (legality, color identity, copy limits, owned copies) without mutating anything.\n\
          - Every price is in the currency named in 'prices_in' (USD or EUR); 'unknown' means do not guess a currency.\n\
          - For MTG Arena (kind='arena' / collection='arena'), missing cards cost wildcards of their rarity, never money.\n\
@@ -116,6 +118,20 @@ pub fn tool_definitions(allow_deck_writes: bool) -> Vec<Value> {
                 "required": ["deck"]
             },
             "annotations": ro
+        }),
+        json!({
+            "name": "suggest_for_deck",
+            "description": "Popular cards for a commander deck (EDHREC): by category, each with how many of the commander's decks play it (inclusion %), synergy, the copies the user owns, its price (paper) or rarity (Arena), and the user's other decks that play it. The deck's own cards are left out. Commander decks only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "deck": { "type": "string", "description": "Deck id, name, or commander" },
+                    "owned_only": { "type": "boolean", "description": "Only cards the user owns (default false)" },
+                    "per_category": { "type": "integer", "description": "Most cards per category (default 10)" }
+                },
+                "required": ["deck"]
+            },
+            "annotations": json!({ "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true })
         }),
         json!({
             "name": "check_deck",
@@ -374,6 +390,12 @@ pub async fn dispatch_tool(
             let deck = req_str(args, "deck")?;
             check_deck(api, &deck).await?
         }
+        "suggest_for_deck" => {
+            let deck = req_str(args, "deck")?;
+            let owned_only = args.get("owned_only").and_then(Value::as_bool).unwrap_or(false);
+            let per = args.get("per_category").and_then(Value::as_u64).unwrap_or(10).clamp(1, 100) as usize;
+            suggest_for_deck(api, &deck, owned_only, per).await?
+        }
         "missing_cards" => {
             let deck = req_str(args, "deck")?;
             missing_cards(api, &deck).await?
@@ -577,6 +599,15 @@ async fn get_deck(api: &ScannerApi, query: &str, with_text: bool) -> Result<Valu
         if with_text {
             line["text"] = c["oracle_text"].clone();
         }
+        // The user's other decks (same kind) that want this card too
+        let others: Vec<Value> = c
+            .get("elsewhere")
+            .and_then(Value::as_array)
+            .map(|uses| uses.iter().map(|u| u["deck"].clone()).collect())
+            .unwrap_or_default();
+        if !others.is_empty() {
+            line["also_in_decks"] = Value::Array(others);
+        }
         boards.entry(board).or_default().push(line);
     }
     Ok(json!({
@@ -594,6 +625,59 @@ async fn get_deck(api: &ScannerApi, query: &str, with_text: bool) -> Result<Valu
         },
         "legality": det["legality"],
         "boards": boards,
+    }))
+}
+
+/// EDHREC's cards for a deck's commander (the server's `/api/decks/{id}/suggestions`), trimmed.
+async fn suggest_for_deck(api: &ScannerApi, query: &str, owned_only: bool, per: usize) -> Result<Value, ApiError> {
+    let det = load_deck_detail(api, query).await?;
+    let deck = &det["deck"];
+    let id = deck.get("id").and_then(Value::as_i64).unwrap_or(0);
+    let arena = deck.get("kind").and_then(Value::as_str) == Some("arena");
+    let found = api.get(&format!("/api/decks/{id}/suggestions")).await?;
+    if let Some(msg) = found.get("message").and_then(Value::as_str) {
+        return Ok(json!({ "deck": deck["name"], "message": msg, "categories": [] }));
+    }
+    let mut categories = Vec::new();
+    for group in found.get("categories").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let cards: Vec<Value> = group
+            .get("cards")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| !owned_only || c.get("owned").and_then(Value::as_i64).unwrap_or(0) > 0)
+            .take(per)
+            .map(|c| {
+                let mut line = json!({
+                    "name": c["name"],
+                    "inclusion_percent": c["inclusion"],
+                    "synergy_percent": c["synergy"],
+                    "owned": c["owned"],
+                    "type": c["type_line"],
+                    "cost": c["mana_cost"],
+                });
+                if arena {
+                    line["rarity"] = c["rarity"].clone();
+                } else {
+                    line["price"] = c["price_usd"].clone();
+                }
+                if c.get("elsewhere").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+                    line["also_in_decks"] = c["elsewhere"].clone();
+                }
+                line
+            })
+            .collect();
+        if !cards.is_empty() {
+            categories.push(json!({ "title": group["title"], "cards": cards }));
+        }
+    }
+    Ok(json!({
+        "deck": deck["name"],
+        "kind": deck["kind"],
+        "edhrec_decks": found["decks"],
+        "source": found["url"],
+        "categories": categories,
     }))
 }
 

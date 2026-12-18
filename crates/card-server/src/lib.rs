@@ -14,6 +14,8 @@ pub mod maintenance;
 pub mod others;
 pub mod pending;
 pub mod precons;
+pub mod recommendations;
+pub mod deck_ideas;
 pub mod prices;
 pub mod reading;
 pub mod routes;
@@ -275,6 +277,13 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::decks::list_decks).post(routes::decks::create_deck),
         )
         .route("/api/decks/ideas", get(routes::decks::deck_ideas))
+        .route(
+            "/api/decks/ideas/{kind}",
+            get(routes::decks::ideas_run_state).post(routes::decks::ideas_run_start),
+        )
+        .route("/api/decks/popular", get(routes::decks::popular_decks))
+        .route("/api/decks/{id}/suggestions", get(routes::decks::deck_suggestions))
+        .route("/api/decks/{id}/arena", get(routes::decks::deck_arena))
         .route(
             "/api/decks/from-precon",
             post(routes::decks::create_deck_from_precon),

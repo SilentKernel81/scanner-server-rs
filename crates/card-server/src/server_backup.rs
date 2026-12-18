@@ -8,7 +8,7 @@
 //! - `image_index.zip`: the picture index, as the admin page exports it
 //!
 //! Not in it, because it can be downloaded again: the card catalog (`cards_database.db`,
-//! ~270 MB), the shop prices, the precon cache. Also not the users' own backups (they would
+//! ~270 MB), the shop prices, the web cache (`web_cache.db`). Also not the users' own backups (they would
 //! nest), nor the previous picture index, nor logs.
 //!
 //! It is taken in two steps. [`snapshot`] runs while the maintenance gate is held alone (no

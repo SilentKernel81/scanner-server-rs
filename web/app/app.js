@@ -1752,6 +1752,7 @@ function renderDeckBuilder() {
         sc.className = 'stack-card';
         sc.innerHTML = `${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : `<div style="padding:1rem;background:var(--card)">${esc(c.card_name)}</div>`}
           <div class="stack-card-badge">&times;${c.quantity}${c.owned_quantity < c.quantity ? ' · Need ' + (c.quantity - c.owned_quantity) : ''}</div>`;
+        if ((c.elsewhere || []).length) sc.title = 'Also in: ' + c.elsewhere.map((u) => `${u.deck} (${u.quantity})`).join(', ');
         sc.onclick = () => {
           if (confirm(`Remove 1× ${c.card_name} from deck?`)) adjustDeckCard(c, -1);
         };
@@ -1778,7 +1779,7 @@ function renderDeckBuilder() {
             <span>${c.quantity}</span>
             <button class="dc-inc">+</button>
           </div>
-          <div class="deck-row-name" title="${esc(c.card_name)}">${esc(c.card_name)}</div>
+          <div class="deck-row-name" title="${esc(c.card_name)}">${esc(c.card_name)}${alsoInHtml(c)}</div>
           <span style="white-space:nowrap">${renderManaCost(c.mana_cost)}</span>
           <span class="${miss ? 'owned-miss' : 'owned-ok'}">${miss ? `Need ${miss}` : '✓'}</span>
           <span class="muted num" style="font-size:0.78rem">${c.price_usd != null ? fmtMoney(c.price_usd) : ''}</span>`;
@@ -1795,6 +1796,165 @@ function renderDeckBuilder() {
     host.appendChild(cols);
   }
 }
+
+/* The other decks (of this kind) that want a card: their copies are not free for this one */
+function alsoInHtml(c) {
+  const uses = c.elsewhere || [];
+  if (!uses.length) return '';
+  const names = uses.map((u) => `${u.deck} (${u.quantity})`).join(', ');
+  return ` <span class="pill muted also-in" title="Also in: ${esc(names)}">also in ${uses.length === 1 ? esc(uses[0].deck) : uses.length + ' decks'}</span>`;
+}
+
+function modalShell(title, body, wide = false) {
+  const root = $('modal-root');
+  root.innerHTML = `
+    <div class="modal-backdrop" id="modal-bg">
+      <div class="modal ${wide ? '' : 'narrow'}">
+        <div class="modal-hdr"><h2>${title}</h2><button class="ghost" id="m-close">&times; Close</button></div>
+        ${body}
+      </div>
+    </div>`;
+  const close = () => { root.innerHTML = ''; };
+  $('m-close').onclick = close;
+  $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
+  return close;
+}
+
+function unknownNote(unknown) {
+  return (unknown || []).length ? ` (${unknown.length} not in the card data, kept as written: ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? '…' : ''})` : '';
+}
+
+/* A new deck from a public Moxfield / Archidekt deck */
+async function deckFromUrl(url, kind) {
+  const r = await api('/api/decks', { method: 'POST', body: JSON.stringify({ url, kind }) });
+  toast(`Created "${r.deck.name}": ${r.added} cards${unknownNote(r.unknown)}`, (r.unknown || []).length > 0);
+  $('modal-root').innerHTML = '';
+  await loadDecks();
+  openDeck(r.deck.id);
+}
+
+$('btn-deck-url').onclick = () => {
+  modalShell('New Deck from a URL', `
+    <p class="muted" style="margin-top:0">The address of a public Moxfield or Archidekt deck. Its name and format come with it.</p>
+    <input id="url-in" style="width:100%" placeholder="https://archidekt.com/decks/... or https://moxfield.com/decks/...">
+    <div class="row" style="margin-top:0.75rem">
+      <select id="url-kind"><option value="paper">Paper deck</option><option value="arena" ${S.deckKind === 'arena' ? 'selected' : ''}>MTG Arena deck</option></select>
+      <button class="primary" id="url-go">Create Deck</button>
+    </div>`);
+  $('url-in').focus();
+  $('url-go').onclick = async () => {
+    const url = $('url-in').value.trim();
+    if (!url) return;
+    $('url-go').disabled = true;
+    try { await deckFromUrl(url, $('url-kind').value); } catch (e) { toast(e.message, true); $('url-go').disabled = false; }
+  };
+};
+
+/* EDHREC's cards for the deck's commander */
+$('db-suggest').onclick = async () => {
+  const det = S.activeDeckDetail;
+  const paper = det.deck.kind !== 'arena';
+  modalShell('Suggestions', '<div id="sg-body" class="muted">Asking EDHREC…</div>', true);
+  let res;
+  try { res = await api(`/api/decks/${S.activeDeckId}/suggestions`); } catch (e) { $('sg-body').textContent = e.message; return; }
+  if (res.message) { $('sg-body').textContent = res.message; return; }
+  const body = $('sg-body');
+  body.className = '';
+  body.innerHTML = `
+    <div class="row-between" style="margin-bottom:0.5rem">
+      <span class="muted">Played with this commander in ${res.decks.toLocaleString()} decks on <a href="${esc(res.url)}" target="_blank" rel="noopener">EDHREC</a>. The deck's own cards are left out.</span>
+      <label class="chip-toggle"><input type="checkbox" id="sg-owned"><span>Owned only</span></label>
+    </div>
+    <div id="sg-list" class="suggest-list"></div>`;
+  const draw = () => {
+    const ownedOnly = $('sg-owned').checked;
+    $('sg-list').innerHTML = res.categories.map((cat, ci) => {
+      const cards = cat.cards.filter((c) => !ownedOnly || c.owned > 0);
+      if (!cards.length) return '';
+      return `<div class="suggest-cat"><div class="deck-group-hdr"><span>${esc(cat.title)}</span><span>${cards.length}</span></div>
+        ${cards.map((c, i) => `
+          <div class="deck-row suggest-row" data-cat="${ci}" data-i="${cat.cards.indexOf(c)}">
+            <button class="sm sg-add" title="Add to the deck">+</button>
+            <div class="deck-row-name" title="${esc(c.type_line)}">${esc(c.name)}${(c.elsewhere || []).length ? ` <span class="pill muted also-in" title="Also in: ${esc(c.elsewhere.join(', '))}">also in ${c.elsewhere.length === 1 ? esc(c.elsewhere[0]) : c.elsewhere.length + ' decks'}</span>` : ''}</div>
+            <span class="muted num" title="Share of the commander's decks playing it · synergy">${c.inclusion}% · ${c.synergy > 0 ? '+' : ''}${c.synergy}</span>
+            <span class="${c.owned ? 'owned-ok' : 'owned-miss'}">${c.owned ? `✓ ${c.owned}` : (paper ? (c.price_usd != null ? fmtMoney(c.price_usd) : 'buy') : esc(c.rarity || ''))}</span>
+          </div>`).join('')}</div>`;
+    }).join('') || '<div class="muted">Nothing owned among the suggestions.</div>';
+    $('sg-list').querySelectorAll('.suggest-row').forEach((row) => {
+      const c = res.categories[+row.dataset.cat].cards[+row.dataset.i];
+      if (c.image_uri) {
+        row.onmouseenter = (ev) => showHoverPreview(c.image_uri, ev);
+        row.onmouseleave = hideHoverPreview;
+      }
+      row.querySelector('.sg-add').onclick = async (ev) => {
+        ev.target.disabled = true;
+        try {
+          const r = await api(`/api/decks/${S.activeDeckId}/cards`, { method: 'POST', body: JSON.stringify({ card_name: c.name, card_id: c.card_id, quantity: 1, board: 'main' }) });
+          S.activeDeckDetail = r.detail;
+          renderDeckBuilder();
+          row.classList.add('added');
+          toast(`Added ${c.name}`);
+        } catch (e) { toast(e.message, true); ev.target.disabled = false; }
+      };
+    });
+  };
+  $('sg-owned').onchange = draw;
+  draw();
+};
+
+/* Public decks with this commander, or of this format */
+$('db-popular').onclick = async () => {
+  const kind = S.activeDeckDetail.deck.kind;
+  modalShell('Popular Decks', '<div id="pop-body" class="muted">Asking Archidekt and Moxfield…</div>', true);
+  let res;
+  try { res = await api(`/api/decks/popular?deck_id=${S.activeDeckId}`); } catch (e) { $('pop-body').textContent = e.message; return; }
+  const body = $('pop-body');
+  body.className = '';
+  body.innerHTML = `
+    ${res.commander ? `<p class="muted" style="margin-top:0">Most viewed public decks with ${esc(res.commander)}.</p>` : ''}
+    ${(res.problems || []).map((p) => `<div class="owned-miss">${esc(p)}</div>`).join('')}
+    ${res.decks.length ? res.decks.map((d, i) => `
+      <div class="deck-row popular-row">
+        <div class="deck-row-name"><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.name)}</a> <span class="muted">${esc(d.source)}${d.author ? ' · ' + esc(d.author) : ''}</span></div>
+        <span class="muted num">${d.views.toLocaleString()} views · ${d.cards} cards</span>
+        <button class="sm" data-pop="${i}">New deck from it</button>
+      </div>`).join('') : '<div class="muted">No public decks found.</div>'}`;
+  body.querySelectorAll('[data-pop]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await deckFromUrl(res.decks[+b.dataset.pop].url, kind); } catch (e) { toast(e.message, true); b.disabled = false; }
+    };
+  });
+};
+
+/* The deck as Arena's Import takes it, and what building it there costs */
+$('db-arena').onclick = async () => {
+  modalShell('MTG Arena', '<div id="ar-body" class="muted">Checking…</div>');
+  let r;
+  try { r = await api(`/api/decks/${S.activeDeckId}/arena`); } catch (e) { $('ar-body').textContent = e.message; return; }
+  const ck = r.check;
+  const need = ck.wildcards.needed;
+  const have = ck.wildcards.have || {};
+  const wcRow = ['mythic', 'rare', 'uncommon', 'common'].map((k) =>
+    `<span class="pill ${need[k] > (have[k] || 0) ? 'warn' : 'muted'}" title="${need[k]} needed, ${have[k] || 0} held">${k[0].toUpperCase()}: ${need[k]} / ${have[k] || 0}</span>`).join(' ');
+  const body = $('ar-body');
+  body.className = '';
+  body.innerHTML = `
+    <p class="muted" style="margin-top:0">${ck.imported ? `Against the Arena collection exported ${esc(ck.imported)}.` : 'No Arena collection imported yet: nothing to compare with.'}
+      Basic lands are free in Arena.</p>
+    <div class="row" style="gap:0.35rem;margin-bottom:0.5rem"><strong>${ck.have}</strong>&nbsp;of ${r.cards} cards held · wildcards needed / held: ${wcRow}</div>
+    ${ck.craft.length ? `<details><summary>${ck.craft.reduce((a, c) => a + c.copies, 0)} to craft</summary><ul class="craft-list">${ck.craft.map((c) => `<li>${c.copies}× ${esc(c.name)} <span class="muted">${esc(c.rarity)}</span></li>`).join('')}</ul></details>` : ''}
+    ${r.left_out.length ? `<div class="owned-miss" style="margin:0.4rem 0">Not on Arena, left out (${ck.not_on_arena}): ${r.left_out.map(esc).join(', ')}</div>` : ''}
+    ${ck.considered ? `<div class="muted">${ck.considered} considered card(s) of the side board not written.</div>` : ''}
+    <textarea id="ar-text" rows="10" style="width:100%;margin-top:0.5rem" readonly>${esc(r.text)}</textarea>
+    <div class="row" style="margin-top:0.5rem"><button class="primary" id="ar-copy">Copy for Arena</button>
+      <button id="ar-dl">Download .txt</button></div>`;
+  $('ar-dl').onclick = () => { location.href = `/api/decks/${S.activeDeckId}/export?kind=arena`; };
+  $('ar-copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(r.text); toast('Copied: paste it with Import in Arena'); }
+    catch { $('ar-text').select(); document.execCommand('copy'); toast('Copied'); }
+  };
+};
 
 async function adjustDeckCard(c, delta) {
   const next = c.quantity + delta;
@@ -1860,9 +2020,11 @@ $('db-import').onclick = () => {
   root.innerHTML = `
     <div class="modal-backdrop" id="modal-bg">
       <div class="modal narrow">
-        <div class="modal-hdr"><h2>Import Decklist Text</h2><button class="ghost" id="m-close">&times; Close</button></div>
+        <div class="modal-hdr"><h2>Import Cards</h2><button class="ghost" id="m-close">&times; Close</button></div>
+        <input id="imp-url" style="width:100%;margin-bottom:0.5rem" placeholder="A Moxfield or Archidekt deck's address (or paste a list below)">
         <textarea id="imp-txt" rows="12" style="width:100%" placeholder="Commander&#10;1 Atraxa, Praetors' Voice&#10;&#10;Deck&#10;1 Sol Ring (CMM) 410&#10;1 Arcane Signet"></textarea>
-        <div class="row" style="margin-top:0.75rem"><button class="primary" id="imp-go">Import Cards</button></div>
+        <div class="row" style="margin-top:0.75rem"><button class="primary" id="imp-go">Import Cards</button>
+          <label class="chip-toggle" title="From a URL: empty the deck first"><input type="checkbox" id="imp-replace"><span>Replace the deck's cards</span></label></div>
       </div>
     </div>`;
   const close = () => { root.innerHTML = ''; };
@@ -1870,10 +2032,14 @@ $('db-import').onclick = () => {
   $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
   $('imp-go').onclick = async () => {
     try {
-      const res = await api(`/api/decks/${S.activeDeckId}/import`, { method: 'POST', body: JSON.stringify({ text: $('imp-txt').value }) });
+      const url = $('imp-url').value.trim();
+      if (url && $('imp-replace').checked && !confirm('Replace every card of this deck with that deck\'s?')) return;
+      const body = url ? { url, replace: $('imp-replace').checked } : { text: $('imp-txt').value };
+      $('imp-go').disabled = true;
+      const res = await api(`/api/decks/${S.activeDeckId}/import`, { method: 'POST', body: JSON.stringify(body) }).finally(() => { if ($('imp-go')) $('imp-go').disabled = false; });
       S.activeDeckDetail = res.detail;
       renderDeckBuilder();
-      toast(`Imported ${res.added} cards into deck`);
+      toast(`Imported ${res.added} cards into deck${unknownNote(res.unknown)}`, (res.unknown || []).length > 0);
       close();
     } catch (e) { toast(e.message, true); }
   };
@@ -4376,9 +4542,16 @@ async function openDeckIdeasModal() {
     <div class="modal-backdrop" id="modal-bg">
       <div class="modal">
         <div class="modal-hdr">
-          <h2>What Can I Build? (Precons &amp; Archetypes)</h2>
+          <h2>What Can I Build?</h2>
           <button class="ghost" id="m-close">&times; Close</button>
         </div>
+        <div class="segmented" id="ideas-tabs" style="margin-bottom:0.75rem">
+          <button type="button" data-tab="precons" class="active">Precons &amp; Archetypes</button>
+          <button type="button" data-tab="commanders">Commanders I Can Build</button>
+          <button type="button" data-tab="card">Decks With a Card</button>
+        </div>
+        <div id="ideas-run" hidden></div>
+        <div id="ideas-precons">
         <div class="row" style="margin-bottom:0.5rem">
           <select id="ideas-kind">
             <option value="paper" ${defaultKind === 'paper' ? 'selected' : ''}>Match Physical Collection</option>
@@ -4395,9 +4568,18 @@ async function openDeckIdeasModal() {
           <button class="sm primary" id="ideas-go">Match</button>
         </div>
         <div class="precon-grid" id="ideas-grid"><div class="muted">Scoring precons against your collection...</div></div>
+        </div>
       </div>
     </div>`;
   const close = () => { root.innerHTML = ''; };
+  document.querySelectorAll('#ideas-tabs button').forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll('#ideas-tabs button').forEach((x) => x.classList.toggle('active', x === b));
+      $('ideas-precons').hidden = b.dataset.tab !== 'precons';
+      $('ideas-run').hidden = b.dataset.tab === 'precons';
+      if (b.dataset.tab !== 'precons') openIdeasRun(b.dataset.tab, defaultKind);
+    };
+  });
   $('m-close').onclick = close;
   $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
 
@@ -4460,6 +4642,93 @@ async function openDeckIdeasModal() {
   $('ideas-fmt').onchange = loadIdeas;
   $('ideas-q').onkeydown = (e) => { if (e.key === 'Enter') loadIdeas(); };
   loadIdeas();
+}
+
+/* "What can I build?" runs: they ask a site per commander / deck, so they run on the server and
+   the page polls them (one per kind per user; Stop keeps what was found) */
+async function openIdeasRun(kind, defaultKind) {
+  const host = $('ideas-run');
+  const fmts = ['standard', 'pioneer', 'modern', 'legacy', 'vintage', 'pauper', 'commander'];
+  host.innerHTML = `
+    <div class="row" style="margin-bottom:0.5rem">
+      <select id="run-coll">
+        <option value="paper" ${defaultKind === 'paper' ? 'selected' : ''}>Physical collection</option>
+        <option value="arena" ${defaultKind === 'arena' ? 'selected' : ''}>MTG Arena collection</option>
+      </select>
+      ${kind === 'card' ? `<input id="run-card" placeholder="A card name" style="flex:1;min-width:160px">
+        <select id="run-fmt">${fmts.map((f) => `<option value="${f}">${f[0].toUpperCase() + f.slice(1)}</option>`).join('')}</select>` : ''}
+      <button class="sm primary" id="run-go">${kind === 'commanders' ? 'Rank My Commanders' : 'Find Decks'}</button>
+      <button class="sm" id="run-stop" hidden>Stop</button>
+    </div>
+    <div class="muted" id="run-status" style="margin-bottom:0.5rem">${kind === 'commanders'
+      ? 'Your legendary creatures, by how much of what EDHREC sees played with each you own. One question to EDHREC per commander (cached afterwards).'
+      : 'Public Archidekt decks playing a card, by the share of each you own.'}</div>
+    <div class="precon-grid" id="run-grid"></div>`;
+  const draw = (st) => {
+    if (!$('run-grid')) return false;
+    $('run-stop').hidden = !st.running;
+    $('run-go').disabled = !!st.running;
+    if (st.started) {
+      $('run-status').textContent = (st.running ? `Working: ${st.done} of ${st.total || '…'}` : `${st.stopped ? 'Stopped' : 'Done'}: ${st.done} of ${st.total} looked at`)
+        + (st.error ? ` · ${st.error}` : '') + (st.collection === 'arena' ? ' · Arena collection' : '');
+    }
+    $('run-grid').innerHTML = (st.items || []).map((it, i) => kind === 'commanders' ? `
+      <div class="precon-card">
+        <div class="row-between"><strong style="font-size:0.95rem">${esc(it.name)}</strong><span>${renderColorPips(it.identity)}</span></div>
+        <div class="row" style="gap:0.35rem"><span class="pill ${it.fit >= 40 ? '' : 'warn'}">${it.fit}% fit</span><span class="pill muted">${it.decks.toLocaleString()} decks</span></div>
+        <div class="progress-track"><div class="progress-fill" style="width:${it.fit}%"></div></div>
+        <div class="muted" style="font-size:0.8rem">You own ${it.owned} of the ${it.total} cards EDHREC lists.</div>
+        <button class="sm primary" data-cmd="${i}" style="width:100%">+ New Deck Around It</button>
+      </div>` : `
+      <div class="precon-card">
+        <div class="row-between"><strong style="font-size:0.95rem"><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.name)}</a></strong><span class="muted">${esc(it.source)}</span></div>
+        <div class="row" style="gap:0.35rem"><span class="pill ${it.percent >= 60 ? '' : 'warn'}">${it.percent}% owned</span><span class="pill muted">${it.views.toLocaleString()} views</span></div>
+        <div class="progress-track"><div class="progress-fill" style="width:${it.percent}%"></div></div>
+        <div class="muted" style="font-size:0.8rem">${it.owned} of ${it.total} cards${it.author ? ' · by ' + esc(it.author) : ''}</div>
+        <button class="sm primary" data-url="${i}" style="width:100%">+ New Deck From It</button>
+      </div>`).join('') || (st.started && !st.running ? '<div class="muted">Nothing found.</div>' : '');
+    const items = st.items || [];
+    $('run-grid').querySelectorAll('[data-cmd]').forEach((b) => {
+      b.onclick = async () => {
+        const it = items[+b.dataset.cmd];
+        try {
+          const coll = st.collection === 'arena' ? 'arena' : 'paper';
+          const r = await api('/api/decks', { method: 'POST', body: JSON.stringify({ name: it.name, format: coll === 'arena' ? 'brawl' : 'commander', kind: coll }) });
+          await api(`/api/decks/${r.deck.id}/cards`, { method: 'POST', body: JSON.stringify({ card_name: it.name, quantity: 1, board: 'commander' }) });
+          $('modal-root').innerHTML = '';
+          await loadDecks();
+          openDeck(r.deck.id);
+        } catch (e) { toast(e.message, true); }
+      };
+    });
+    $('run-grid').querySelectorAll('[data-url]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try { await deckFromUrl(items[+b.dataset.url].url, st.collection === 'arena' ? 'arena' : 'paper'); } catch (e) { toast(e.message, true); b.disabled = false; }
+      };
+    });
+    return true;
+  };
+  const poll = async () => {
+    try {
+      const st = await api(`/api/decks/ideas/${kind}`);
+      if (draw(st) && st.running) setTimeout(poll, 1000);
+    } catch (e) { toast(e.message, true); }
+  };
+  $('run-go').onclick = async () => {
+    const body = { collection: $('run-coll').value };
+    if (kind === 'card') {
+      body.card = $('run-card').value.trim();
+      body.format = $('run-fmt').value;
+      if (!body.card) { toast('Name a card', true); return; }
+    }
+    try { draw(await api(`/api/decks/ideas/${kind}`, { method: 'POST', body: JSON.stringify(body) })); setTimeout(poll, 500); }
+    catch (e) { toast(e.message, true); }
+  };
+  $('run-stop').onclick = async () => {
+    try { draw(await api(`/api/decks/ideas/${kind}`, { method: 'POST', body: JSON.stringify({ stop: true }) })); } catch (e) { toast(e.message, true); }
+  };
+  poll();
 }
 
 /* ---- AI Assistant (MCP) API Tokens ---- */

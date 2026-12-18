@@ -1,0 +1,594 @@
+{
+ "header": "Aragorn, King of Gondor (Commander)",
+ "container": {
+  "json_dict": {
+   "cardlists": [
+    {
+     "header": "New Cards",
+     "tag": "newcards",
+     "cardviews": [
+      {
+       "id": "c05c2aa6-29c7-40f8-872e-91099b9225c4",
+       "name": "Bard, King of Dale",
+       "sanitized": "bard-king-of-dale",
+       "url": "/cards/bard-king-of-dale",
+       "synergy": 0.17851540941237254,
+       "num_decks": 320,
+       "potential_decks": 1452
+      },
+      {
+       "id": "c977fb5f-4436-41d0-af68-93b6d05897e5",
+       "name": "The Queen of Dale",
+       "sanitized": "the-queen-of-dale",
+       "url": "/cards/the-queen-of-dale",
+       "synergy": 0.15131344896615692,
+       "num_decks": 272,
+       "potential_decks": 1452
+      },
+      {
+       "id": "3b087bd4-bbb7-4963-bdb6-0a700ff19a04",
+       "name": "Gleaming Splendor",
+       "sanitized": "gleaming-splendor",
+       "url": "/cards/gleaming-splendor",
+       "synergy": 0.08198202387763108,
+       "num_decks": 202,
+       "potential_decks": 1339
+      },
+      {
+       "id": "d14aa2ff-7bbd-47a6-8e36-481e56302a62",
+       "name": "Bard's Company",
+       "sanitized": "bards-company",
+       "url": "/cards/bards-company",
+       "synergy": 0.11645605586856103,
+       "num_decks": 184,
+       "potential_decks": 1379
+      }
+     ]
+    },
+    {
+     "header": "High Lift Cards",
+     "tag": "highliftcards",
+     "cardviews": [
+      {
+       "id": "2c306cf7-da52-4cc4-9272-bd7d78f1175d",
+       "name": "Archon of Coronation",
+       "sanitized": "archon-of-coronation",
+       "url": "/cards/archon-of-coronation",
+       "synergy": 0.2836053648522288,
+       "num_decks": 1912,
+       "potential_decks": 6594
+      },
+      {
+       "id": "adb04bab-a10a-40da-813e-6afa68956efc",
+       "name": "Azure Fleet Admiral",
+       "sanitized": "azure-fleet-admiral",
+       "url": "/cards/azure-fleet-admiral",
+       "synergy": 0.10726313892408712,
+       "num_decks": 724,
+       "potential_decks": 6594
+      },
+      {
+       "id": "dd4a00ff-2206-4e12-a0ab-61ed82c9e6c5",
+       "name": "Éowyn, Shieldmaiden",
+       "sanitized": "eowyn-shieldmaiden",
+       "url": "/cards/eowyn-shieldmaiden",
+       "synergy": 0.5789316255344349,
+       "num_decks": 3908,
+       "potential_decks": 6594
+      },
+      {
+       "id": "29679998-2fb4-4fb4-9048-27b6bf6b79e8",
+       "name": "Fall from Favor",
+       "sanitized": "fall-from-favor",
+       "url": "/cards/fall-from-favor",
+       "synergy": 0.09093804170907559,
+       "num_decks": 616,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Top Cards",
+     "tag": "topcards",
+     "cardviews": [
+      {
+       "id": "f7e12477-d59f-442b-a678-1be746d0b7be",
+       "name": "Swords to Plowshares",
+       "sanitized": "swords-to-plowshares",
+       "url": "/cards/swords-to-plowshares",
+       "synergy": 0.10847870941723503,
+       "num_decks": 5216,
+       "potential_decks": 6594
+      },
+      {
+       "id": "5c3e8a30-de2a-4d8f-a929-5abeaea2e65a",
+       "name": "Faramir, Steward of Gondor",
+       "sanitized": "faramir-steward-of-gondor",
+       "url": "/cards/faramir-steward-of-gondor",
+       "synergy": 0.6848684677392459,
+       "num_decks": 4784,
+       "potential_decks": 6594
+      },
+      {
+       "id": "22e08a78-55b7-46b0-bd1a-a51548fc1861",
+       "name": "Path to Exile",
+       "sanitized": "path-to-exile",
+       "url": "/cards/path-to-exile",
+       "synergy": 0.22900906045734343,
+       "num_decks": 4741,
+       "potential_decks": 6594
+      },
+      {
+       "id": "34301efe-7085-476b-90e6-7ecd778b2970",
+       "name": "Champions of Minas Tirith",
+       "sanitized": "champions-of-minas-tirith",
+       "url": "/cards/champions-of-minas-tirith",
+       "synergy": 0.6172791517776431,
+       "num_decks": 4266,
+       "potential_decks": 6594
+      },
+      {
+       "id": "5f48930a-d7bd-410b-995a-4e2837aabb25",
+       "name": "Éomer, King of Rohan",
+       "sanitized": "eomer-king-of-rohan",
+       "url": "/cards/eomer-king-of-rohan",
+       "synergy": 0.5885102500926092,
+       "num_decks": 4175,
+       "potential_decks": 6594
+      },
+      {
+       "id": "f6dcd1ca-4943-46e4-bb5d-c14949e21e23",
+       "name": "Théoden, King of Rohan",
+       "sanitized": "theoden-king-of-rohan",
+       "url": "/cards/theoden-king-of-rohan",
+       "synergy": 0.5039955653627015,
+       "num_decks": 3627,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Game Changers",
+     "tag": "gamechangers",
+     "cardviews": [
+      {
+       "id": "483fa1cb-1e35-44f2-a143-98c0f107f5ca",
+       "name": "Teferi's Protection",
+       "sanitized": "teferis-protection",
+       "url": "/cards/teferis-protection",
+       "synergy": 0.03752827396512623,
+       "num_decks": 1105,
+       "potential_decks": 6594
+      },
+      {
+       "id": "861b5889-0183-4bee-afeb-a4b2aa700a8e",
+       "name": "Smothering Tithe",
+       "sanitized": "smothering-tithe",
+       "url": "/cards/smothering-tithe",
+       "synergy": -0.015047339491660233,
+       "num_decks": 1014,
+       "potential_decks": 6594
+      },
+      {
+       "id": "9f37c5b6-a59c-45cd-9a99-e9357fe9ea1b",
+       "name": "Rhystic Study",
+       "sanitized": "rhystic-study",
+       "url": "/cards/rhystic-study",
+       "synergy": -0.04554917288655391,
+       "num_decks": 841,
+       "potential_decks": 6594
+      },
+      {
+       "id": "dfb7c4b9-f2f4-4d4e-baf2-86551c8150fe",
+       "name": "Cyclonic Rift",
+       "sanitized": "cyclonic-rift",
+       "url": "/cards/cyclonic-rift",
+       "synergy": -0.02986393068645711,
+       "num_decks": 814,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Creatures",
+     "tag": "creatures",
+     "cardviews": [
+      {
+       "id": "3a8c2a84-e0f2-4611-af3d-42f4578ad4e3",
+       "name": "Palace Jailer",
+       "sanitized": "palace-jailer",
+       "url": "/cards/palace-jailer",
+       "synergy": 0.4901901614571786,
+       "num_decks": 3390,
+       "potential_decks": 6594
+      },
+      {
+       "id": "6aad41a6-e894-43f8-a4b5-abc206836306",
+       "name": "Beregond of the Guard",
+       "sanitized": "beregond-of-the-guard",
+       "url": "/cards/beregond-of-the-guard",
+       "synergy": 0.45497449302630755,
+       "num_decks": 3307,
+       "potential_decks": 6594
+      },
+      {
+       "id": "8b8f4489-3d07-4e57-9b94-afa52fa984f8",
+       "name": "Selfless Squire",
+       "sanitized": "selfless-squire",
+       "url": "/cards/selfless-squire",
+       "synergy": 0.4487692033074293,
+       "num_decks": 3274,
+       "potential_decks": 6594
+      },
+      {
+       "id": "08b78cd2-7c52-4dcd-b063-1ac5e96420d4",
+       "name": "Lossarnach Captain",
+       "sanitized": "lossarnach-captain",
+       "url": "/cards/lossarnach-captain",
+       "synergy": 0.4251603192884405,
+       "num_decks": 3112,
+       "potential_decks": 6594
+      },
+      {
+       "id": "07efe592-5851-4577-b73f-0bb232feb68b",
+       "name": "Gilraen, Dúnedain Protector",
+       "sanitized": "gilraen-dunedain-protector",
+       "url": "/cards/gilraen-dunedain-protector",
+       "synergy": 0.3425591635731564,
+       "num_decks": 2443,
+       "potential_decks": 6594
+      },
+      {
+       "id": "adffb389-c9a3-41c4-b078-292a2bcf870d",
+       "name": "Éowyn, Fearless Knight",
+       "sanitized": "eowyn-fearless-knight",
+       "url": "/cards/eowyn-fearless-knight",
+       "synergy": 0.28769838433922074,
+       "num_decks": 2147,
+       "potential_decks": 6594
+      },
+      {
+       "id": "0bd31ce9-9551-4efe-8bd2-b97d8efbf75e",
+       "name": "Éomer, Marshal of Rohan",
+       "sanitized": "eomer-marshal-of-rohan",
+       "url": "/cards/eomer-marshal-of-rohan",
+       "synergy": 0.10886075251062136,
+       "num_decks": 822,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Instants",
+     "tag": "instants",
+     "cardviews": [
+      {
+       "id": "06e1cc7b-9319-4f6f-88ee-2e6b6d2efbc6",
+       "name": "Unbreakable Formation",
+       "sanitized": "unbreakable-formation",
+       "url": "/cards/unbreakable-formation",
+       "synergy": 0.3464373756143452,
+       "num_decks": 2812,
+       "potential_decks": 6594
+      },
+      {
+       "id": "4f616706-ec97-4923-bb1e-11a69fbaa1f8",
+       "name": "Counterspell",
+       "sanitized": "counterspell",
+       "url": "/cards/counterspell",
+       "synergy": 0.006185121855626807,
+       "num_decks": 2419,
+       "potential_decks": 6594
+      },
+      {
+       "id": "e0d8c9f6-cbbd-4694-b100-01cfb81036cc",
+       "name": "Boros Charm",
+       "sanitized": "boros-charm",
+       "url": "/cards/boros-charm",
+       "synergy": 0.07067695134554935,
+       "num_decks": 1831,
+       "potential_decks": 6594
+      },
+      {
+       "id": "c3f9b454-97e9-4c77-b37a-e974221ae385",
+       "name": "Generous Gift",
+       "sanitized": "generous-gift",
+       "url": "/cards/generous-gift",
+       "synergy": 0.04543724661882906,
+       "num_decks": 1554,
+       "potential_decks": 6594
+      },
+      {
+       "id": "e01cc65a-0e38-4f41-b9ed-796ef0355d0b",
+       "name": "Wear // Tear",
+       "sanitized": "wear-tear",
+       "url": "/cards/wear-tear",
+       "synergy": 0.01793815014268494,
+       "num_decks": 513,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Sorceries",
+     "tag": "sorceries",
+     "cardviews": [
+      {
+       "id": "ad79ee29-dd86-484f-bd70-8ecd9d90ef75",
+       "name": "Taunt from the Rampart",
+       "sanitized": "taunt-from-the-rampart",
+       "url": "/cards/taunt-from-the-rampart",
+       "synergy": 0.46756269653143917,
+       "num_decks": 3442,
+       "potential_decks": 6594
+      },
+      {
+       "id": "3892f1c5-937e-4ef4-b6f9-e0c0ded070d0",
+       "name": "Supreme Verdict",
+       "sanitized": "supreme-verdict",
+       "url": "/cards/supreme-verdict",
+       "synergy": 0.3786025024843548,
+       "num_decks": 3292,
+       "potential_decks": 6594
+      },
+      {
+       "id": "7072b75a-64ab-4894-943e-fc0b779ca60e",
+       "name": "Call for Aid",
+       "sanitized": "call-for-aid",
+       "url": "/cards/call-for-aid",
+       "synergy": 0.268504919042149,
+       "num_decks": 1911,
+       "potential_decks": 6594
+      },
+      {
+       "id": "0c786c28-1085-4b3e-9164-5fa3adfa5010",
+       "name": "Increasing Devotion",
+       "sanitized": "increasing-devotion",
+       "url": "/cards/increasing-devotion",
+       "synergy": 0.2325036174089712,
+       "num_decks": 1705,
+       "potential_decks": 6594
+      },
+      {
+       "id": "209204c7-aae5-4768-91b8-89c8c4d4a97f",
+       "name": "Lórien Revealed",
+       "sanitized": "lorien-revealed",
+       "url": "/cards/lorien-revealed",
+       "synergy": 0.03505212246342103,
+       "num_decks": 385,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Utility Artifacts",
+     "tag": "utilityartifacts",
+     "cardviews": [
+      {
+       "id": "00127acd-a284-4bc8-bdfa-895914e3cd49",
+       "name": "Crown of Gondor",
+       "sanitized": "crown-of-gondor",
+       "url": "/cards/crown-of-gondor",
+       "synergy": 0.49508115487274734,
+       "num_decks": 3457,
+       "potential_decks": 6594
+      },
+      {
+       "id": "4bfa71d4-4125-4404-9c24-979401bae592",
+       "name": "Herald's Horn",
+       "sanitized": "heralds-horn",
+       "url": "/cards/heralds-horn",
+       "synergy": 0.37257718318283917,
+       "num_decks": 2945,
+       "potential_decks": 6594
+      },
+      {
+       "id": "b14eaeec-d7ce-462a-90d3-2ae5ff605fdb",
+       "name": "Horn of Gondor",
+       "sanitized": "horn-of-gondor",
+       "url": "/cards/horn-of-gondor",
+       "synergy": 0.3754418436736977,
+       "num_decks": 2735,
+       "potential_decks": 6594
+      },
+      {
+       "id": "efa6944e-b5e2-4584-ae37-f5b59a8ec75e",
+       "name": "Vanquisher's Banner",
+       "sanitized": "vanquishers-banner",
+       "url": "/cards/vanquishers-banner",
+       "synergy": 0.3091574386154543,
+       "num_decks": 2302,
+       "potential_decks": 6594
+      },
+      {
+       "id": "b33c91d2-020e-45a1-aef6-187484a7cb51",
+       "name": "Andúril, Narsil Reforged",
+       "sanitized": "anduril-narsil-reforged",
+       "url": "/cards/anduril-narsil-reforged",
+       "synergy": 0.10578826989071632,
+       "num_decks": 788,
+       "potential_decks": 6594
+      },
+      {
+       "id": "7e7b9eea-a224-4db1-a089-cb385f7af20c",
+       "name": "Andúril, Flame of the West",
+       "sanitized": "anduril-flame-of-the-west",
+       "url": "/cards/anduril-flame-of-the-west",
+       "synergy": 0.09319809616803791,
+       "num_decks": 663,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Enchantments",
+     "tag": "enchantments",
+     "cardviews": [
+      {
+       "id": "73ca0dcc-7a87-49da-8011-8c11a8835df2",
+       "name": "Court of Ire",
+       "sanitized": "court-of-ire",
+       "url": "/cards/court-of-ire",
+       "synergy": 0.49954419912609027,
+       "num_decks": 3441,
+       "potential_decks": 6594
+      },
+      {
+       "id": "1bd77ae9-c5ba-44af-80e9-7c852722ef6c",
+       "name": "Shared Animosity",
+       "sanitized": "shared-animosity",
+       "url": "/cards/shared-animosity",
+       "synergy": 0.38685613783126116,
+       "num_decks": 3005,
+       "potential_decks": 6594
+      },
+      {
+       "id": "017a5dbf-5773-448d-abf3-9a3d42bde9e5",
+       "name": "Fealty to the Realm",
+       "sanitized": "fealty-to-the-realm",
+       "url": "/cards/fealty-to-the-realm",
+       "synergy": 0.4135095632031281,
+       "num_decks": 2829,
+       "potential_decks": 6594
+      },
+      {
+       "id": "1ffc7f95-daed-452e-a114-859b8798055b",
+       "name": "Oath of Eorl",
+       "sanitized": "oath-of-eorl",
+       "url": "/cards/oath-of-eorl",
+       "synergy": 0.347688678689364,
+       "num_decks": 2484,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Utility Lands",
+     "tag": "utilitylands",
+     "cardviews": [
+      {
+       "id": "6aac7a6d-90c7-4fe7-b6d3-f63a7170ee96",
+       "name": "Throne of the High City",
+       "sanitized": "throne-of-the-high-city",
+       "url": "/cards/throne-of-the-high-city",
+       "synergy": 0.5246727298499672,
+       "num_decks": 3640,
+       "potential_decks": 6594
+      },
+      {
+       "id": "4493b62b-f354-47ff-9dcf-cc6e29de77c6",
+       "name": "Rogue's Passage",
+       "sanitized": "rogues-passage",
+       "url": "/cards/rogues-passage",
+       "synergy": 0.23235269874488906,
+       "num_decks": 2785,
+       "potential_decks": 6594
+      },
+      {
+       "id": "b38b6760-616f-4b11-8ce7-ac1223c7fd53",
+       "name": "Minas Tirith",
+       "sanitized": "minas-tirith",
+       "url": "/cards/minas-tirith",
+       "synergy": 0.32100534183292345,
+       "num_decks": 2455,
+       "potential_decks": 6594
+      },
+      {
+       "id": "df441bae-3b9c-46a9-8287-870c00d58a64",
+       "name": "Windbrisk Heights",
+       "sanitized": "windbrisk-heights",
+       "url": "/cards/windbrisk-heights",
+       "synergy": 0.299101430345699,
+       "num_decks": 2260,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Mana Artifacts",
+     "tag": "manaartifacts",
+     "cardviews": [
+      {
+       "id": "c6b6117c-faab-4bbb-b851-07bd8061ef03",
+       "name": "Arcane Signet",
+       "sanitized": "arcane-signet",
+       "url": "/cards/arcane-signet",
+       "synergy": 0.021223917767561495,
+       "num_decks": 5930,
+       "potential_decks": 6594
+      },
+      {
+       "id": "8ee443cc-e17a-493b-9c93-1f9e141a30e4",
+       "name": "Sol Ring",
+       "sanitized": "sol-ring",
+       "url": "/cards/sol-ring",
+       "synergy": -0.015413638755740977,
+       "num_decks": 5742,
+       "potential_decks": 6594
+      },
+      {
+       "id": "a365885c-f7d9-4ea1-9125-5265055e5570",
+       "name": "Talisman of Conviction",
+       "sanitized": "talisman-of-conviction",
+       "url": "/cards/talisman-of-conviction",
+       "synergy": 0.19008669637826375,
+       "num_decks": 4075,
+       "potential_decks": 6594
+      },
+      {
+       "id": "454ed9c8-3ec1-4b65-bf3f-29a186742aed",
+       "name": "Talisman of Progress",
+       "sanitized": "talisman-of-progress",
+       "url": "/cards/talisman-of-progress",
+       "synergy": 0.16039954793895717,
+       "num_decks": 4006,
+       "potential_decks": 6594
+      }
+     ]
+    },
+    {
+     "header": "Lands",
+     "tag": "lands",
+     "cardviews": [
+      {
+       "id": "8ab0f4c0-b331-4c57-b68f-2e24bb5ba06c",
+       "name": "Plains",
+       "sanitized": "plains",
+       "url": "/cards/plains",
+       "synergy": 0.03555581753478576,
+       "num_decks": 6492,
+       "potential_decks": 6594
+      },
+      {
+       "id": "f3cc07cd-cc79-4745-b0b7-eade60175cc3",
+       "name": "Island",
+       "sanitized": "island",
+       "url": "/cards/island",
+       "synergy": 0.015483366545827826,
+       "num_decks": 6407,
+       "potential_decks": 6594
+      },
+      {
+       "id": "2a844b96-6616-4c39-8f4f-5d14a3b2bd55",
+       "name": "Mountain",
+       "sanitized": "mountain",
+       "url": "/cards/mountain",
+       "synergy": 0.027300534369567475,
+       "num_decks": 6402,
+       "potential_decks": 6594
+      },
+      {
+       "id": "1ac6cb62-45da-4e9a-84c6-09e6eacf0664",
+       "name": "Command Tower",
+       "sanitized": "command-tower",
+       "url": "/cards/command-tower",
+       "synergy": 0.015232933984565378,
+       "num_decks": 6208,
+       "potential_decks": 6594
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

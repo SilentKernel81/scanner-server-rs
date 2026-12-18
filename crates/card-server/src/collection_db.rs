@@ -144,6 +144,25 @@ pub struct DeckCardItem {
     pub type_line: Option<String>,
     pub oracle_text: Option<String>,
     pub price_usd: Option<f64>,
+    /// The user's other decks (of the same kind) that want this card too
+    pub elsewhere: Vec<DeckUse>,
+}
+
+/// A deck wanting a card: `CollectionDb::needed_by_name`.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DeckUse {
+    pub deck_id: i64,
+    pub deck: String,
+    pub quantity: i64,
+}
+
+/// A card of a deck from another site, resolved against the card data (`import_deck_entries`).
+#[derive(Debug, Clone)]
+pub struct DeckEntry {
+    pub name: String,
+    pub card_id: Option<String>,
+    pub quantity: i64,
+    pub board: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1694,19 +1713,22 @@ impl CollectionDb {
 
             if let Some(cards) = by_deck.get(&d.id) {
                 for c in cards {
-                    let owned = owned_map
-                        .get(&c.card_name.to_ascii_lowercase())
-                        .copied()
-                        .unwrap_or(0);
-                    let have = owned.min(c.quantity);
-                    owned_total += have;
-                    missing_total += (c.quantity - have).max(0);
-
                     let info = c
                         .card_id
                         .as_ref()
                         .and_then(|id| catalog.get(id))
                         .or_else(|| by_name.get(&c.card_name.to_ascii_lowercase()));
+                    let mut owned = owned_map
+                        .get(&c.card_name.to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or(0);
+                    // Arena hands out basic lands (as the deck's own page counts them)
+                    if is_arena && info.is_some_and(|i| crate::legality::is_basic_land(&i.type_line, &i.name)) {
+                        owned = owned.max(c.quantity);
+                    }
+                    let have = owned.min(c.quantity);
+                    owned_total += have;
+                    missing_total += (c.quantity - have).max(0);
                     if let Some(info) = info {
                         for ch in info.color_identity.chars() {
                             match ch {
@@ -1805,7 +1827,7 @@ impl CollectionDb {
         self.get_deck_summary(new_id)?.ok_or(DbError::NotFound)
     }
 
-    fn get_deck_summary(&self, deck_id: i64) -> Result<Option<DeckSummary>, DbError> {
+    pub fn get_deck_summary(&self, deck_id: i64) -> Result<Option<DeckSummary>, DbError> {
         let mut deck = self
             .conn
             .query_row(
@@ -1939,6 +1961,7 @@ impl CollectionDb {
                     type_line: None,
                     oracle_text: None,
                     price_usd: None,
+                    elsewhere: Vec::new(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1959,16 +1982,24 @@ impl CollectionDb {
         let mut cover_art: Option<String> = None;
         let mut fallback_art: Option<String> = None;
 
+        let needed = self.needed_by_name(&deck.kind)?;
         for c in &mut cards {
-            let have = c.owned_quantity.min(c.quantity);
-            owned_total += have;
-            missing_total += (c.quantity - have).max(0);
-
             let info = c
                 .card_id
                 .as_ref()
                 .and_then(|id| catalog.get(id))
                 .or_else(|| by_name.get(&c.card_name.to_ascii_lowercase()));
+            // Arena hands out basic lands: an Arena deck has as many as it plays
+            if is_arena && info.is_some_and(|i| crate::legality::is_basic_land(&i.type_line, &i.name)) {
+                c.owned_quantity = c.owned_quantity.max(c.quantity);
+            }
+            c.elsewhere = needed
+                .get(&c.card_name.to_ascii_lowercase())
+                .map(|uses| uses.iter().filter(|u| u.deck_id != deck_id).cloned().collect())
+                .unwrap_or_default();
+            let have = c.owned_quantity.min(c.quantity);
+            owned_total += have;
+            missing_total += (c.quantity - have).max(0);
 
             if let Some(info) = info {
                 if !info.image_uri.is_empty() {
@@ -2118,6 +2149,75 @@ impl CollectionDb {
         )?;
         self.get_deck_detail(deck_id, cards_db, true)?
             .ok_or(DbError::NotFound)
+    }
+
+    /// Which decks of a kind want each card (lower-case name): to tell when two decks need the
+    /// same copies. A paper deck and an Arena deck never use the same card; the side board of a
+    /// commander deck is cards being considered, not counted (legacy `needed_by_name`).
+    pub fn needed_by_name(&self, kind: &str) -> Result<HashMap<String, Vec<DeckUse>>, DbError> {
+        let mut st = self.conn.prepare(
+            "SELECT d.id, d.name, d.format, c.card_name, c.board, c.quantity
+             FROM deck_cards c JOIN decks d ON d.id = c.deck_id WHERE d.kind = ?1 ORDER BY d.name, d.id",
+        )?;
+        let rows = st.query_map(params![kind], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?))
+        })?;
+        let mut needed: HashMap<String, Vec<DeckUse>> = HashMap::new();
+        for (id, name, format, card, board, quantity) in rows.flatten() {
+            if board == "side" && crate::legality::is_commander_format(&format) {
+                continue;
+            }
+            let uses = needed.entry(card.to_ascii_lowercase()).or_default();
+            match uses.iter_mut().find(|u| u.deck_id == id) {
+                Some(u) => u.quantity += quantity,
+                None => uses.push(DeckUse { deck_id: id, deck: name, quantity }),
+            }
+        }
+        Ok(needed)
+    }
+
+    /// Add cards from another site to a deck, all or nothing; `replace` empties it first.
+    /// A card already there gets the copies added. Returns how many copies were added.
+    pub fn import_deck_entries(&self, deck_id: i64, entries: &[DeckEntry], replace: bool) -> Result<i64, DbError> {
+        if self.get_deck_summary(deck_id)?.is_none() {
+            return Err(DbError::NotFound);
+        }
+        if entries.is_empty() {
+            return Err(DbError::BadRequest("No cards found".into()));
+        }
+        if entries.iter().any(|e| e.name.trim().is_empty()) {
+            return Err(DbError::BadRequest("A card without a name".into()));
+        }
+        // A savepoint: all or nothing, also inside a caller's transaction (a deck made with it)
+        self.conn.execute_batch("SAVEPOINT import_deck_entries")?;
+        let done = self.import_deck_entries_inner(deck_id, entries, replace);
+        match done {
+            Ok(_) => self.conn.execute_batch("RELEASE import_deck_entries")?,
+            Err(_) => self.conn.execute_batch("ROLLBACK TO import_deck_entries; RELEASE import_deck_entries")?,
+        }
+        done
+    }
+
+    fn import_deck_entries_inner(&self, deck_id: i64, entries: &[DeckEntry], replace: bool) -> Result<i64, DbError> {
+        let tx = &self.conn;
+        if replace {
+            tx.execute("DELETE FROM deck_cards WHERE deck_id = ?1", params![deck_id])?;
+        }
+        let mut added = 0i64;
+        for e in entries {
+            let name = e.name.trim();
+            let board = if matches!(e.board.as_str(), "commander" | "main" | "side") { e.board.as_str() } else { "main" };
+            let qty = e.quantity.max(1);
+            tx.execute(
+                "INSERT INTO deck_cards (deck_id, card_name, card_id, quantity, board) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(deck_id, card_name, board) DO UPDATE SET quantity = quantity + excluded.quantity,
+                     card_id = COALESCE(deck_cards.card_id, excluded.card_id)",
+                params![deck_id, name, e.card_id, qty, board],
+            )?;
+            added += qty;
+        }
+        tx.execute("UPDATE decks SET updated_at = ?1 WHERE id = ?2", params![now_iso(), deck_id])?;
+        Ok(added)
     }
 
     pub fn remove_deck_card(&self, deck_id: i64, entry_id: i64) -> Result<(), DbError> {

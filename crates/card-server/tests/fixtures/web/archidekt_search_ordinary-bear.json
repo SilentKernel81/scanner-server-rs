@@ -1,0 +1,28 @@
+{
+ "count": 2,
+ "next": null,
+ "results": [
+  {
+   "id": 26293897,
+   "name": "bears hobbit standard",
+   "size": 60,
+   "viewCount": 231,
+   "deckFormat": 1,
+   "owner": {
+    "id": 1,
+    "username": "player1"
+   }
+  },
+  {
+   "id": 25446709,
+   "name": "Wargs & Spiders & Bears, OH MY!, S: playable",
+   "size": 62,
+   "viewCount": 185,
+   "deckFormat": 1,
+   "owner": {
+    "id": 2,
+    "username": "player2"
+   }
+  }
+ ]
+}
