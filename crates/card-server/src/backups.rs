@@ -64,6 +64,10 @@ pub struct BackupInfo {
     pub bytes: u64,
     /// 1: a single `.db` (the collection only); 2: a folder.
     pub format: u32,
+    /// What the databases hold, as one hash (`fingerprint`): a scheduled backup is not made
+    /// when the newest backup holds the same.
+    #[serde(skip)]
+    pub fingerprint: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -80,6 +84,8 @@ struct BackupMeta {
     arena: Option<i64>,
     #[serde(default)]
     photos: u64,
+    #[serde(default)]
+    fingerprint: Option<String>,
 }
 
 fn valid_backup_id(id: &str) -> bool {
@@ -189,6 +195,24 @@ pub fn create_backup_kind(
     kind: Kind,
     keep: Option<&str>,
 ) -> Result<BackupInfo, DbError> {
+    make(store, note, kind, keep, false)?.ok_or(DbError::NotFound)
+}
+
+/// The backup made on the schedule - or none when there is nothing to keep (no cards, decks
+/// or Arena cards) or nothing has changed since the newest backup of any kind. Without that,
+/// the schedule would push out the last good backups with copies of the same state: seven
+/// hourly ones made after a mistake would all hold it.
+pub fn create_scheduled(store: &UserStore) -> Result<Option<BackupInfo>, DbError> {
+    make(store, "Scheduled", Kind::Scheduled, None, true)
+}
+
+fn make(
+    store: &UserStore,
+    note: &str,
+    kind: Kind,
+    keep: Option<&str>,
+    only_if_changed: bool,
+) -> Result<Option<BackupInfo>, DbError> {
     store
         .ensure_dirs()
         .map_err(|e| bad(format!("cannot create user dirs: {e}")))?;
@@ -230,8 +254,19 @@ pub fn create_backup_kind(
     }
 
     let (cards, decks) = collection_counts(&work.join(COLLECTION));
+    let print = fingerprint(&[work.join(COLLECTION), work.join(ARENA)]);
+    if only_if_changed {
+        if cards == 0 && decks == 0 && arena.unwrap_or(0) == 0 {
+            return Ok(None);
+        }
+        let newest = list_backups(store)?.into_iter().next();
+        if newest.is_some_and(|b| b.fingerprint.as_deref() == Some(print.as_str())) {
+            return Ok(None);
+        }
+    }
     let meta = BackupMeta {
         format: FORMAT,
+        fingerprint: Some(print),
         note: note.trim().chars().take(120).collect(),
         created_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         kind,
@@ -265,7 +300,67 @@ pub fn create_backup_kind(
             }
         }
     }
-    info_of(store, &id)
+    info_of(store, &id).map(Some)
+}
+
+/// One hash of every row of every table in these databases (those that exist): equal for two
+/// copies of the same content, whatever SQLite's file layout.
+fn fingerprint(dbs: &[PathBuf]) -> String {
+    use rusqlite::types::ValueRef;
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for path in dbs {
+        h.update(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let Ok(conn) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+            h.update(b"\0absent");
+            continue;
+        };
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        for table in tables {
+            h.update(b"\0table\0");
+            h.update(table.as_bytes());
+            let quoted = table.replace('"', "\"\"");
+            let mut stmt = match conn.prepare(&format!("SELECT * FROM \"{quoted}\" ORDER BY rowid")) {
+                Ok(st) => st,
+                Err(_) => match conn.prepare(&format!("SELECT * FROM \"{quoted}\"")) {
+                    Ok(st) => st,
+                    Err(_) => continue,
+                },
+            };
+            let cols = stmt.column_count();
+            let Ok(mut rows) = stmt.query([]) else { continue };
+            while let Ok(Some(row)) = rows.next() {
+                h.update(b"\0row");
+                for i in 0..cols {
+                    match row.get_ref(i) {
+                        Ok(ValueRef::Null) | Err(_) => h.update(b"n"),
+                        Ok(ValueRef::Integer(v)) => {
+                            h.update(b"i");
+                            h.update(v.to_le_bytes());
+                        }
+                        Ok(ValueRef::Real(v)) => {
+                            h.update(b"r");
+                            h.update(v.to_le_bytes());
+                        }
+                        Ok(ValueRef::Text(t)) => {
+                            h.update(b"t");
+                            h.update((t.len() as u64).to_le_bytes());
+                            h.update(t);
+                        }
+                        Ok(ValueRef::Blob(b)) => {
+                            h.update(b"b");
+                            h.update((b.len() as u64).to_le_bytes());
+                            h.update(b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    hex::encode(h.finalize())
 }
 
 fn info_of(store: &UserStore, backup_id: &str) -> Result<BackupInfo, DbError> {
@@ -310,6 +405,7 @@ pub fn list_backups(store: &UserStore) -> Result<Vec<BackupInfo>, DbError> {
                 photos: m.photos,
                 bytes: fsize(&path.join(COLLECTION)) + fsize(&path.join(ARENA)),
                 format: FORMAT,
+                fingerprint: m.fingerprint,
             });
         } else if let Some(id) = name.strip_suffix(".db") {
             if !valid_backup_id(id) {
@@ -333,6 +429,7 @@ pub fn list_backups(store: &UserStore) -> Result<Vec<BackupInfo>, DbError> {
                 photos: 0,
                 bytes: fsize(&path),
                 format: 1,
+                fingerprint: None,
             });
         }
     }
@@ -520,6 +617,7 @@ pub fn add_uploaded_backup(store: &UserStore, upload: &Path, filename: &str) -> 
     }
     let meta = BackupMeta {
         format: FORMAT,
+        fingerprint: Some(fingerprint(&[work.join(COLLECTION), work.join(ARENA)])),
         note: note.chars().take(120).collect(),
         created_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         kind: Kind::Manual,

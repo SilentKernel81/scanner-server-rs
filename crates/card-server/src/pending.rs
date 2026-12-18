@@ -140,7 +140,7 @@ fn run_due_schedules(state: &AppState) {
                 let mut count = 0usize;
                 for u in users {
                     if let Ok(store) = st_bak.user_store(&u.id) {
-                        if backups::create_backup_kind(&store, "Scheduled", backups::Kind::Scheduled, None).is_ok() {
+                        if let Ok(Some(_)) = backups::create_scheduled(&store) {
                             count += 1;
                         }
                     }

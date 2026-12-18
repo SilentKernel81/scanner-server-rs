@@ -141,12 +141,13 @@ Rescoped by the user: the Android app will be refactored, so the work stays on t
   - `info.json` with the counts (cards, decks, Arena cards, photos) and the kind.
   - Ids carry milliseconds, so they sort as the backups were made.
 - **Restore:**
-  - What is there now is backed up first ("before a restore": the last 5 are kept; scheduled ones keep the last 7; the user's own are kept until deleted).
+  - What is there now is backed up first ("before a restore": the last 5 are kept; the user's own are kept until deleted).
   - The backup is checked (`quick_check`, the right tables) before anything changes.
   - It is written into the live databases through SQLite's backup API, not a file swap, so a connection that has the file open sees the new content instead of writing into a replaced file.
   - A backup without an Arena part leaves the Arena collection as it is. Photos deleted since come back; none are removed.
+- **Scheduled backups** keep the last 7, and one is made only when something changed since the newest backup of any kind (a hash of every row of both databases in `info.json`) and there is something to keep. Without that, seven hourly backups after a mistake would all hold it (legacy's `create_scheduled` rule).
 - **Older single-`.db` backups** still list (marked "collection only"), restore and download as `.db`.
-- **Download** is a zip of the folder (streamed from disk). **Upload** takes that zip or an older `.db` (up to 8 GB on this route): it is checked whole (only this format's names, plain photo names, sizes from the zip's directory before unpacking, databases of the right kind), added to the list, then restored. The old Python server's backup zip is refused with a message saying so.
+- **Download** is a zip of the folder (streamed from disk). **Upload** takes that zip or an older `.db` (up to 8 GB on this route; before, the route had the server's 2 MB limit, so most real collections could not be uploaded): it is checked whole (only this format's names, plain photo names, sizes from the zip's directory before unpacking, databases of the right kind), added to the list, then restored. The old Python server's backup zip is refused with a message saying so.
 - **Server backup** (`server_backup.rs`, `GET /api/admin/server-backup`, Admin > Storage & Backups > Download server backup): one zip with `server.db` (accounts, sessions, stations, tokens, shares, settings), every user's two databases and photos, and the picture index as the Phase 3 file.
   - Not in it: the card catalog (~270 MB, downloads again), shop prices, the precon cache, users' own backups (they would nest), the previous index, logs.
   - The databases and photos are taken with the maintenance gate held alone (seconds); the index and the zip are written after it is let go. Your data: 51 MB in 6.5 s (debug build), most of it after writes resumed.
@@ -156,13 +157,16 @@ Rescoped by the user: the Android app will be refactored, so the work stays on t
   - Held alone by a restore and by the server backup's snapshot; they give up with 503 after 60 s.
   - Routes that take it themselves are exempt: the restores, the station upload (it holds it only while saving and queueing, not during its wait of up to 2 minutes for the answer, which would hold back everything queued behind a waiting backup), and the picture index import.
 - **Instance lock** (`instance.rs`): `data/server.lock` (`flock` through `File::try_lock`), taken in `main` before anything is opened. A second server, or a restore into the folder, exits with "Another card-server is already using the data folder … (process N)". The lock goes away with the process however it ends.
-- **Tests:** `tests/backups.rs` (10):
+- **Tests:** `tests/backups.rs` (12) and one in `tests/station_captures.rs`:
   - a user's backup round trip (both collections, photos, a connection left open across the restore, taking the restore back);
   - older `.db` backups; a download restored on another server; refused upload files; pruning of automatic backups;
   - the instance lock (library and binary);
   - a server backup taken while the server runs, restored into an empty folder: same logins (and sessions), collections, Arena collection, photos and index;
-  - refused server backup files; writes waiting for a restore and a restore waiting for writes.
-  - Mutation-checked: without the gate's middleware, with the restore route not exempt (it deadlocks), with a file-swap restore, or with plain file copies instead of `VACUUM INTO` (`server.db` came out with no users table: its data was still in the WAL), a test fails.
+  - refused server backup files; writes waiting for a restore and a restore waiting for writes;
+  - scheduled backups only on a change, and their rotation; a backup over 2 MB downloaded and uploaded through the routes;
+  - from the station's side: a capture is neither saved nor queued while the gate is held, the worker reads nothing then, and a capture waiting for its answer doesn't hold a backup back.
+  - Mutation-checked: without the gate's middleware, the worker's or the upload's guard, with the upload's guard held through the wait, with the restore route not exempt (it deadlocks), with a file-swap restore, with plain file copies instead of `VACUUM INTO` (`server.db` came out with no users table: its data was still in the WAL), without the unchanged check, or without the upload size limit, a test fails.
+- **Keep the server backup file private:** it holds password hashes, live sessions (they work on the restored server) and station tokens.
 - **Tried on a copy of your data:** your backup (12,920 cards, 58 decks, 3,970 Arena cards, 33 photos) in 27 ms, downloaded (10.8 MB), uploaded and restored in 65 ms; the server backup restored into an empty folder, and the binary started on it with your account and the full index (117,466 printings, 1,600 backs, 35,707 shields); a second server on it was refused.
 
 ## Phase 5: Station stubs and lost toggles
@@ -185,7 +189,7 @@ Code: `crates/card-station/src/scanner.rs`, `server_link.rs`. Legacy reference: 
 ## Phase 6: Other collections, buy list, trade receives, sale picture
 
 Legacy reference: `core/others.py`, `server/others_api.py`, `core/trades.py` (`receive`, `set_receive_quantity`), `games/mtg.py` (`import_rows`), and `static/js/collection.js` (`loadOthers`, `loadBuyList`, `openSalePicture`, `drawSalePicture`).
-1. A per-user `others.db` (already listed in `user_store.rs`), with the legacy schema: collections, their cards and the buy list, each with ids of their own. **No collection route ever takes one of these ids.**
+1. A per-user `others.db` (already listed in `user_store.rs`), with the legacy schema: collections, their cards and the buy list, each with ids of their own. **No collection route ever takes one of these ids.** Add it to both fixed lists of backed-up databases (`backups.rs`: a user's backup and restore; `server_backup.rs`: `USER_DBS`), or it is left out of every backup.
 2. Routes:
    - `/api/others` (list), `/import`, `/{id}`, `/{id}/cards`, `/{id}/buy`, `/{id}/receive`
    - `/api/buy_list` (get/delete), `/{row}`, `/export/{fmt}`

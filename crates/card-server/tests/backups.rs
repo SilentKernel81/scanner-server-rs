@@ -453,3 +453,83 @@ async fn writes_wait_for_a_restore_and_a_restore_waits_for_writes() {
     assert!(c.is_success());
     assert_eq!(collection_total(&app, &admin).await, 4);
 }
+
+#[test]
+fn a_scheduled_backup_is_made_only_when_something_changed() {
+    let d = Dir::new("bk-sched");
+    let store = user(&d, "u1");
+    // Nothing to keep yet
+    assert!(backups::create_scheduled(&store).unwrap().is_none());
+    add_cards(&store, "Mox Pearl", 1);
+    let first = backups::create_scheduled(&store).unwrap().expect("a change: made");
+    assert_eq!(first.kind, Kind::Scheduled);
+    // Nothing changed: none, however often the schedule runs
+    for _ in 0..3 {
+        assert!(backups::create_scheduled(&store).unwrap().is_none());
+    }
+    // The Arena collection counts as a change too
+    set_arena(&store, 2);
+    assert!(backups::create_scheduled(&store).unwrap().is_some());
+    // The newest backup of any kind counts: after the user's own, the same state is not
+    // backed up again by the schedule
+    add_cards(&store, "Mox Jet", 1);
+    backups::create_backup(&store, "mine").unwrap();
+    assert!(backups::create_scheduled(&store).unwrap().is_none());
+    let list = backups::list_backups(&store).unwrap();
+    assert_eq!(list.iter().filter(|b| b.kind == Kind::Scheduled).count(), 2);
+    // And they rotate: only the last KEEP_SCHEDULED stay
+    for i in 0..(backups::KEEP_SCHEDULED + 2) {
+        add_cards(&store, &format!("Card {i}"), 1);
+        assert!(backups::create_scheduled(&store).unwrap().is_some());
+    }
+    let list = backups::list_backups(&store).unwrap();
+    assert_eq!(list.iter().filter(|b| b.kind == Kind::Scheduled).count(), backups::KEEP_SCHEDULED);
+}
+
+#[tokio::test]
+async fn a_backup_over_2_mb_goes_through_the_routes_both_ways() {
+    let d = Dir::new("bk-route");
+    let (state, app, _admin, bob) = populated(&d).await;
+    let bob_id = state.db.list_users().unwrap().into_iter().find(|u| u.username == "bob").unwrap().id;
+    let store = state.user_store(&bob_id).unwrap();
+    // A photo that doesn't compress, so the zip is well over the server's usual 2 MB limit
+    let noise: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    std::fs::write(store.captures_dir().join("big.jpg"), &noise).unwrap();
+
+    let (c, out) = send(&app, json_req("POST", "/api/backups", &bob, json!({"note": "big"}))).await;
+    assert_eq!(c, StatusCode::CREATED, "{}", String::from_utf8_lossy(&out));
+    let id = serde_json::from_slice::<Value>(&out).unwrap()["backup"]["id"].as_str().unwrap().to_string();
+    let (c, zip) = send(&app, get(&format!("/api/backups/{id}/download"), &bob)).await;
+    assert_eq!(c, StatusCode::OK);
+    assert!(zip.len() > 2 * 1024 * 1024, "{} bytes", zip.len());
+
+    // The collection and the photo go; the upload brings them back
+    std::fs::remove_file(store.captures_dir().join("big.jpg")).unwrap();
+    Connection::open(store.collection_db()).unwrap().execute("DELETE FROM inventory", []).unwrap();
+    let b = "----backupuploadtest";
+    let mut body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"mine.zip\"\r\nContent-Type: application/zip\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(&zip);
+    body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/backups/upload")
+        .header("cookie", &bob)
+        .header("content-type", format!("multipart/form-data; boundary={b}"))
+        .body(Body::from(body))
+        .unwrap();
+    let (c, out) = send(&app, req).await;
+    assert_eq!(c, StatusCode::OK, "{}", String::from_utf8_lossy(&out));
+    let res: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!((res["cards"].as_i64(), res["arena"].as_i64()), (Some(9), Some(12)));
+    assert_eq!(collection_total(&app, &bob).await, 9);
+    assert_eq!(std::fs::read(store.captures_dir().join("big.jpg")).unwrap(), noise);
+    // No temporaries left in the backups folder
+    let stray: Vec<_> = std::fs::read_dir(store.root.join("backups")).unwrap().flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with('.'))
+        .collect();
+    assert!(stray.is_empty(), "{stray:?}");
+}

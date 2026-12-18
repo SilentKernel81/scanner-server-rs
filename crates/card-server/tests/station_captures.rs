@@ -519,3 +519,75 @@ async fn a_sorted_stack_counts_every_copy_and_holds_a_double() {
     assert_eq!(state["tray"].as_array().unwrap().len(), 4, "four copies staged");
     assert_eq!(state["review_count"], 1, "the double, held for review");
 }
+
+/// Photos saved for the admin (station captures go to the token owner's workspace).
+fn saved_photos(s: &Server) -> usize {
+    let admin = s.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+    let dir = s.state.user_store(&admin.id).unwrap().captures_dir();
+    std::fs::read_dir(dir).map(|d| d.flatten().filter(|e| e.path().is_file()).count()).unwrap_or(0)
+}
+
+/// Phase 4's maintenance gate, from the station's side: a capture is not saved or queued while
+/// a backup or restore holds the gate; the worker reads nothing then either; and a capture
+/// waiting for its answer never holds a backup back (the gate is let go before the wait).
+#[tokio::test]
+async fn captures_pause_for_a_backup_and_never_hold_one_back() {
+    use std::time::Duration;
+    let s = Server::start("cap-gate").await;
+
+    // 1. Held: the upload waits before saving anything
+    let hold = s.state.maintenance.clone().write_owned().await;
+    let check = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let seen = (s.state.db.pending_capture_count(), saved_photos(&s));
+        drop(hold);
+        seen
+    };
+    let ((st, a), (queued, photos)) = tokio::join!(s.upload("desk-1", "gate-1", "0"), check);
+    assert_eq!((queued, photos), (0, 0), "saved or queued during a backup");
+    assert_eq!(st, StatusCode::ACCEPTED, "{a}");
+
+    // 2. The worker: a queued capture is not read while the gate is held. Queued straight
+    // into the database (an upload would wait for the gate), with the worker already running
+    // past its start (where its photo pruning takes the gate too)
+    for _ in 0..300 {
+        if s.state.db.pending_capture_count() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(s.state.db.pending_capture_count(), 0, "the first capture was read");
+    let admin = s.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+    let store = s.state.user_store(&admin.id).unwrap();
+    let img = image::RgbImage::from_pixel(32, 44, image::Rgb([40, 80, 120]));
+    image::DynamicImage::ImageRgb8(img).save(store.captures_dir().join("gate-2.jpg")).unwrap();
+    let reviews_before = s.scan_state().await["review_count"].as_i64().unwrap();
+    let hold = s.state.maintenance.clone().write_owned().await;
+    s.state.db.enqueue_pending_capture(&admin.id, "desk-1", "gate-2", "gate-2.jpg", "", "", card_server::db::now_unix_ms()).unwrap();
+    s.state.pending_notify.notify_one();
+    // Long enough for a read to finish (~1.5 s on the CPU) had the worker gone ahead
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(s.state.db.pending_capture_count(), 1, "read during a backup");
+    drop(hold);
+    for _ in 0..300 {
+        if s.state.db.pending_capture_count() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(s.state.db.pending_capture_count(), 0, "read once the gate was let go");
+    assert_eq!(s.scan_state().await["review_count"].as_i64().unwrap(), reviews_before + 1);
+    s.worker.abort();
+
+    // 3. A capture waiting for its answer (no worker: it waits the whole 5 s) holds nothing:
+    // a backup gets the gate at once
+    let wait = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(s.state.db.pending_capture_count(), 1, "saved and queued, now waiting");
+        let got = tokio::time::timeout(Duration::from_secs(1), s.state.maintenance.clone().write_owned()).await;
+        got.is_ok()
+    };
+    let ((st, _), granted) = tokio::join!(s.upload("desk-1", "gate-3", "5"), wait);
+    assert!(granted, "a capture waiting for its answer held a backup back");
+    assert_eq!(st, StatusCode::ACCEPTED);
+}
