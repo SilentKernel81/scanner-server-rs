@@ -20,7 +20,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 3 | Picture index export/import (phone download deferred) | M | ☑ |
 | 4 | Full backups + instance lock | M | ☑ |
 | 5 | Station stubs + lost toggles | M | ☑ |
-| 6 | Other collections, buy list, trade receives, sale picture | L | ☐ |
+| 6 | Other collections, buy list, trade receives, sale picture | L | ☑ |
 | 7 | Deck features: EDHREC, ideas, URL import, Arena deck cost | L | ☐ |
 | 8 | Smaller collection/station gaps | M | ☐ |
 | 9 | Vision AI management | M | ☐ |
@@ -203,16 +203,22 @@ Tried on the Anker PowerConf C200 (`/dev/video2`, focus 300–650) with the stat
   - anything with a feeder dropping cards, including the release waiting for a focus check (no feeder here);
   - the `card_gone_soon_after_capture` dump (it needs a card taken away within 2 s of its capture).
 
-## Phase 6: Other collections, buy list, trade receives, sale picture
+## Phase 6: Other collections, buy list, trade receives, sale picture ✔ done 2026-12-18
 
-Legacy reference: `core/others.py`, `server/others_api.py`, `core/trades.py` (`receive`, `set_receive_quantity`), `games/mtg.py` (`import_rows`), and `static/js/collection.js` (`loadOthers`, `loadBuyList`, `openSalePicture`, `drawSalePicture`).
-1. A per-user `others.db` (already listed in `user_store.rs`), with the legacy schema: collections, their cards and the buy list, each with ids of their own. **No collection route ever takes one of these ids.** Add it to both fixed lists of backed-up databases (`backups.rs`: a user's backup and restore; `server_backup.rs`: `USER_DBS`), or it is left out of every backup.
-2. Routes:
-   - `/api/others` (list), `/import`, `/{id}`, `/{id}/cards`, `/{id}/buy`, `/{id}/receive`
-   - `/api/buy_list` (get/delete), `/{row}`, `/export/{fmt}`
-3. Trade receives: a `trade_receives` table holding a *snapshot* of the card, so confirming adds nothing to the collection. Add `PUT /api/trades/{id}/receives/{row}` and the receive side of the trade export.
-4. UI in `web/app/app.js`: an Others panel, the buy list, and receives in the trade view. Port the sale picture (canvas, browser only) from `web/static/js/collection.js`.
-5. Tests: import Moxfield / ManaBox / app CSV fixtures; buy-list caps; a confirmed receive doesn't change the collection.
+Ported from legacy `core/others.py`, `server/others_api.py`, `core/trades.py` (`receive`, `set_receive_quantity`), `games/mtg.py` (`import_rows`, `_collection_rows`) and `static/js/collection.js`; the cases of legacy `tests/test_others.py` are ported in `tests/others_buylist_receives.rs`.
+- **`others.db` per user** (`src/others.rs`, `users/<id>/others.db`), the legacy schema as it is: an adopted legacy file opens unchanged (tested with a legacy file and its JSON snapshots). Its ids are never taken by a collection route.
+- **Import** (`POST /api/others/import`, JSON `{name, csv, filename, replace}`, up to 64 MB): Moxfield, ManaBox, Archidekt, and this app's own files (legacy's "Card Scanner" columns and this server's export). This server's export has ManaBox's columns too, so it is detected first (else its Finish was lost). Cards are found as legacy did: the file's Scryfall id, then set + number as written, then written another way, then the exact name, each only when it is the card the row names. Prices come from the price source chosen. Conditions map to this server's names (Lightly/Moderately/Heavily Played, Damaged); `etched` is kept. A name in use is refused unless replacing; a replacement with any row left out is refused whole. An app file's row not in the card data is kept as written.
+- **Browse, receive, buy** (`/api/others`, `/{id}`, `/{id}/cards`, `/{id}/receive`, `/{id}/buy`); **buy list** (`/api/buy_list` get/delete `?seller=`, `/{row}`, `/export/{fmt}?seller=`). Copies are capped at what the seller has; the list and trades keep a snapshot, so deleting an import changes neither.
+- **Trade receives** (`trade_receives` in `collection.db`, new table, nothing migrated): `PUT /api/trades/{id}/receives/{row}`. The trade's fingerprint now covers what it receives (a confirm shown before a receive changed is refused). A trade that only receives can be confirmed; confirming adds nothing to the collection. The same open-trade name rule as giving (any case = the same trade).
+- **Exports in every format** (`src/card_csv.rs`: Card Scanner CSV, Moxfield, Archidekt), shared by the collection, the buy list and both sides of a trade (`/api/trades/{id}/export/{fmt}?side=receive`). The collection export writes the same bytes as before (pinned by a test). The old `/api/trades/{id}/export` stays.
+- **Backups:** `others.db` is in a user's backup (made, fingerprinted, restored, downloaded, uploaded) and in the server backup (`USER_DBS`). A user with only an import is backed up by the schedule; a buy-list change counts as a change. A backup made before this leaves the live `others.db` as it is (as Arena).
+- **Sale picture** (Trades > an open trade > Sale Picture…): the legacy canvas port: 3 × 3, the trade's scans (newest ticked), a click turns a card, 2048 px or full size, three backgrounds, Download / Download all. A card without a scan shows Scryfall's large picture, captioned "stock picture".
+- **Scans now belong to their entry** (needed for the sale picture, as in legacy): a capture added to the collection (direct add, or the tray committed) is linked in `inventory_captures`, in the order scanned; Undo takes the link of the copy it removes. **Linked photos are no longer pruned** after 30 days (retention now prunes only photos no entry, tray or review row names). Not ported: legacy's trimming of an entry's scans to its quantity when copies are removed. Only scans whose file is on disk are offered: the live collection holds 9,958 links from the old server, most of whose photos are not in this data folder; those cards show Scryfall's picture.
+- **UI:** Trades > Others' Collections (import, list, browse with search/sort/pages, Receive / Buy with a copy count) and Buy List (by seller, steppers, export all or one seller, empty); open trades show "You give / You receive", a receive stepper, both export selects, and the confirm dialog says received cards are a record only. History lists both sides.
+- **Tests:** `tests/others_buylist_receives.rs` (9) and a backup test in `tests/backups.rs`. Mutation-checked: the server-backup list, the fingerprint input, receives in the trade fingerprint, the receive-only confirm, this server's export detection, the pruning of linked scans.
+- **Tried on a copy of the live `data/` layout:** it opens, row counts unchanged (6,427 entries, 12,920 cards, 9,958 scan links), `trade_receives` added.
+- **Checked live:** headless Chromium on a scratch server (a copy of the card data): a Moxfield file imported (the unknown row said), searched, 3 received into a new trade and 9 asked to buy (4 kept: all Sam has), a card given in the same trade, the receive stepper to 4 and back, the receive side exported, the sale picture drawn from the scan and with Scryfall's picture (canvas still saves: CORS fine), turned and downloaded, the trade confirmed (the collection lost only the 2 given), the history, the buy list's stepper and seller export, and the import deleted with the buy list kept.
+- **Untested:** a real ManaBox or Archidekt export file (written from their known columns, as legacy's was); a big import (thousands of rows) for speed.
 
 ## Phase 7: Deck features
 

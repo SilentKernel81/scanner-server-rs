@@ -812,3 +812,16 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
   .admin-nav-title { width: 100%; }
   .admin-form-grid, .admin-inline-bar, .admin-schedule-row { grid-template-columns: 1fr; }
 }
+
+/* ---- Sale picture (Trades) ---- */
+.modal.sale-modal { max-width: 1180px; }
+.sale-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 1rem; align-items: start; }
+@media (max-width: 800px) { .sale-layout { grid-template-columns: 1fr; } }
+.sale-tiles { display: flex; flex-direction: column; gap: 0.35rem; max-height: 68vh; overflow-y: auto; padding-right: 0.25rem; }
+.sale-tile {
+  display: grid; grid-template-columns: auto 44px minmax(0, 1fr); gap: 0.5rem; align-items: center;
+  padding: 0.35rem 0.45rem; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font-size: 0.8rem;
+}
+.sale-tile.is-ticked { border-color: var(--accent); background: rgba(16, 185, 129, 0.08); }
+.sale-tile img { width: 44px; height: 61px; object-fit: cover; border-radius: 4px; }
+.sale-preview canvas { width: 100%; height: auto; max-height: 72vh; object-fit: contain; border-radius: 8px; cursor: pointer; display: block; }

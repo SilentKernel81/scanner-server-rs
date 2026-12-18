@@ -63,6 +63,11 @@ impl UserStore {
         self.root.join("decks.db")
     }
 
+    /// Other people's collections and the buy list (legacy `others.db`).
+    pub fn others_db(&self) -> PathBuf {
+        self.root.join("others.db")
+    }
+
     #[allow(dead_code)]
     pub fn captures_dir(&self) -> PathBuf {
         self.root.join("captures")

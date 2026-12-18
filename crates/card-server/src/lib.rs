@@ -2,6 +2,7 @@ pub mod arena;
 pub mod auth;
 pub mod backups;
 pub mod capture_answer;
+pub mod card_csv;
 pub mod cards_db;
 pub mod collection_db;
 pub mod db;
@@ -10,6 +11,7 @@ pub mod identify;
 pub mod instance;
 pub mod legality;
 pub mod maintenance;
+pub mod others;
 pub mod pending;
 pub mod precons;
 pub mod prices;
@@ -243,6 +245,30 @@ pub fn build_router(state: AppState) -> Router {
             "/api/trades/{id}/export",
             get(routes::trades::export_trade_csv),
         )
+        .route(
+            "/api/trades/{id}/export/{fmt}",
+            get(routes::others::export_trade),
+        )
+        .route(
+            "/api/trades/{id}/receives/{row}",
+            put(routes::others::set_receive_quantity),
+        )
+        // Other people's collections and the buy list (others.db; never the collection)
+        .route("/api/others", get(routes::others::list))
+        .route(
+            "/api/others/import",
+            post(routes::others::import).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+        .route("/api/others/{id}", delete(routes::others::delete))
+        .route("/api/others/{id}/cards", get(routes::others::cards))
+        .route("/api/others/{id}/receive", post(routes::others::receive))
+        .route("/api/others/{id}/buy", post(routes::others::buy))
+        .route(
+            "/api/buy_list",
+            get(routes::others::buy_list).delete(routes::others::clear_buy_list),
+        )
+        .route("/api/buy_list/{row}", put(routes::others::set_buy_quantity))
+        .route("/api/buy_list/export/{fmt}", get(routes::others::export_buy_list))
         // Per-user Decks (strictly isolated via AuthUser)
         .route(
             "/api/decks",

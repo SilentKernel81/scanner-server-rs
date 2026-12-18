@@ -3497,7 +3497,11 @@ document.querySelectorAll('#trades-subtabs button').forEach((btn) => {
     $('trades-panel-open').hidden = TRADES.sub !== 'open';
     $('trades-panel-spares').hidden = TRADES.sub !== 'spares';
     $('trades-panel-history').hidden = TRADES.sub !== 'history';
+    $('trades-panel-others').hidden = TRADES.sub !== 'others';
+    $('trades-panel-buy').hidden = TRADES.sub !== 'buy';
     if (TRADES.sub === 'spares') loadSpares();
+    if (TRADES.sub === 'others') loadOthers();
+    if (TRADES.sub === 'buy') loadBuyList();
   };
 });
 
@@ -3563,7 +3567,81 @@ async function loadTrades() {
     renderOpenTrades();
     renderTradeHistory();
     if (TRADES.sub === 'spares') loadSpares();
+    loadBuyList();
   } catch (e) { toast(e.message, true); }
+}
+
+/* The export formats a trade, the buy list and the collection share (card_csv.rs) */
+const EXPORT_FORMATS = [['csv', 'Card Scanner CSV'], ['moxfield', 'Moxfield CSV'], ['archidekt', 'Archidekt CSV']];
+
+function exportSelectHtml(attrs, first) {
+  return `<select class="sm" ${attrs}><option value="">${esc(first)}</option>${EXPORT_FORMATS.map(([id, label]) => `<option value="${id}">${esc(label)}</option>`).join('')}</select>`;
+}
+
+function downloadUrl(href) {
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = '';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+/* The trade's exports: what it gives and, when it receives something, what it receives */
+function tradeExportsHtml(t) {
+  const receives = t.receives || [];
+  let html = '';
+  if (t.cards.length || !receives.length) html += exportSelectHtml(`data-texport="${t.id}" data-side="give" title="Download the cards you give as a file for another site or app"`, receives.length ? 'Export what I give…' : 'Export…');
+  if (receives.length) html += exportSelectHtml(`data-texport="${t.id}" data-side="receive" title="Download the cards you would receive as a file for another site or app"`, 'Export what I receive…');
+  return html;
+}
+
+function bindTradeExports(el) {
+  el.querySelectorAll('[data-texport]').forEach((sel) => {
+    sel.onchange = () => {
+      if (sel.value) downloadUrl(`/api/trades/${sel.dataset.texport}/export/${encodeURIComponent(sel.value)}${sel.dataset.side === 'receive' ? '?side=receive' : ''}`);
+      sel.value = '';
+    };
+  });
+}
+
+function cardWhere(c) {
+  // Set and number, a finish other than regular, the condition
+  return [`${(c.set_code || c.set_name || '').toUpperCase()}${c.number ? ' #' + c.number : ''}`,
+          c.finish && c.finish !== 'regular' ? c.finish : '', c.condition].filter(Boolean).join(' · ');
+}
+
+/* What an open trade receives: a record only, never an entry of the collection */
+function receivesTableHtml(t, open) {
+  return `<table class="data-table">
+    <thead><tr><th>Card</th><th>Printing</th><th>From</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Total</th></tr></thead>
+    <tbody>${t.receives.map((c) => `
+      <tr>
+        <td><strong>${esc(c.name)}</strong></td>
+        <td class="muted">${esc(cardWhere(c))}</td>
+        <td>${esc(c.seller || '')}</td>
+        <td class="num">${open ? `
+          <div class="qty-stepper">
+            <button data-rdec="${t.id}:${c.row}:${c.quantity}" title="One copy less (at 1: take it out)">−</button>
+            <span>${c.quantity}</span>
+            <button data-rinc="${t.id}:${c.row}:${c.quantity}" ${c.quantity >= (c.most || 0) ? 'disabled' : ''} title="One copy more (${esc(c.seller || '')} has ${c.most})">+</button>
+          </div>` : c.quantity}</td>
+        <td class="num">${fmtMoney(c.price)}</td>
+        <td class="num" style="color:var(--accent-ink);font-weight:700">${fmtMoney((c.price || 0) * c.quantity)}</td>
+      </tr>`).join('')}
+    </tbody></table>`;
+}
+
+function bindReceiveSteps(el) {
+  const step = async (spec, by) => {
+    const [tid, row, cur] = spec.split(':').map(Number);
+    try {
+      await api(`/api/trades/${tid}/receives/${row}`, { method: 'PUT', body: JSON.stringify({ quantity: by ? cur + by : 0 }) });
+      loadTrades();
+    } catch (e) { toast(e.message, true); }
+  };
+  el.querySelectorAll('[data-rdec]').forEach((b) => { b.onclick = () => step(b.dataset.rdec, Number(b.dataset.rdec.split(':')[2]) > 1 ? -1 : 0); });
+  el.querySelectorAll('[data-rinc]').forEach((b) => { b.onclick = () => step(b.dataset.rinc, 1); });
 }
 
 function renderOpenTrades() {
@@ -3581,16 +3659,19 @@ function renderOpenTrades() {
         <div>
           <strong style="font-size:1.05rem">${esc(t.name)}</strong>
           <span class="pill warn" style="margin-left:0.4rem">OPEN HOLD</span>
-          <span class="muted" style="margin-left:0.5rem">${t.total_copies} copies · <strong style="color:var(--accent-ink)">${fmtMoney(t.total_value)}</strong></span>
+          <span class="muted" style="margin-left:0.5rem">${t.total_copies} copies · <strong style="color:var(--accent-ink)">${fmtMoney(t.total_value)}</strong>${(t.receives || []).length ? ` · receives ${t.receive_copies} · <strong>${fmtMoney(t.receive_value)}</strong>` : ''}</span>
         </div>
         <div class="row">
+          ${tradeExportsHtml(t)}
+          <button class="sm" data-sale="${t.id}" ${t.cards.length ? '' : 'disabled'} title="A picture of these cards - your scans, 3 × 3 with their names - to post on Facebook Marketplace or another site">Sale Picture…</button>
           <button class="sm" data-rename="${t.id}">Rename</button>
-          <a class="sm" href="/api/trades/${t.id}/export" style="text-decoration:none;padding:0.28rem 0.55rem;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.78rem">Export CSV</a>
           <button class="sm danger" data-cancel="${t.id}">Cancel Hold</button>
-          <button class="sm primary" data-confirm="${t.id}">Confirm Trade</button>
+          <button class="sm primary" data-confirm="${t.id}" title="The trade happened: the cards you give leave your collection (what you receive is only a record)">Confirm Trade</button>
         </div>
       </div>
-      <table class="data-table">
+      ${(t.receives || []).length ? '<div class="muted" style="font-weight:700;margin:0.2rem 0">You give</div>' : ''}
+      ${t.cards.length ? '' : '<div class="muted" style="font-size:0.84rem">None of your cards.</div>'}
+      <table class="data-table" ${t.cards.length ? '' : 'hidden'}>
         <thead><tr><th>Card</th><th>Set</th><th>Finish</th><th>Location</th><th class="num">Trade Qty</th><th class="num">Unit</th><th class="num">Total</th></tr></thead>
         <tbody>${t.cards.map((c) => `
           <tr>
@@ -3609,7 +3690,11 @@ function renderOpenTrades() {
             <td class="num" style="color:var(--accent-ink);font-weight:700">${fmtMoney((c.price_usd || 0) * c.quantity)}</td>
           </tr>`).join('')}
         </tbody>
-      </table>`;
+      </table>
+      ${(t.receives || []).length ? `<div class="muted" style="font-weight:700;margin:0.6rem 0 0.2rem">You receive</div>${receivesTableHtml(t, true)}` : ''}`;
+    bindTradeExports(card);
+    bindReceiveSteps(card);
+    card.querySelector(`[data-sale="${t.id}"]`).onclick = () => openSalePicture(t);
     card.querySelector(`[data-rename="${t.id}"]`).onclick = async () => {
       const next = prompt('Rename trade:', t.name);
       if (!next || !next.trim()) return;
@@ -3629,7 +3714,10 @@ function renderOpenTrades() {
       } catch (e) { toast(e.message, true); }
     };
     card.querySelector(`[data-confirm="${t.id}"]`).onclick = async () => {
-      if (!confirm(`Confirm trade "${t.name}"?\nThis will deduct ${t.total_copies} card(s) (${fmtMoney(t.total_value)}) from your collection and archive the trade.`)) return;
+      const gets = (t.receives || []).length
+        ? `\nWhat it receives (${t.receive_copies} card(s), ${fmtMoney(t.receive_value)}) is kept as a record only: it is not added to your collection.`
+        : '';
+      if (!confirm(`Confirm trade "${t.name}"?\nThis will deduct ${t.total_copies} card(s) (${fmtMoney(t.total_value)}) from your collection and archive the trade.${gets}`)) return;
       try {
         await api(`/api/trades/${t.id}/confirm`, { method: 'POST', body: JSON.stringify({ fingerprint: t.fingerprint }) });
         toast(`Confirmed trade "${t.name}"`);
@@ -3676,14 +3764,16 @@ function renderTradeHistory() {
         <div>
           <strong>${esc(t.name)}</strong>
           <span class="pill" style="margin-left:0.4rem">CONFIRMED</span>
-          <span class="muted" style="margin-left:0.5rem">${esc(t.closed_at || t.created_at)} · ${t.total_copies} copies · <strong style="color:var(--accent-ink)">${fmtMoney(t.total_value)}</strong></span>
+          <span class="muted" style="margin-left:0.5rem">${esc(t.closed_at || t.created_at)} · ${t.total_copies} copies · <strong style="color:var(--accent-ink)">${fmtMoney(t.total_value)}</strong>${(t.receives || []).length ? ` · received ${t.receive_copies} · <strong>${fmtMoney(t.receive_value)}</strong>` : ''}</span>
         </div>
         <div class="row">
-          <a class="sm" href="/api/trades/${t.id}/export" style="text-decoration:none;padding:0.28rem 0.55rem;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.78rem">Export CSV</a>
+          ${tradeExportsHtml(t)}
           <button class="sm danger" data-forget="${t.id}">Forget</button>
         </div>
       </div>
-      <div class="muted" style="font-size:0.84rem">${t.cards.map((c) => `${c.quantity}× ${esc(c.card_name)} (${esc((c.set_code || '').toUpperCase())})`).join(' · ')}</div>`;
+      <div class="muted" style="font-size:0.84rem">${(t.receives || []).length ? '<strong>Gave:</strong> ' : ''}${t.cards.map((c) => `${c.quantity}× ${esc(c.card_name)} (${esc((c.set_code || '').toUpperCase())})`).join(' · ') || '—'}</div>
+      ${(t.receives || []).length ? `<div class="muted" style="font-size:0.84rem;margin-top:0.25rem"><strong>Received:</strong> ${t.receives.map((c) => `${c.quantity}× ${esc(c.name)} (${esc((c.set_code || '').toUpperCase())}) from ${esc(c.seller || '')}`).join(' · ')}</div>` : ''}`;
+    bindTradeExports(card);
     card.querySelector(`[data-forget="${t.id}"]`).onclick = async () => {
       if (!confirm(`Delete "${t.name}" from trade history?`)) return;
       try {
@@ -3762,6 +3852,516 @@ function renderSpares() {
   };
   el.innerHTML = '';
   el.appendChild(wrap);
+}
+
+/* ---- Other people's collections and the buy list ----
+   Kept on the server apart from this collection (/api/others, /api/buy_list): a row here is not
+   an entry of the collection, and nothing below changes the collection. */
+const OTHERS = { list: [], view: null, asked: 0, buy: [] };
+const OTHERS_PAGE = 40;
+
+async function loadOthers() {
+  try {
+    const res = await api('/api/others');
+    OTHERS.list = res.collections || [];
+    if (OTHERS.view && !OTHERS.list.some((c) => c.id === OTHERS.view.id)) closeOthers();
+    renderOthersList();
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderOthersList() {
+  const el = $('others-list');
+  if (!OTHERS.list.length) {
+    el.innerHTML = '<div class="empty-state">No collection imported yet.</div>';
+    return;
+  }
+  el.innerHTML = `<table class="data-table"><thead><tr><th>Whose</th><th>File</th><th class="num">Entries</th><th class="num">Cards</th><th class="num">Value</th><th></th></tr></thead>
+    <tbody>${OTHERS.list.map((c) => `
+      <tr>
+        <td><strong>${esc(c.name)}</strong></td>
+        <td class="muted">${esc(c.format || '')} · ${esc((c.imported_at || '').slice(0, 10))}</td>
+        <td class="num">${c.entries}</td>
+        <td class="num">${c.cards}</td>
+        <td class="num" style="color:var(--accent-ink);font-weight:700">${fmtMoney(c.value)}</td>
+        <td class="num"><button class="sm" data-obrowse="${c.id}">Browse</button>
+          <button class="sm danger" data-odelete="${c.id}" title="Forget this import - what a trade or the buy list took from it stays">Delete</button></td>
+      </tr>`).join('')}</tbody></table>`;
+  el.querySelectorAll('[data-obrowse]').forEach((b) => {
+    b.onclick = () => { const c = OTHERS.list.find((x) => x.id === Number(b.dataset.obrowse)); if (c) openOther(c.id, c.name); };
+  });
+  el.querySelectorAll('[data-odelete]').forEach((b) => {
+    b.onclick = async () => {
+      const c = OTHERS.list.find((x) => x.id === Number(b.dataset.odelete));
+      if (!c || !confirm(`Delete the collection of ${c.name}?\nIts ${c.cards} imported card(s) are forgotten. Cards a trade or the buy list took from it stay there. Your collection is not touched.`)) return;
+      try {
+        await api(`/api/others/${c.id}`, { method: 'DELETE' });
+        toast('Deleted');
+        loadOthers();
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+}
+
+async function importOther(file) {
+  if (!file) return;
+  let name = $('others-name').value.trim();
+  if (!name) name = (prompt('Whose collection is it? (name)', file.name.replace(/\.csv$/i, '')) || '').trim();
+  if (!name) return;
+  const same = OTHERS.list.find((c) => c.name.toLowerCase() === name.toLowerCase());
+  if (same && !confirm(`Replace the collection of ${same.name}?\nIts ${same.cards} card(s) imported on ${(same.imported_at || '').slice(0, 10)} are swapped for this file's. Trades and the buy list keep what they took.`)) return;
+  try {
+    const csv = await file.text();
+    const res = await api('/api/others/import', { method: 'POST', body: JSON.stringify({ name, csv, filename: file.name, replace: !!same }) });
+    toast(`${res.name}: ${res.cards} card(s) (${res.format})` + (res.not_found_count ? ` - ${res.not_found_count} row(s) left out: ${(res.not_found || []).slice(0, 3).join(', ')}` : ''), !!res.not_found_count);
+    $('others-name').value = '';
+    await loadOthers();
+    openOther(res.id, res.name);
+  } catch (e) { toast(e.message, true); }
+}
+
+function openOther(id, name) {
+  OTHERS.view = { id, name, q: '', sort: 'name', page: 0, total: 0 };
+  $('others-search').value = '';
+  $('others-sort').value = 'name';
+  $('others-browse').hidden = false;
+  loadOtherCards();
+}
+
+function closeOthers() {
+  OTHERS.view = null;
+  $('others-browse').hidden = true;
+}
+
+async function loadOtherCards() {
+  const view = OTHERS.view;
+  if (!view) return;
+  const asked = ++OTHERS.asked;
+  let res;
+  try {
+    res = await api(`/api/others/${view.id}/cards?q=${encodeURIComponent(view.q)}&sort=${view.sort}&page=${view.page}&size=${OTHERS_PAGE}`);
+  } catch (e) { toast(e.message, true); return; }
+  // An older answer (typed on since) is dropped
+  if (view !== OTHERS.view || asked !== OTHERS.asked) return;
+  view.total = res.total;
+  $('others-title').textContent = view.name;
+  const first = view.page * OTHERS_PAGE;
+  $('others-summary').textContent = res.total ? `${first + 1}–${first + res.cards.length} of ${res.total.toLocaleString()}` : 'No card matches';
+  $('others-prev').disabled = view.page === 0;
+  $('others-next').disabled = first + OTHERS_PAGE >= res.total;
+  const el = $('others-cards');
+  if (!res.cards.length) { el.innerHTML = '<div class="empty-state">Nothing here.</div>'; return; }
+  el.innerHTML = `<table class="data-table"><thead><tr><th class="num">Has</th><th>Card</th><th>Printing</th><th class="num">Price</th><th class="num">Copies</th><th></th></tr></thead>
+    <tbody>${res.cards.map((c) => `
+      <tr data-orow="${c.row}" data-max="${c.quantity}" data-img="${esc(c.image_uri || '')}">
+        <td class="num"><strong>${c.quantity}×</strong></td>
+        <td><strong>${esc(c.name)}</strong></td>
+        <td class="muted">${esc(cardWhere(c))}</td>
+        <td class="num">${fmtMoney(c.price)}${c.quantity > 1 ? ' <span class="muted">each</span>' : ''}</td>
+        <td class="num">${c.quantity > 1 ? `<input type="number" class="others-qty" min="1" max="${c.quantity}" value="1" style="width:60px" title="How many copies">` : '1'}</td>
+        <td class="num"><button class="sm" data-oact="receive" title="Put it in a trade as a card you would receive">Receive</button>
+          <button class="sm" data-oact="buy" title="Put it on the buy list">Buy</button></td>
+      </tr>`).join('')}</tbody></table>`;
+  el.querySelectorAll('tr[data-orow]').forEach((tr) => {
+    if (tr.dataset.img) {
+      tr.onmouseenter = (ev) => showHoverPreview(tr.dataset.img, ev);
+      tr.onmouseleave = hideHoverPreview;
+    }
+  });
+  el.querySelectorAll('[data-oact]').forEach((b) => { b.onclick = () => otherCardAction(b); });
+}
+
+async function otherCardAction(button) {
+  const tr = button.closest('tr[data-orow]');
+  const input = tr.querySelector('.others-qty');
+  const copies = Math.max(1, Math.min(Number(input ? input.value : 1) || 1, Number(tr.dataset.max)));
+  const items = [{ row: Number(tr.dataset.orow), quantity: copies }];
+  const view = OTHERS.view;
+  try {
+    if (button.dataset.oact === 'buy') {
+      await api(`/api/others/${view.id}/buy`, { method: 'POST', body: JSON.stringify({ items }) });
+      toast('On the buy list');
+      loadBuyList();
+      return;
+    }
+    const open = TRADES.open.map((t) => t.name);
+    const hint = open.length ? ` (open: ${open.join(', ')})` : '';
+    const name = (prompt(`Receive in which trade?${hint}\nAn open trade's name, or a new one (who it is with):`, open.length === 1 ? open[0] : view.name) || '').trim();
+    if (!name) return;
+    const res = await api(`/api/others/${view.id}/receive`, { method: 'POST', body: JSON.stringify({ name, items }) });
+    toast(res.cards ? `"${res.name}" now receives ${res.cards} from ${res.seller}` : `"${res.name}" already receives every copy ${res.seller} has`, !res.cards);
+    loadTrades();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function loadBuyList() {
+  try {
+    const res = await api('/api/buy_list');
+    OTHERS.buy = res.cards || [];
+    renderBuyList();
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderBuyList() {
+  const list = OTHERS.buy;
+  const copies = list.reduce((a, c) => a + c.quantity, 0);
+  const value = list.reduce((a, c) => a + (c.price || 0) * c.quantity, 0);
+  $('trades-buy-badge').textContent = String(copies);
+  $('buy-summary').textContent = list.length ? `· ${copies} card(s) · ${fmtMoney(value)}` : '';
+  $('buy-export').innerHTML = `<option value="">Export…</option>${EXPORT_FORMATS.map(([id, label]) => `<option value="${id}">${esc(label)}</option>`).join('')}`;
+  $('buy-export').hidden = !list.length;
+  $('buy-clear').hidden = !list.length;
+  const el = $('buy-list');
+  if (!list.length) {
+    el.innerHTML = '<div class="empty-state">Nothing on the buy list. Press <b>Buy</b> on a card of an imported collection (Others\' Collections).</div>';
+    return;
+  }
+  const sellers = [...new Set(list.map((c) => c.seller))];
+  el.innerHTML = sellers.map((seller) => {
+    const cards = list.filter((c) => c.seller === seller);
+    return `<div class="trade-card">
+      <div class="trade-card-hdr">
+        <div><strong>${esc(seller)}</strong> <span class="muted">${cards.reduce((a, c) => a + c.quantity, 0)} card(s) · ${fmtMoney(cards.reduce((a, c) => a + (c.price || 0) * c.quantity, 0))}</span></div>
+        ${exportSelectHtml(`data-bseller="${esc(seller)}" title="Download only this seller's cards"`, 'Export…')}
+      </div>
+      <table class="data-table"><tbody>${cards.map((c) => `
+        <tr>
+          <td><strong>${esc(c.name)}</strong></td>
+          <td class="muted">${esc(cardWhere(c))}</td>
+          <td class="num"><div class="qty-stepper">
+            <button data-bstep="${c.row}:${c.quantity}:-1" title="One copy less (at 1: take it off)">−</button>
+            <span>${c.quantity}</span>
+            <button data-bstep="${c.row}:${c.quantity}:1" ${c.quantity >= c.most ? 'disabled' : ''} title="One copy more (${esc(seller)} has ${c.most})">+</button>
+          </div></td>
+          <td class="num" style="color:var(--accent-ink);font-weight:700">${fmtMoney((c.price || 0) * c.quantity)}</td>
+        </tr>`).join('')}</tbody></table>
+    </div>`;
+  }).join('');
+  el.querySelectorAll('[data-bseller]').forEach((sel) => {
+    sel.onchange = () => {
+      if (sel.value) downloadUrl(`/api/buy_list/export/${encodeURIComponent(sel.value)}?seller=${encodeURIComponent(sel.dataset.bseller)}`);
+      sel.value = '';
+    };
+  });
+  el.querySelectorAll('[data-bstep]').forEach((b) => {
+    b.onclick = async () => {
+      const [row, cur, by] = b.dataset.bstep.split(':').map(Number);
+      const quantity = by < 0 && cur <= 1 ? 0 : cur + by;
+      try {
+        await api(`/api/buy_list/${row}`, { method: 'PUT', body: JSON.stringify({ quantity }) });
+        loadBuyList();
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+}
+
+if ($('btn-others-import')) {
+  $('btn-others-import').onclick = () => $('others-file').click();
+  $('others-file').onchange = (ev) => {
+    const file = ev.target.files[0];
+    ev.target.value = '';   // the same file can be chosen again
+    importOther(file);
+  };
+  let typing = null;
+  $('others-search').oninput = () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => {
+      if (!OTHERS.view) return;
+      OTHERS.view.q = $('others-search').value;
+      OTHERS.view.page = 0;
+      loadOtherCards();
+    }, 250);
+  };
+  $('others-sort').onchange = () => {
+    if (!OTHERS.view) return;
+    OTHERS.view.sort = $('others-sort').value;
+    OTHERS.view.page = 0;
+    loadOtherCards();
+  };
+  $('others-prev').onclick = () => { if (OTHERS.view && OTHERS.view.page > 0) { OTHERS.view.page--; loadOtherCards(); } };
+  $('others-next').onclick = () => { if (OTHERS.view) { OTHERS.view.page++; loadOtherCards(); } };
+  $('others-close').onclick = closeOthers;
+  $('buy-export').onchange = (ev) => {
+    if (ev.target.value) downloadUrl(`/api/buy_list/export/${encodeURIComponent(ev.target.value)}`);
+    ev.target.value = '';
+  };
+  $('buy-clear').onclick = async () => {
+    if (!confirm('Empty the buy list?\nEvery card on it is taken off. The imported collections are not touched.')) return;
+    try {
+      await api('/api/buy_list', { method: 'DELETE' });
+      loadBuyList();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+/* ---- Sale picture: a trade's cards, 3 × 3 with their names, drawn in the browser ----
+   Port of legacy collection.js (openSalePicture, drawSalePicture). The scans come from this
+   server; a card without one shows Scryfall's picture of its printing, marked "stock picture". */
+const SALE_PER_PICTURE = 9, SALE_COLUMNS = 3;
+const SALE_CARD_HEIGHT = 1200;                                   // px of one card as drawn
+const SALE_CARD_WIDTH = Math.round(SALE_CARD_HEIGHT * 63 / 88);  // a card is 63 x 88 mm
+const SALE_GAP = 48;                                             // px around and between the cards
+const SALE_CAPTION = 150;                                        // px under each card: name, then set / number / finish
+const SALE_SIZES = { facebook: 2048, full: 0 };
+// [background, name, second line] for each choice of background
+const SALE_COLOURS = { dark: ['#17171a', '#f4f4f5', '#a1a1aa'], light: ['#ffffff', '#111113', '#5b5b63'], grey: ['#d4d4d8', '#111113', '#3f3f46'] };
+
+// The open dialog: {trade, tiles, page, layout, drawing}. A tile is one picture of one card:
+// {card, url, thumb, scryfall, ticked, flipped, image (a promise of the loaded Image, or null)}
+let SALE = null;
+
+function loadSaleImage(url, fromElsewhere) {
+  // A picture from another site (Scryfall) is asked for with CORS, or the canvas is "tainted"
+  // and refuses to be saved; the scans come from this server
+  return new Promise((resolve) => {
+    if (!url) return resolve(null);
+    const image = new Image();
+    if (fromElsewhere) image.crossOrigin = 'anonymous';
+    image.onload = () => resolve(image);
+    image.onerror = () => resolve(null);   // drawn as a frame with the name
+    image.src = url;
+  });
+}
+
+function saleImage(tile) {
+  // Loaded the first time the tile is drawn, never all at once (a big trade has hundreds)
+  const owner = tile.source || tile;
+  if (owner.image) return owner.image;
+  if (tile.image) return tile.image;
+  tile.image = loadSaleImage(owner.url, owner.scryfall);
+  return tile.image;
+}
+
+function saleSecondLine(card, stock = false) {
+  return [`${(card.set_code || '').toUpperCase()}${card.card_number ? ' #' + card.card_number : ''}`,
+          card.finish && card.finish !== 'regular' ? card.finish : '',
+          card.quantity > 1 ? `×${card.quantity}` : '', stock ? 'stock picture' : ''].filter(Boolean).join(' · ');
+}
+
+function openSalePicture(trade) {
+  const tiles = [];
+  for (const card of trade.cards) {
+    const scans = card.captures || [];
+    if (scans.length) {
+      // One tile per scan of the entry, only the newest ticked: a card shows once (its caption
+      // says how many copies); the other scans are there to pick a better one
+      scans.forEach((file, i) => {
+        const url = `/api/collection/captures/${encodeURIComponent(file)}`;
+        tiles.push({ card, url, thumb: url, scryfall: false, ticked: i === 0 });
+      });
+    } else {
+      // No scan: Scryfall's picture of the printing, its "large" size
+      const picture = card.image_uri || '';
+      tiles.push({ card, url: picture.replace('/normal/', '/large/'), thumb: picture, scryfall: true, ticked: true });
+    }
+  }
+  tiles.forEach((t) => { t.flipped = false; t.image = null; });
+  SALE = { trade, tiles, page: 0, layout: null, drawing: 0 };
+  $('modal-root').innerHTML = `
+    <div class="modal-backdrop" id="modal-bg">
+      <div class="modal sale-modal">
+        <div class="modal-hdr">
+          <h2>Picture for a sale: ${esc(trade.name)}</h2>
+          <button class="ghost" id="sale-close">&times; Close</button>
+        </div>
+        <p class="muted" style="font-size:0.84rem;margin-top:0">Tick the scans to show: nine cards a picture, more make several pictures. <b>A click on a card in the picture turns it upside down</b>. A card without a scan shows Scryfall's picture of its printing, marked "stock picture".</p>
+        <div class="row" style="margin-bottom:0.6rem">
+          <select id="sale-background" title="The colour around the cards">
+            <option value="dark">Dark background</option><option value="light">White background</option><option value="grey">Grey background</option>
+          </select>
+          <select id="sale-size" title="How large the picture is">
+            <option value="facebook">2048 px (what Facebook keeps)</option><option value="full">Full size (about 2770 × 4240 px)</option>
+          </select>
+          <span class="muted" id="sale-summary"></span>
+          <span style="flex:1"></span>
+          <button class="sm" id="sale-previous" title="Previous picture">&#8249;</button>
+          <span class="muted" id="sale-page"></span>
+          <button class="sm" id="sale-next" title="Next picture">&#8250;</button>
+          <button class="sm primary" id="sale-download">Download</button>
+          <button class="sm" id="sale-download-all" title="Every picture, one file each">Download all</button>
+        </div>
+        <div class="sale-layout">
+          <div class="sale-tiles" id="sale-tiles"></div>
+          <div class="sale-preview"><canvas id="sale-canvas" title="A click on a card turns it upside down"></canvas></div>
+        </div>
+      </div>
+    </div>`;
+  const close = () => { $('modal-root').innerHTML = ''; SALE = null; };
+  $('sale-close').onclick = close;
+  $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
+  $('sale-tiles').onchange = (ev) => {
+    const label = ev.target.closest('[data-tile]');
+    if (!label || !SALE) return;
+    SALE.tiles[Number(label.dataset.tile)].ticked = ev.target.checked;
+    renderSaleTiles();
+    drawSalePreview();
+  };
+  $('sale-canvas').onclick = (ev) => {
+    if (!SALE || !SALE.layout) return;
+    const canvas = ev.currentTarget;
+    // From the shrunk picture on screen to the canvas's full-size pixels
+    const x = ev.offsetX * canvas.width / canvas.clientWidth / SALE.layout.scale;
+    const y = ev.offsetY * canvas.height / canvas.clientHeight / SALE.layout.scale;
+    const cell = SALE.layout.cells.find((c) => x >= c.x && x <= c.x + c.width && y >= c.y && y <= c.y + c.height);
+    if (!cell) return;
+    cell.tile.flipped = !cell.tile.flipped;
+    drawSalePreview();
+  };
+  ['sale-background', 'sale-size'].forEach((id) => { $(id).onchange = () => SALE && drawSalePreview(); });
+  $('sale-previous').onclick = () => { SALE.page--; drawSalePreview(); };
+  $('sale-next').onclick = () => { SALE.page++; drawSalePreview(); };
+  // A download never saves the preview's canvas (redrawn on every change, and a drawing still
+  // waiting for its pictures can be overtaken): everything is taken when the button is pressed
+  // and drawn on a canvas of the download's own
+  $('sale-download').onclick = async () => {
+    const current = SALE, pages = salePages();
+    if (!current || !pages.length) return;
+    await exportSalePicture(current, saleSnapshot(pages[current.page]), saleOptions(), current.page + 1, pages.length);
+  };
+  $('sale-download-all').onclick = async () => {
+    const current = SALE, pages = salePages().map(saleSnapshot), options = saleOptions();
+    for (let i = 0; i < pages.length; i++) {
+      const saved = await exportSalePicture(current, pages[i], options, i + 1, pages.length);
+      pages[i].forEach((t) => { t.image = null; });   // a saved page lets go of its pictures
+      if (!saved) return;
+    }
+  };
+  renderSaleTiles();
+  drawSalePreview();
+}
+
+function salePages() {
+  const ticked = SALE.tiles.filter((t) => t.ticked), pages = [];
+  for (let i = 0; i < ticked.length; i += SALE_PER_PICTURE) pages.push(ticked.slice(i, i + SALE_PER_PICTURE));
+  return pages;
+}
+
+function renderSaleTiles() {
+  $('sale-tiles').innerHTML = SALE.tiles.map((t, i) => `
+    <label class="sale-tile ${t.ticked ? 'is-ticked' : ''}" data-tile="${i}">
+      <input type="checkbox" ${t.ticked ? 'checked' : ''}>
+      ${t.thumb ? `<img src="${esc(t.thumb)}" alt="" loading="lazy">` : '<span class="muted">No picture</span>'}
+      <span><strong>${esc(t.card.card_name)}</strong><br><span class="muted">${esc(saleSecondLine(t.card))}${t.scryfall ? ' · Scryfall' : ''}</span></span>
+    </label>`).join('');
+  const pages = salePages(), ticked = pages.reduce((a, p) => a + p.length, 0);
+  $('sale-summary').textContent = ticked ? `${ticked} card(s) · ${pages.length} picture(s)` : 'Nothing ticked';
+}
+
+function fitText(ctx, text, maxWidth, size, weight) {
+  // The font shrunk until the text fits (down to 60%), then cut with an ellipsis
+  let fontSize = size;
+  ctx.font = `${weight} ${fontSize}px sans-serif`;
+  while (ctx.measureText(text).width > maxWidth && fontSize > size * 0.6) {
+    fontSize -= 2;
+    ctx.font = `${weight} ${fontSize}px sans-serif`;
+  }
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  while (text.length > 1 && ctx.measureText(text + '…').width > maxWidth) text = text.slice(0, -1);
+  return text + '…';
+}
+
+function saleOptions() {
+  return { longest: SALE_SIZES[$('sale-size').value] || 0, colours: SALE_COLOURS[$('sale-background').value] || SALE_COLOURS.dark };
+}
+
+function saleSnapshot(tiles) {
+  // Copies (the loaded picture is shared): a card turned while a download is drawn doesn't turn in it
+  return tiles.map((t) => ({ ...t, source: t }));
+}
+
+async function drawSalePicture(canvas, tiles, options, isCurrent = () => true) {
+  // One picture: rows of three, each card fitted into a card-shaped cell with its name and
+  // printing under it. Returns the layout (for the clicks), or null when a newer drawing took over
+  const images = await Promise.all(tiles.map(saleImage));
+  if (!isCurrent()) return null;
+  const columns = Math.min(SALE_COLUMNS, tiles.length), rows = Math.ceil(tiles.length / SALE_COLUMNS);
+  const cellHeight = SALE_CARD_HEIGHT + SALE_CAPTION;
+  const width = SALE_GAP + columns * (SALE_CARD_WIDTH + SALE_GAP);
+  const height = SALE_GAP + rows * (cellHeight + SALE_GAP);
+  const { longest, colours } = options;
+  const scale = longest ? Math.min(1, longest / Math.max(width, height)) : 1;   // never made larger
+  const [background, nameColour, lineColour] = colours;
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, width, height);
+  const cells = [];
+  tiles.forEach((tile, i) => {
+    const x = SALE_GAP + (i % SALE_COLUMNS) * (SALE_CARD_WIDTH + SALE_GAP);
+    const y = SALE_GAP + Math.floor(i / SALE_COLUMNS) * (cellHeight + SALE_GAP);
+    cells.push({ x, y, width: SALE_CARD_WIDTH, height: SALE_CARD_HEIGHT, tile: tile.source || tile });
+    const image = images[i];
+    if (image) {
+      // Fitted whole into the cell (a scan is not exactly 63:88), centred, turned when asked
+      const fit = Math.min(SALE_CARD_WIDTH / image.naturalWidth, SALE_CARD_HEIGHT / image.naturalHeight);
+      const w = image.naturalWidth * fit, h = image.naturalHeight * fit;
+      ctx.save();
+      ctx.translate(x + SALE_CARD_WIDTH / 2, y + SALE_CARD_HEIGHT / 2);
+      if (tile.flipped) ctx.rotate(Math.PI);
+      ctx.drawImage(image, -w / 2, -h / 2, w, h);
+      ctx.restore();
+    } else {
+      // No picture to be had: a frame, so the card keeps its place and its name
+      ctx.strokeStyle = lineColour;
+      ctx.lineWidth = 6;
+      ctx.strokeRect(x + 3, y + 3, SALE_CARD_WIDTH - 6, SALE_CARD_HEIGHT - 6);
+    }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = nameColour;
+    ctx.fillText(fitText(ctx, tile.card.card_name, SALE_CARD_WIDTH, 60, 700), x + SALE_CARD_WIDTH / 2, y + SALE_CARD_HEIGHT + 72);
+    ctx.fillStyle = lineColour;
+    // A picture that is not the person's scan says so: a buyer must not take it for the card on offer
+    ctx.fillText(fitText(ctx, saleSecondLine(tile.card, tile.scryfall), SALE_CARD_WIDTH, 40, 400), x + SALE_CARD_WIDTH / 2, y + SALE_CARD_HEIGHT + 128);
+  });
+  return { scale, cells };
+}
+
+async function drawSalePreview() {
+  const pages = salePages();
+  SALE.page = Math.max(0, Math.min(SALE.page, pages.length - 1));
+  $('sale-page').textContent = pages.length ? `${SALE.page + 1} / ${pages.length}` : '';
+  $('sale-previous').disabled = SALE.page <= 0;
+  $('sale-next').disabled = SALE.page >= pages.length - 1;
+  $('sale-download').disabled = $('sale-download-all').disabled = !pages.length;
+  $('sale-download-all').hidden = pages.length < 2;
+  const canvas = $('sale-canvas');
+  canvas.hidden = !pages.length;
+  if (!pages.length) return;
+  const drawing = ++SALE.drawing, current = SALE;
+  const layout = await drawSalePicture(canvas, pages[SALE.page], saleOptions(), () => SALE === current && current.drawing === drawing);
+  if (!layout) return;
+  SALE.layout = layout;
+  // Only the pictures of the page shown are kept
+  const shown = new Set(pages[SALE.page]);
+  SALE.tiles.forEach((t) => { if (!shown.has(t)) t.image = null; });
+}
+
+function saveSalePicture(canvas, tradeName, number, count) {
+  return new Promise((resolve) => canvas.toBlob((blob) => {
+    if (!blob) { toast('The picture could not be made', true); return resolve(); }
+    const name = tradeName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'cards';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${name}${count > 1 ? '_' + number : ''}.jpg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    resolve();
+  }, 'image/jpeg', 0.92));
+}
+
+async function exportSalePicture(current, tiles, options, number, count) {
+  // false when the dialog was closed while its pictures loaded: nothing is saved then
+  const stillOpen = () => SALE === current;
+  const canvas = document.createElement('canvas');
+  if (!await drawSalePicture(canvas, tiles, options, stillOpen)) return false;
+  await saveSalePicture(canvas, current.trade.name, number, count);
+  return stillOpen();
 }
 
 /* ---- "What Can I Build?" (Precons & Archetypes Modal) ---- */

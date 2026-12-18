@@ -1,9 +1,11 @@
 //! A user's backups: the paper collection (with decks, trades, the scanned cards and the review
-//! queue - all in `collection.db`), the Arena collection, and the capture photos.
+//! queue - all in `collection.db`), the Arena collection, other people's collections and the buy
+//! list (`others.db`), and the capture photos.
 //!
 //! One folder per backup in `users/<id>/backups/<backup id>/`:
 //! - `info.json`: when, why, and what it holds
-//! - `collection.db`, `arena_inventory.db` (when the user has one): consistent SQLite copies
+//! - `collection.db`, `arena_inventory.db`, `others.db` (the last two when the user has them):
+//!   consistent SQLite copies
 //! - `captures/`, `captures_full/`: the photos, as hard links (no extra space; they stay when
 //!   the app prunes its own copies)
 //!
@@ -26,6 +28,7 @@ pub const FORMAT: u32 = 2;
 const INFO: &str = "info.json";
 const COLLECTION: &str = "collection.db";
 const ARENA: &str = "arena_inventory.db";
+const OTHERS: &str = "others.db";
 const PHOTO_DIRS: [&str; 2] = ["captures", "captures_full"];
 /// Backups made before a restore that are kept; the user's own are kept until deleted.
 pub const KEEP_AUTOMATIC: usize = 5;
@@ -125,6 +128,13 @@ impl Stored {
             Stored::OldFile(_) => None,
         }
     }
+
+    fn others(&self) -> Option<PathBuf> {
+        match self {
+            Stored::Folder(dir) => Some(dir.join(OTHERS)).filter(|p| p.is_file()),
+            Stored::OldFile(_) => None,
+        }
+    }
 }
 
 fn locate(store: &UserStore, backup_id: &str) -> Result<Stored, DbError> {
@@ -176,6 +186,26 @@ fn arena_cards(path: &Path) -> i64 {
         Ok(conn) => count(&conn, "SELECT COALESCE(SUM(quantity), 0) FROM inventory"),
         Err(_) => 0,
     }
+}
+
+/// Imported collections and buy-list rows in an `others.db`.
+fn others_rows(path: &Path) -> i64 {
+    match Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(conn) => {
+            count(&conn, "SELECT COUNT(*) FROM other_collections") + count(&conn, "SELECT COUNT(*) FROM buy_list")
+        }
+        Err(_) => 0,
+    }
+}
+
+/// The databases a backup folder's fingerprint is made of: `others.db` only when there is one,
+/// so a backup of a user without it keeps the print it had.
+fn printed(dir: &Path) -> Vec<PathBuf> {
+    let mut dbs = vec![dir.join(COLLECTION), dir.join(ARENA)];
+    if dir.join(OTHERS).is_file() {
+        dbs.push(dir.join(OTHERS));
+    }
+    dbs
 }
 
 fn fsize(p: &Path) -> u64 {
@@ -236,6 +266,10 @@ fn make(
     } else {
         None
     };
+    let live_others = store.others_db();
+    if live_others.is_file() {
+        files::snapshot_sqlite(&live_others, &work.join(OTHERS)).map_err(bad)?;
+    }
     // The photos after the databases: a photo is saved before the row that names it, so every
     // photo the copies name is there already
     let mut photos = 0u64;
@@ -254,9 +288,9 @@ fn make(
     }
 
     let (cards, decks) = collection_counts(&work.join(COLLECTION));
-    let print = fingerprint(&[work.join(COLLECTION), work.join(ARENA)]);
+    let print = fingerprint(&printed(&work));
     if only_if_changed {
-        if cards == 0 && decks == 0 && arena.unwrap_or(0) == 0 {
+        if cards == 0 && decks == 0 && arena.unwrap_or(0) == 0 && others_rows(&work.join(OTHERS)) == 0 {
             return Ok(None);
         }
         let newest = list_backups(store)?.into_iter().next();
@@ -403,7 +437,7 @@ pub fn list_backups(store: &UserStore) -> Result<Vec<BackupInfo>, DbError> {
                 decks: m.decks,
                 arena: m.arena,
                 photos: m.photos,
-                bytes: fsize(&path.join(COLLECTION)) + fsize(&path.join(ARENA)),
+                bytes: fsize(&path.join(COLLECTION)) + fsize(&path.join(ARENA)) + fsize(&path.join(OTHERS)),
                 format: FORMAT,
                 fingerprint: m.fingerprint,
             });
@@ -474,6 +508,11 @@ pub fn restore_backup(store: &UserStore, backup_id: &str) -> Result<Restored, Db
             bad(format!("This backup cannot be restored: the Arena collection in it is {e}"))
         })?;
     }
+    if let Some(others) = stored.others() {
+        files::check_sqlite(&others, "other_collections").map_err(|e| {
+            bad(format!("This backup cannot be restored: the other people's collections in it are {e}"))
+        })?;
+    }
     let restored = info_of(store, backup_id)?;
     let previous = create_backup_kind(
         store,
@@ -494,6 +533,10 @@ pub fn restore_backup(store: &UserStore, backup_id: &str) -> Result<Restored, Db
     crate::collection_db::CollectionDb::open(&store.collection_db())?;
     if let Some(arena) = stored.arena() {
         restore_db(&arena, &store.arena_inventory_db()).map_err(|e| stopped("Arena collection", e))?;
+    }
+    // A backup made before others.db was backed up leaves the live one as it is (as Arena)
+    if let Some(others) = stored.others() {
+        restore_db(&others, &store.others_db()).map_err(|e| stopped("other people's collections", e))?;
     }
     if let Stored::Folder(ref dir) = stored {
         for sub in PHOTO_DIRS {
@@ -541,8 +584,10 @@ pub fn backup_download(store: &UserStore, backup_id: &str) -> Result<(PathBuf, S
                 let mut zip = ZipOut::create(&tmp)?;
                 zip.file(INFO, &dir.join(INFO), true)?;
                 zip.file(COLLECTION, &dir.join(COLLECTION), true)?;
-                if dir.join(ARENA).is_file() {
-                    zip.file(ARENA, &dir.join(ARENA), true)?;
+                for db in [ARENA, OTHERS] {
+                    if dir.join(db).is_file() {
+                        zip.file(db, &dir.join(db), true)?;
+                    }
                 }
                 for sub in PHOTO_DIRS {
                     for (name, path) in files::photos_in(&dir.join(sub)) {
@@ -599,6 +644,10 @@ pub fn add_uploaded_backup(store: &UserStore, upload: &Path, filename: &str) -> 
         files::check_sqlite(&work.join(ARENA), "inventory")
             .map_err(|e| bad(format!("This backup file's Arena collection is {e}")))?;
     }
+    if work.join(OTHERS).is_file() {
+        files::check_sqlite(&work.join(OTHERS), "other_collections")
+            .map_err(|e| bad(format!("This backup file's other people's collections are {e}")))?;
+    }
 
     let (cards, decks) = collection_counts(&work.join(COLLECTION));
     let arena = work.join(ARENA).is_file().then(|| arena_cards(&work.join(ARENA)));
@@ -617,7 +666,7 @@ pub fn add_uploaded_backup(store: &UserStore, upload: &Path, filename: &str) -> 
     }
     let meta = BackupMeta {
         format: FORMAT,
-        fingerprint: Some(fingerprint(&[work.join(COLLECTION), work.join(ARENA)])),
+        fingerprint: Some(fingerprint(&printed(&work))),
         note: note.chars().take(120).collect(),
         created_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         kind: Kind::Manual,
@@ -655,7 +704,7 @@ fn unpack_backup_zip<R: Read + Seek>(input: R, work: &Path) -> Result<Option<Str
     for name in zip.sizes.keys() {
         match name.as_str() {
             INFO => {}
-            COLLECTION | ARENA => plan.push((name.clone(), work.join(name))),
+            COLLECTION | ARENA | OTHERS => plan.push((name.clone(), work.join(name))),
             other => {
                 let photo = other.split_once('/').filter(|(dir, file)| {
                     PHOTO_DIRS.contains(dir) && files::is_photo_name(file)

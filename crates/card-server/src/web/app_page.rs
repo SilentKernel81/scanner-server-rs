@@ -341,6 +341,8 @@ const APP_HTML: &str = r#"<!doctype html>
             <button type="button" data-sub="open" class="active">Open Trades <span class="badge-cnt" id="trades-open-badge">0</span></button>
             <button type="button" data-sub="spares">Find Spare Cards</button>
             <button type="button" data-sub="history">History <span class="badge-cnt" id="trades-hist-badge">0</span></button>
+            <button type="button" data-sub="others" title="Other people's collections, imported from their file: browse them, receive their cards in a trade, or put them on the buy list">Others' Collections</button>
+            <button type="button" data-sub="buy">Buy List <span class="badge-cnt" id="trades-buy-badge">0</span></button>
           </div>
           <span class="muted" id="trades-summary"></span>
         </div>
@@ -383,6 +385,58 @@ const APP_HTML: &str = r#"<!doctype html>
 
       <div id="trades-panel-history" hidden>
         <div id="trades-history-list"><div class="empty-state">No confirmed trades yet.</div></div>
+      </div>
+
+      <div id="trades-panel-others" hidden>
+        <div class="panel">
+          <div class="row-between" style="margin-bottom:0.5rem">
+            <div>
+              <strong>Someone else's collection</strong>
+              <div class="muted" style="font-size:0.82rem">Import their Moxfield, ManaBox, Archidekt or Card Scanner CSV to browse it, receive cards in a trade, or put them on the buy list. Kept apart from your collection: nothing here changes it.</div>
+            </div>
+            <div class="row">
+              <input id="others-name" placeholder="Whose is it? (name)" style="width:200px">
+              <button class="sm primary" id="btn-others-import">Import CSV…</button>
+              <input type="file" id="others-file" accept=".csv,text/csv" hidden>
+            </div>
+          </div>
+          <div id="others-list"><div class="empty-state">No collection imported yet.</div></div>
+        </div>
+        <div class="panel" id="others-browse" hidden>
+          <div class="row-between" style="margin-bottom:0.5rem">
+            <h2 style="margin:0" id="others-title"></h2>
+            <div class="row">
+              <span class="muted" id="others-summary"></span>
+              <button class="sm" id="others-prev">&#8249;</button>
+              <button class="sm" id="others-next">&#8250;</button>
+              <button class="sm ghost" id="others-close">Close</button>
+            </div>
+          </div>
+          <div class="row" style="margin-bottom:0.5rem">
+            <input type="search" id="others-search" placeholder="Name, set, type, rarity…" style="flex:1;min-width:200px">
+            <select id="others-sort">
+              <option value="name">Name</option>
+              <option value="price">Highest total value</option>
+              <option value="price_each">Highest single price</option>
+              <option value="set">Set</option>
+              <option value="quantity">Most copies</option>
+            </select>
+          </div>
+          <div id="others-cards"></div>
+        </div>
+      </div>
+
+      <div id="trades-panel-buy" hidden>
+        <div class="panel">
+          <div class="row-between" style="margin-bottom:0.5rem">
+            <div><strong>Buy list</strong> <span class="muted" id="buy-summary"></span></div>
+            <div class="row">
+              <select id="buy-export" title="Download the buy list as a file for another site or app"></select>
+              <button class="sm danger" id="buy-clear">Empty the list</button>
+            </div>
+          </div>
+          <div id="buy-list"><div class="empty-state">Nothing on the buy list.</div></div>
+        </div>
       </div>
     </section>
 

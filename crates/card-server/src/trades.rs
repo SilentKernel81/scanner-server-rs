@@ -4,6 +4,7 @@
 use crate::cards_db::CardsDb;
 use crate::collection_db::CollectionDb;
 use crate::db::DbError;
+use crate::others::OtherCard;
 use crate::prices::{price_for_source, ShopPricesDb};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,9 @@ pub struct TradeCardEntry {
     pub available_quantity: i64,
     pub price_usd: Option<f64>,
     pub image_uri: Option<String>,
+    /// An open trade's card: the scans of its entry (files in the user's captures), newest first.
+    #[serde(default)]
+    pub captures: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +43,11 @@ pub struct TradeDetail {
     pub cards: Vec<TradeCardEntry>,
     pub total_copies: i64,
     pub total_value: f64,
+    /// What it receives: cards of someone else's collection, as they were put in (a record only:
+    /// confirming adds nothing to the collection).
+    pub receives: Vec<OtherCard>,
+    pub receive_copies: i64,
+    pub receive_value: f64,
     pub fingerprint: String,
 }
 
@@ -75,7 +84,9 @@ pub struct SpareCardItem {
     pub image_uri: Option<String>,
 }
 
-fn trade_fingerprint(trade_id: i64, cards: &[TradeCardEntry]) -> String {
+/// What a trade holds, as one string: a confirm sends the one its dialog was shown with. Both
+/// sides count: a card received swapped for another changes it as a card given does.
+fn trade_fingerprint(trade_id: i64, cards: &[TradeCardEntry], receives: &[(i64, String, String, i64)]) -> String {
     let mut h = Sha256::new();
     h.update(trade_id.to_string().as_bytes());
     let mut sorted: Vec<(Option<i64>, &str, i64)> = cards
@@ -86,7 +97,19 @@ fn trade_fingerprint(trade_id: i64, cards: &[TradeCardEntry]) -> String {
     for (iid, name, qty) in sorted {
         h.update(format!("|{:?}:{}:{}", iid, name, qty).as_bytes());
     }
+    for (row, source, key, qty) in receives {
+        h.update(format!("|r{row}:{source}:{key}:{qty}").as_bytes());
+    }
     hex::encode(h.finalize())[..16].to_string()
+}
+
+/// A trade's name as kept: 1 to 80 characters.
+fn trade_name(name: &str) -> Result<String, DbError> {
+    let clean = name.trim();
+    if clean.is_empty() || clean.chars().count() > 80 {
+        return Err(DbError::BadRequest("Trade name must be 1 to 80 characters".into()));
+    }
+    Ok(clean.to_string())
 }
 
 fn now_iso() -> String {
@@ -274,7 +297,10 @@ impl CollectionDb {
                 .iter()
                 .map(|c| c.price_usd.unwrap_or(0.0) * c.quantity as f64)
                 .sum();
-            let fp = trade_fingerprint(tid, &cards);
+            let (receives, receive_rows) = self.load_receives(tid)?;
+            let receive_copies: i64 = receives.iter().map(|c| c.quantity).sum();
+            let receive_value: f64 = receives.iter().map(|c| c.price * c.quantity as f64).sum();
+            let fp = trade_fingerprint(tid, &cards, &receive_rows);
             out.push(TradeDetail {
                 id: tid,
                 game,
@@ -285,6 +311,9 @@ impl CollectionDb {
                 cards,
                 total_copies,
                 total_value: (total_value * 100.0).round() / 100.0,
+                receives,
+                receive_copies,
+                receive_value: (receive_value * 100.0).round() / 100.0,
                 fingerprint: fp,
             });
         }
@@ -324,12 +353,16 @@ impl CollectionDb {
                         available_quantity: r.get(11)?,
                         price_usd: r.get(12)?,
                         image_uri: None,
+                        captures: Vec::new(),
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             let ids: Vec<String> = rows.iter().filter_map(|r| r.card_id.clone()).collect();
             let catalog = cards_db.lookup_many(&ids);
             for c in &mut rows {
+                if let Some(iid) = c.inventory_id {
+                    c.captures = self.entry_captures(iid);
+                }
                 if let Some(info) = c.card_id.as_ref().and_then(|id| catalog.get(id)) {
                     if !info.image_uri.is_empty() {
                         c.image_uri = Some(info.image_uri.clone());
@@ -364,6 +397,7 @@ impl CollectionDb {
                         available_quantity: qty,
                         price_usd: None,
                         image_uri: None,
+                        captures: Vec::new(),
                     });
                     entry.id = id;
                     entry.quantity = qty;
@@ -382,31 +416,11 @@ impl CollectionDb {
         entries: &[(i64, Option<i64>)],
         cards_db: &CardsDb,
     ) -> Result<(TradeDetail, usize), DbError> {
-        let clean = name.trim();
-        if clean.is_empty() || clean.len() > 80 {
-            return Err(DbError::BadRequest("Trade name must be 1 to 80 characters".into()));
-        }
+        let clean = trade_name(name)?;
         if entries.is_empty() {
             return Err(DbError::BadRequest("Select at least one card to add to the trade".into()));
         }
-        let existing_id: Option<i64> = self
-            .conn()
-            .query_row(
-                "SELECT id FROM trades WHERE status = 'open' AND LOWER(name) = LOWER(?1) LIMIT 1",
-                params![clean],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let trade_id = match existing_id {
-            Some(id) => id,
-            None => {
-                self.conn().execute(
-                    "INSERT INTO trades (game, name, status, created_at) VALUES ('mtg', ?1, 'open', ?2)",
-                    params![clean, now_iso()],
-                )?;
-                self.conn().last_insert_rowid()
-            }
-        };
+        let (trade_id, _) = self.open_trade_named(&clean)?;
 
         let mut added = 0usize;
         for &(inv_id, want_qty) in entries {
@@ -496,10 +510,7 @@ impl CollectionDb {
     }
 
     pub fn rename_trade(&self, trade_id: i64, name: &str) -> Result<(), DbError> {
-        let clean = name.trim();
-        if clean.is_empty() || clean.len() > 80 {
-            return Err(DbError::BadRequest("Trade name must be 1 to 80 characters".into()));
-        }
+        let clean = trade_name(name)?;
         let n = self.conn().execute(
             "UPDATE trades SET name = ?1 WHERE id = ?2",
             params![clean, trade_id],
@@ -560,7 +571,8 @@ impl CollectionDb {
                 "Trade contents changed — reload and review before confirming".into(),
             ));
         }
-        if trade.cards.is_empty() {
+        // A trade can only receive: confirming it keeps the record and changes nothing here
+        if trade.cards.is_empty() && trade.receives.is_empty() {
             return Err(DbError::BadRequest("Cannot confirm an empty trade".into()));
         }
         for c in &trade.cards {
@@ -596,6 +608,160 @@ impl CollectionDb {
             .find(|t| t.id == trade_id)
             .ok_or(DbError::NotFound)?;
         Ok(updated)
+    }
+
+    /// The open trade with this name (any case), made when there is none: (id, its name).
+    fn open_trade_named(&self, clean: &str) -> Result<(i64, String), DbError> {
+        let existing: Option<(i64, String)> = self
+            .conn()
+            .query_row(
+                "SELECT id, name FROM trades WHERE status = 'open' AND LOWER(name) = LOWER(?1) LIMIT 1",
+                params![clean],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some(found) = existing {
+            return Ok(found);
+        }
+        self.conn().execute(
+            "INSERT INTO trades (game, name, status, created_at) VALUES ('mtg', ?1, 'open', ?2)",
+            params![clean, now_iso()],
+        )?;
+        Ok((self.conn().last_insert_rowid(), clean.to_string()))
+    }
+
+    /// The scans of an entry that are still on disk are checked by the caller; these are the
+    /// files linked to it, newest first.
+    pub fn entry_captures(&self, inventory_id: i64) -> Vec<String> {
+        let Ok(mut st) = self.conn().prepare(
+            "SELECT file FROM inventory_captures WHERE inventory_id = ?1 AND file != '' ORDER BY id DESC",
+        ) else {
+            return Vec::new();
+        };
+        st.query_map(params![inventory_id], |r| r.get::<_, String>(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// A trade's receives, as put in, and the rows the fingerprint is made of.
+    #[allow(clippy::type_complexity)]
+    fn load_receives(&self, trade_id: i64) -> Result<(Vec<OtherCard>, Vec<(i64, String, String, i64)>), DbError> {
+        let mut st = self.conn().prepare(
+            "SELECT id, source, key, card, quantity, most FROM trade_receives WHERE trade_id = ?1
+             ORDER BY source COLLATE NOCASE, id",
+        )?;
+        let rows = st
+            .query_map(params![trade_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut cards = Vec::with_capacity(rows.len());
+        let mut print = Vec::with_capacity(rows.len());
+        for (id, source, key, json, quantity, most) in rows {
+            let mut card: OtherCard = serde_json::from_str(&json).unwrap_or_default();
+            card.row = id;
+            card.quantity = quantity;
+            card.most = Some(most);
+            card.seller = Some(source.clone());
+            cards.push(card);
+            print.push((id, source, key, quantity));
+        }
+        print.sort();
+        Ok((cards, print))
+    }
+
+    /// Cards of someone else's collection (`source`: its name) that the open trade with this name
+    /// receives, made when there is none: it can receive without giving anything. The copies add
+    /// to what the trade receives of that card from that source, never above what the other
+    /// person has. Nothing of the collection is touched. Returns (trade id, its name, copies added).
+    pub fn receive(&self, name: &str, source: &str, cards: &[(OtherCard, i64)]) -> Result<(i64, String, i64), DbError> {
+        let clean = trade_name(name)?;
+        if cards.is_empty() {
+            return Err(DbError::BadRequest("No card chosen".into()));
+        }
+        self.atomically(|| {
+            // Cards of another game are not put in this game's trade
+            if cards.iter().any(|(c, _)| c.game.as_deref().unwrap_or(crate::others::GAME) != crate::others::GAME) {
+                return Err(DbError::BadRequest("These cards are of another game than the trade".into()));
+            }
+            let (trade_id, trade_name) = self.open_trade_named(&clean)?;
+            let held = |key: &str| -> Result<i64, DbError> {
+                Ok(self
+                    .conn()
+                    .query_row(
+                        "SELECT quantity FROM trade_receives WHERE trade_id = ?1 AND source = ?2 AND key = ?3",
+                        params![trade_id, source, key],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0))
+            };
+            let mut copies = 0i64;
+            for (card, wanted) in cards {
+                let key = card.key();
+                let most = card.quantity.max(1);
+                let before = held(&key)?;
+                let mut snapshot = card.clone();
+                snapshot.most = None;
+                snapshot.image_uri = None;
+                self.conn().execute(
+                    "INSERT INTO trade_receives (trade_id, source, key, card, quantity, most) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(trade_id, source, key) DO UPDATE SET
+                         quantity = MIN(quantity + excluded.quantity, excluded.most), most = excluded.most",
+                    params![
+                        trade_id,
+                        source,
+                        key,
+                        serde_json::to_string(&snapshot).unwrap_or_default(),
+                        (*wanted).max(1).min(most),
+                        most
+                    ],
+                )?;
+                // What the row gained: cut at what the other person has, it can be less than asked
+                copies += held(&key)? - before;
+            }
+            Ok((trade_id, trade_name, copies))
+        })
+    }
+
+    /// How many copies of one received card an open trade holds; 0 takes the card out.
+    pub fn set_receive_qty(&self, trade_id: i64, row: i64, quantity: i64) -> Result<(), DbError> {
+        self.atomically(|| {
+            let status: Option<String> = self
+                .conn()
+                .query_row("SELECT status FROM trades WHERE id = ?1", params![trade_id], |r| r.get(0))
+                .optional()?;
+            if status.as_deref() != Some("open") {
+                return Err(DbError::Conflict("This trade is not open any more".into()));
+            }
+            let found: Option<(String, i64)> = self
+                .conn()
+                .query_row(
+                    "SELECT source, most FROM trade_receives WHERE id = ?1 AND trade_id = ?2",
+                    params![row, trade_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((source, most)) = found else {
+                return Err(DbError::BadRequest("This card is not in the trade any more".into()));
+            };
+            if quantity <= 0 {
+                self.conn().execute("DELETE FROM trade_receives WHERE id = ?1", params![row])?;
+            } else if quantity > most {
+                return Err(DbError::BadRequest(format!("{source} has only {most} of it")));
+            } else {
+                self.conn()
+                    .execute("UPDATE trade_receives SET quantity = ?1 WHERE id = ?2", params![quantity, row])?;
+            }
+            Ok(())
+        })
     }
 
     /// Spare-Card Finder (`free`, `extra1`, `extra4`, `buylist`, `all`).

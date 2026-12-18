@@ -484,6 +484,19 @@ impl CollectionDb {
                 UNIQUE(trade_id, inventory_id)
             );
 
+            -- What a trade receives from someone else's collection (others.db): a snapshot of the
+            -- card, never an entry here - confirming the trade adds nothing to the collection.
+            CREATE TABLE IF NOT EXISTS trade_receives (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trade_id INTEGER NOT NULL REFERENCES trades(id) ON DELETE CASCADE,
+                source TEXT NOT NULL,
+                key TEXT NOT NULL,
+                card TEXT NOT NULL,
+                quantity INTEGER NOT NULL CHECK (typeof(quantity) = 'integer' AND quantity > 0),
+                most INTEGER NOT NULL,
+                UNIQUE (trade_id, source, key)
+            );
+
             -- Copies an open trade holds stay in the collection until the trade is confirmed or
             -- cancelled, whatever code path tries to remove them (a trade lets go of its entry
             -- first: confirm sets trade_cards.inventory_id = NULL before taking the copies).
@@ -1388,93 +1401,25 @@ impl CollectionDb {
             let set: std::collections::HashSet<i64> = ids.iter().copied().collect();
             items.retain(|i| set.contains(&i.id));
         }
-        let esc = |s: &str| -> String {
-            if s.contains(',') || s.contains('"') || s.contains('\n') {
-                format!("\"{}\"", s.replace('"', "\"\""))
-            } else {
-                s.to_string()
-            }
-        };
-        let mut out = String::new();
-        match format.to_ascii_lowercase().as_str() {
-            "moxfield" => {
-                out.push_str("Count,Tradelist Count,Name,Edition,Condition,Language,Foil,Tags,Last Modified,Collector Number,Alter,Proxy,Purchase Price\n");
-                for i in items {
-                    let foil = if i.finish == "foil" {
-                        "foil"
-                    } else if i.finish == "etched" {
-                        "etched"
-                    } else {
-                        ""
-                    };
-                    let set = i.set_code.as_deref().unwrap_or("").to_ascii_lowercase();
-                    let price = i.price_usd.map(|p| format!("{p:.2}")).unwrap_or_default();
-                    out.push_str(&format!(
-                        "{},0,{},{},{},English,{},{},{},{},False,False,{}\n",
-                        i.quantity,
-                        esc(&i.card_name),
-                        esc(&set),
-                        esc(&i.condition),
-                        foil,
-                        esc(&i.tags),
-                        esc(&i.timestamp),
-                        esc(&i.card_number),
-                        price
-                    ));
-                }
-            }
-            "archidekt" => {
-                out.push_str("Quantity,Name,Finish,Condition,Date Added,Language,Purchase Price,Tags,Edition Name,Edition Code,Collector Number,Scryfall ID\n");
-                for i in items {
-                    let fin = if i.finish == "foil" {
-                        "Foil"
-                    } else if i.finish == "etched" {
-                        "Etched"
-                    } else {
-                        "Normal"
-                    };
-                    let set = i.set_code.as_deref().unwrap_or("");
-                    let price = i.price_usd.map(|p| format!("{p:.2}")).unwrap_or_default();
-                    out.push_str(&format!(
-                        "{},{},{},{},{},EN,{},{},{},{},{},{}\n",
-                        i.quantity,
-                        esc(&i.card_name),
-                        fin,
-                        esc(&i.condition),
-                        esc(&i.timestamp),
-                        price,
-                        esc(&i.tags),
-                        esc(&i.set_name),
-                        esc(set),
-                        esc(&i.card_number),
-                        esc(i.card_id.as_deref().unwrap_or(""))
-                    ));
-                }
-            }
-            _ => {
-                out.push_str("Quantity,Name,Set Code,Set Name,Collector Number,Rarity,Finish,Condition,Location,Tags,Price USD,Scryfall ID,Timestamp\n");
-                for i in items {
-                    let set = i.set_code.as_deref().unwrap_or("");
-                    let price = i.price_usd.map(|p| format!("{p:.2}")).unwrap_or_default();
-                    out.push_str(&format!(
-                        "{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-                        i.quantity,
-                        esc(&i.card_name),
-                        esc(set),
-                        esc(&i.set_name),
-                        esc(&i.card_number),
-                        esc(i.rarity.as_deref().unwrap_or("")),
-                        esc(&i.finish),
-                        esc(&i.condition),
-                        esc(&i.location),
-                        esc(&i.tags),
-                        price,
-                        esc(i.card_id.as_deref().unwrap_or("")),
-                        esc(&i.timestamp)
-                    ));
-                }
-            }
-        }
+        let rows: Vec<crate::card_csv::CsvRow> = items
+            .into_iter()
+            .map(|i| crate::card_csv::CsvRow {
+                quantity: i.quantity,
+                name: i.card_name,
+                set_code: i.set_code.unwrap_or_default(),
+                set_name: i.set_name,
+                number: i.card_number,
+                rarity: i.rarity.unwrap_or_default(),
+                finish: i.finish,
+                condition: i.condition,
+                location: i.location,
+                tags: i.tags,
+                price: i.price_usd,
+                card_id: i.card_id.unwrap_or_default(),
+                timestamp: i.timestamp,
+            })
+            .collect();
+        let out = crate::card_csv::write(format, &rows);
         Ok(out)
     }
 
@@ -2540,6 +2485,11 @@ impl CollectionDb {
                             "UPDATE inventory SET quantity = quantity - ?1 WHERE id = ?2",
                             params![item.quantity, inv_id],
                         )?;
+                        // The copy taken back takes its scan with it
+                        self.conn.execute(
+                            "DELETE FROM inventory_captures WHERE inventory_id = ?1 AND file = ?2",
+                            params![inv_id, item.capture_file],
+                        )?;
                     }
                 }
             }
@@ -2610,12 +2560,35 @@ impl CollectionDb {
         }
     }
 
-    /// Filenames still referenced by `review_queue` or `scan_tray` (never pruned by capture retention).
+    /// Remember that an entry's copy was scanned in this photo (its scans: the sale picture).
+    pub fn link_capture(&self, inventory_id: i64, file: &str, station: &str, capture_key: &str) -> Result<(), DbError> {
+        if file.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO inventory_captures (inventory_id, file, captured_at, station, capture_key)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE NOT EXISTS (SELECT 1 FROM inventory_captures WHERE inventory_id = ?1 AND file = ?2)",
+            params![
+                inventory_id,
+                file,
+                chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                station,
+                Some(capture_key).filter(|k| !k.is_empty())
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Filenames still referenced by `review_queue`, `scan_tray` or a collection entry's scans
+    /// (never pruned by capture retention).
     pub fn active_capture_files(&self) -> std::collections::HashSet<String> {
         let mut keep = std::collections::HashSet::new();
         for sql in [
             "SELECT capture_file FROM review_queue WHERE COALESCE(capture_file,'') != ''",
             "SELECT capture_file FROM scan_tray WHERE COALESCE(capture_file,'') != ''",
+            // The scans of the collection's entries (a sale picture shows them)
+            "SELECT file FROM inventory_captures WHERE COALESCE(file,'') != ''",
         ] {
             if let Ok(mut st) = self.conn.prepare(sql) {
                 if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
@@ -2763,6 +2736,8 @@ impl CollectionDb {
         let mut moved_entries = 0usize;
         let mut moved_copies = 0i64;
         let mut moved_ids: Vec<i64> = Vec::new();
+        // The scans of the entries, linked in the order they were taken (the tray is newest first)
+        let mut scans: Vec<(i64, &ScanTrayItem)> = Vec::new();
         let scan_batch = format!("scan-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         for it in &items {
             if let Some(sf) = st_filter {
@@ -2800,6 +2775,7 @@ impl CollectionDb {
                 };
                 let added = self.add_inventory(&input, cards_db)?;
                 self.record_batch(&scan_batch, added.id, it.quantity);
+                scans.push((added.id, it));
                 moved_entries += 1;
                 moved_copies += it.quantity;
                 moved_ids.push(it.id);
@@ -2807,6 +2783,9 @@ impl CollectionDb {
                 // Already-committed direct-scan history entries also clear when moving all
                 moved_ids.push(it.id);
             }
+        }
+        for (entry, it) in scans.into_iter().rev() {
+            self.link_capture(entry, &it.capture_file, &it.station_id, &it.capture_id)?;
         }
         for id in moved_ids {
             self.conn
@@ -3020,7 +2999,7 @@ fn sanitize_filename(name: &str) -> String {
     if s.is_empty() { "deck".into() } else { s }
 }
 
-fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
+pub(crate) fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();

@@ -3,7 +3,7 @@
 //! In it:
 //! - `server-backup.json`: when, and what is in it
 //! - `server.db`: accounts, sessions, stations and their tokens, shares, server settings
-//! - `users/<id>/collection.db`, `users/<id>/arena_inventory.db`: each user's data
+//! - `users/<id>/collection.db`, `users/<id>/arena_inventory.db`, `users/<id>/others.db`: each user's data
 //! - `users/<id>/captures/`, `users/<id>/captures_full/`: their capture photos
 //! - `image_index.zip`: the picture index, as the admin page exports it
 //!
@@ -30,7 +30,12 @@ pub const FORMAT: u32 = 1;
 pub const INFO: &str = "server-backup.json";
 const SERVER_DB: &str = "server.db";
 const INDEX_ZIP: &str = "image_index.zip";
-const USER_DBS: [(&str, &str); 2] = [("collection.db", "inventory"), ("arena_inventory.db", "inventory")];
+/// Each user's databases and the table that tells one is whole.
+const USER_DBS: [(&str, &str); 3] = [
+    ("collection.db", "inventory"),
+    ("arena_inventory.db", "inventory"),
+    ("others.db", "other_collections"),
+];
 const PHOTO_DIRS: [&str; 2] = ["captures", "captures_full"];
 /// A backup unpacks to at most this much, in at most this many files.
 pub const MAX_BYTES: u64 = 256 * 1024 * 1024 * 1024;

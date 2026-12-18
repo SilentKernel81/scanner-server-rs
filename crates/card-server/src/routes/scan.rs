@@ -457,6 +457,7 @@ pub async fn process_saved_capture_for_user(
             // a capture read again after a crash finds the row and is not added twice.
             let added = cdb.atomically(|| {
                 let item = cdb.add_inventory(&input, &st.cards_db)?;
+                cdb.link_capture(item.id, &filename, station_id, &capture_id)?;
                 let t = cdb.record_scan_tray(
                     &capture_id,
                     station_id,

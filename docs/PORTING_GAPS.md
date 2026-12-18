@@ -41,10 +41,10 @@ The phone calls 6 server endpoints. **[read]**
 ## 3. Features missing entirely
 
 ### Collection / trades
-- **Other people's collections** (`others.db`: import their CSV/Moxfield/ManaBox, browse, delete). **[read]** `others.db` is only listed in `user_store.rs`; it has no routes and no UI.
-- **Buy list** (their cards grouped by seller, export). **[read]** Every `buylist` hit in Rust is a Card Kingdom *price*.
-- **Trade "receives"** (what a trade gets from someone's collection) **[read]**, and the receive-side trade export. Rust has a single CSV format; legacy has one per export format.
-- **Sale picture** (a 3×3 grid of a trade's scans). **[grep]**
+- ✔ (Phase 6) **Other people's collections** (`others.db`: import their CSV/Moxfield/ManaBox, browse, delete). **[read]** `others.db` is only listed in `user_store.rs`; it has no routes and no UI.
+- ✔ (Phase 6) **Buy list** (their cards grouped by seller, export). **[read]** Every `buylist` hit in Rust is a Card Kingdom *price*.
+- ✔ (Phase 6) **Trade "receives"** (what a trade gets from someone's collection) **[read]**, and the receive-side trade export. Rust has a single CSV format; legacy has one per export format.
+- ✔ (Phase 6) **Sale picture** (a 3×3 grid of a trade's scans). **[grep]** Scans are now linked to their entry (they weren't in Rust) and kept.
 - **Send a collection entry back to review** (`/api/inventory/<id>/to_review`). **[read]** Only tray items can go.
 - **Share-link capture images** (`/api/share/{token}/captures/{file}`). `ARCHITECTURE.md` §5 specifies it, but it isn't in the router. **[read]**
 - `capture_copy` (keep a high-res copy), `/api/inventory/suggested`. **[grep]** `scan_location` *is* covered by `default_location` in scan prefs.

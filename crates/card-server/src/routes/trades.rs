@@ -15,7 +15,15 @@ pub async fn list_trades(
     auth: AuthUser,
 ) -> Result<impl IntoResponse, ApiError> {
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
-    let trades = cdb.list_trades(&st.cards_db)?;
+    let mut trades = cdb.list_trades(&st.cards_db)?;
+    // Only the scans still on disk (many linked by the old server were never moved here or were
+    // pruned): a card without one shows its printing's picture instead
+    let dir = auth.store.captures_dir();
+    for t in &mut trades {
+        for c in &mut t.cards {
+            c.captures.retain(|f| dir.join(f).is_file());
+        }
+    }
     let open: Vec<_> = trades.iter().filter(|t| t.status == "open").cloned().collect();
     let history: Vec<_> = trades.iter().filter(|t| t.status != "open").cloned().collect();
     let src = prices::active_price_source(&st.db);

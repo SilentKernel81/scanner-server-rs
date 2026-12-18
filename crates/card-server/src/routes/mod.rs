@@ -4,6 +4,7 @@ pub mod cards;
 pub mod collection;
 pub mod decks;
 pub mod events;
+pub mod others;
 pub mod scan;
 pub mod shares;
 pub mod stations;

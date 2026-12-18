@@ -533,3 +533,77 @@ async fn a_backup_over_2_mb_goes_through_the_routes_both_ways() {
         .collect();
     assert!(stray.is_empty(), "{stray:?}");
 }
+
+// ------------------------------------------------------------------ others.db (Phase 6)
+
+fn import_other(store: &UserStore, name: &str, qty: i64) {
+    let db = card_server::others::OthersDb::open(&store.others_db()).unwrap();
+    let card = card_server::others::NewCard {
+        card_name: "Mountain".into(),
+        set_name: "Test Set".into(),
+        finish: "regular".into(),
+        quantity: qty,
+        ..Default::default()
+    };
+    db.import_collection(name, vec![card], "Moxfield", "x.csv", true).unwrap();
+}
+
+fn other_cards(store: &UserStore) -> Vec<(String, i64)> {
+    let db = card_server::others::OthersDb::open(&store.others_db()).unwrap();
+    db.collections().unwrap().into_iter().map(|c| (c.name, c.cards)).collect()
+}
+
+#[tokio::test]
+async fn other_peoples_collections_are_in_every_backup() {
+    // A user's backup, its download uploaded elsewhere, the scheduled one, and the server's
+    let d = Dir::new("bk-others");
+    let store = user(&d, "u1");
+    add_cards(&store, "Island", 1);
+    import_other(&store, "Sam", 3);
+    let b = backups::create_backup(&store, "with Sam").unwrap();
+    import_other(&store, "Sam", 9);
+    import_other(&store, "Ana", 1);
+    backups::restore_backup(&store, &b.id).unwrap();
+    assert_eq!(other_cards(&store), vec![("Sam".to_string(), 3)]);
+
+    // An older backup without others.db leaves the live one alone (as with Arena)
+    let old = backups::create_backup(&store, "no others").unwrap();
+    std::fs::remove_file(store.root.join("backups").join(&old.id).join("others.db")).unwrap();
+    import_other(&store, "Ana", 2);
+    backups::restore_backup(&store, &old.id).unwrap();
+    assert_eq!(other_cards(&store), vec![("Ana".to_string(), 2), ("Sam".to_string(), 3)]);
+
+    // Downloaded and uploaded on another server
+    let (zip, name, _) = backups::backup_download(&store, &b.id).unwrap();
+    let other = Dir::new("bk-others-to");
+    let to = user(&other, "u2");
+    let id = backups::add_uploaded_backup(&to, &zip, &name).unwrap();
+    std::fs::remove_file(&zip).unwrap();
+    backups::restore_backup(&to, &id).unwrap();
+    assert_eq!(other_cards(&to), vec![("Sam".to_string(), 3)]);
+
+    // A change there alone is a change for the schedule; a user with only an import is backed up
+    let only = user(&d, "u3");
+    import_other(&only, "Sam", 1);
+    assert!(backups::create_scheduled(&only).unwrap().is_some(), "an import alone is something to keep");
+    assert!(backups::create_scheduled(&only).unwrap().is_none());
+    let db = card_server::others::OthersDb::open(&only.others_db()).unwrap();
+    db.buy(db.collections().unwrap()[0].id, &[(1, 1)]).unwrap();
+    assert!(backups::create_scheduled(&only).unwrap().is_some(), "a buy-list change is seen");
+
+    // The whole server's backup holds it and puts it back
+    let e = Dir::new("srv-others");
+    let (state, app, _admin, bob) = populated(&e).await;
+    let bob_id = state.db.list_users().unwrap().into_iter().find(|u| u.username == "bob").unwrap().id;
+    import_other(&state.user_store(&bob_id).unwrap(), "Sam", 4);
+    let admin = login(&app, "admin", "secretpassword123").await;
+    let (c, bytes) = send(&app, get("/api/admin/server-backup", &admin)).await;
+    assert_eq!(c, StatusCode::OK);
+    let file = e.0.join("backup.zip");
+    std::fs::write(&file, &bytes).unwrap();
+    let f = Dir::new("srv-others-to");
+    server_backup::restore(&file, &f.0.join("data")).unwrap();
+    let restored = UserStore::for_user(&f.0.join("data"), &bob_id).unwrap();
+    assert_eq!(other_cards(&restored), vec![("Sam".to_string(), 4)]);
+    let _ = bob;
+}
