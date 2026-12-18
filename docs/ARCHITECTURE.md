@@ -70,6 +70,7 @@ CREATE TABLE share_links (
     scope          TEXT NOT NULL CHECK (scope IN ('collection', 'decks', 'collection+decks')),
     show_prices    INTEGER NOT NULL DEFAULT 1,
     show_locations INTEGER NOT NULL DEFAULT 0,
+    show_scans     INTEGER NOT NULL DEFAULT 0,   -- photos of scanned cards (added by migration)
     created_at     INTEGER NOT NULL,
     expires_at     INTEGER NULL,
     revoked_at     INTEGER NULL
@@ -121,7 +122,7 @@ CREATE TABLE server_settings (
   - `GET /share/:token` — renders the read-only Collection/Decks page (hides all add/edit/delete/scan/trade/settings controls).
   - `GET /api/share/:token/collection` — allowed when `scope` includes `collection`.
   - `GET /api/share/:token/decks` and `GET /api/share/:token/decks/:deck_id` — allowed when `scope` includes `decks`.
-  - `GET /api/share/:token/captures/:file` — only serves capture images referenced by the owner's shared collection.
+  - `GET /api/share/:token/captures/:file` — only serves capture images linked to an entry of the owner's collection, and only when the link includes the collection and has `show_scans` on (else 404).
 - **Strict read-only guarantees:** No `POST`/`PUT`/`PATCH`/`DELETE` routes exist under `/share` or `/api/share`; private trades, cost basis, other users, and server settings are never exposed.
 
 ---

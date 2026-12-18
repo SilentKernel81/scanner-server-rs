@@ -502,3 +502,196 @@ pub async fn ideas_run_start(
     let view = deck_ideas::run_view(&run.lock().unwrap_or_else(|p| p.into_inner()), &kind);
     Ok(Json(view).into_response())
 }
+
+// ---- Printed precons (MTGJSON) ----
+
+#[derive(Debug, Deserialize)]
+pub struct PreconsQuery {
+    pub q: Option<String>,
+    pub format: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// `GET /api/precons`: MTGJSON's printed precons, newest first, narrowed by a text (name, set,
+/// kind) and a format.
+pub async fn precons_list(
+    State(st): State<AppState>,
+    _auth: AuthUser,
+    Query(q): Query<PreconsQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let all = st.recommend.precon_list().await?;
+    let text = q.q.as_deref().map(str::trim).unwrap_or("").to_lowercase();
+    let format = q.format.as_deref().map(str::trim).filter(|f| !f.is_empty() && *f != "all");
+    let found: Vec<_> = all
+        .into_iter()
+        .filter(|p| format.is_none_or(|f| p.format.eq_ignore_ascii_case(f)))
+        .filter(|p| {
+            text.is_empty()
+                || format!("{} {} {}", p.name, p.set, p.kind).to_lowercase().contains(&text)
+        })
+        .collect();
+    let total = found.len();
+    let limit = q.limit.unwrap_or(60).clamp(1, 500);
+    let precons: Vec<_> = found.into_iter().take(limit).collect();
+    Ok(Json(json!({ "success": true, "total": total, "precons": precons })))
+}
+
+async fn precon_by_file(
+    st: &AppState,
+    file: &str,
+) -> Result<(crate::recommendations::PreconListing, Vec<crate::recommendations::PreconEntry>), ApiError> {
+    if !crate::recommendations::valid_precon_file(file) {
+        return Err(ApiError::not_found("No such precon"));
+    }
+    let listing = st
+        .recommend
+        .precon_list()
+        .await?
+        .into_iter()
+        .find(|p| p.file == file)
+        .ok_or_else(|| ApiError::not_found("No such precon"))?;
+    let entries = st
+        .recommend
+        .precon(file)
+        .await?
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| ApiError::not_found("MTGJSON does not have this deck"))?;
+    Ok((listing, entries))
+}
+
+/// `GET /api/precons/{file}`: a printed precon's cards (the printings in the box) and the
+/// copies of each owned (paper).
+pub async fn precon_view(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(file): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (listing, entries) = precon_by_file(&st, &file).await?;
+    let (found, unknown) = deck_ideas::resolve_precon(&st.cards_db, &entries);
+    let owned = owned_of(&auth, "paper")?;
+    let mut total = 0i64;
+    let mut have = 0i64;
+    let cards: Vec<_> = found
+        .iter()
+        .map(|(e, c)| {
+            let o = owned.get(&c.name.to_lowercase()).copied().unwrap_or(0);
+            total += e.quantity;
+            have += o.min(e.quantity);
+            json!({
+                "name": c.name, "card_id": c.id, "quantity": e.quantity, "board": e.board,
+                "set": c.set_code, "number": c.collector_number, "finish": e.finish,
+                "image_uri": c.image_uri, "type_line": c.type_line, "owned": o,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "success": true, "precon": listing, "cards": cards, "unknown": unknown,
+        "total": total, "owned": have,
+    })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct OwnPreconReq {
+    pub name: Option<String>,
+    pub location: Option<String>,
+}
+
+/// The finish a precon's card is added with: the box's, when the printing has it; else the
+/// nearest it has (an etched card that isn't: foil before plain).
+fn precon_finish(card: &crate::cards_db::CardInfo, finish: &str) -> String {
+    if card.finishes.is_empty() {
+        return finish.to_string();
+    }
+    let wanted: &[&str] = match finish {
+        "etched" => &["etched", "foil", "regular"],
+        "foil" => &["foil", "etched", "regular"],
+        _ => &["regular", "foil", "etched"],
+    };
+    let has = |f: &str| {
+        let scryfall = if f == "regular" { "nonfoil" } else { f };
+        card.finishes.iter().any(|x| x == scryfall)
+    };
+    wanted.iter().find(|f| has(f)).unwrap_or(&"regular").to_string()
+}
+
+/// `POST /api/precons/{file}/own`: "I own this precon": its cards go into the collection (the
+/// printings and finishes in the box, Near Mint, at `location`, as one batch, so the batch's
+/// undo takes them back) and it becomes a paper deck. MTGJSON is asked first, outside the
+/// write gate; the collection and the deck are written together, under it.
+pub async fn precon_own(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(file): Path<String>,
+    body: Option<Json<OwnPreconReq>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let (listing, entries) = precon_by_file(&st, &file).await?;
+    let (found, unknown) = deck_ideas::resolve_precon(&st.cards_db, &entries);
+    if found.is_empty() {
+        return Err(ApiError::bad_request("None of this precon's cards are in the card data"));
+    }
+    let name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&listing.name)
+        .chars()
+        .take(80)
+        .collect::<String>();
+    let location: String = req.location.as_deref().unwrap_or("").trim().chars().take(60).collect();
+    let batch = format!("precon-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+
+    let _writing = crate::maintenance::writing(&st).await;
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let tx = cdb.conn().unchecked_transaction().map_err(crate::db::DbError::from)?;
+    let mut added = 0i64;
+    let mut deck_entries = Vec::new();
+    for (e, card) in &found {
+        let item = cdb.add_inventory(
+            &crate::collection_db::AddInventoryInput {
+                game: Some("mtg".into()),
+                card_id: Some(card.id.clone()),
+                card_name: Some(card.name.clone()),
+                set_name: Some(card.set_name.clone()),
+                set_code: Some(card.set_code.clone()),
+                card_number: Some(card.collector_number.clone()),
+                rarity: Some(card.rarity.clone()),
+                type_line: Some(card.type_line.clone()),
+                mana_cost: Some(card.mana_cost.clone()),
+                colors: Some(card.colors.clone()),
+                color_identity: Some(card.color_identity.clone()),
+                price_usd: None,
+                quantity: Some(e.quantity),
+                condition: Some("Near Mint".into()),
+                finish: Some(precon_finish(card, &e.finish)),
+                location: Some(location.clone()),
+                tags: None,
+            },
+            &st.cards_db,
+        )?;
+        cdb.record_batch(&batch, item.id, e.quantity);
+        added += e.quantity;
+        deck_entries.push(crate::collection_db::DeckEntry {
+            name: card.name.clone(),
+            card_id: Some(card.id.clone()),
+            quantity: e.quantity,
+            board: e.board.clone(),
+        });
+    }
+    let deck = cdb.create_deck(&CreateDeckInput {
+        game: Some("mtg".into()),
+        name,
+        format: Some(listing.format.clone()),
+        notes: Some(format!("{} ({}, {})", listing.name, listing.set, listing.kind)),
+        kind: Some("paper".into()),
+        exact_set: Some(true),
+    })?;
+    cdb.import_deck_entries(deck.id, &deck_entries, false)?;
+    tx.commit().map_err(crate::db::DbError::from)?;
+    let deck = cdb.get_deck_summary(deck.id)?.unwrap_or(deck);
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "success": true, "deck": deck, "added": added, "unknown": unknown, "batch": batch })),
+    ))
+}

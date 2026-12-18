@@ -195,6 +195,14 @@ pub fn build_router(state: AppState) -> Router {
             patch(routes::collection::update_item).delete(routes::collection::delete_item),
         )
         .route(
+            "/api/collection/{id}/scans",
+            get(routes::collection::entry_scans),
+        )
+        .route(
+            "/api/collection/{id}/to-review",
+            post(routes::collection::entry_to_review),
+        )
+        .route(
             "/api/collection/batches",
             get(routes::collection::list_batches),
         )
@@ -284,6 +292,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/decks/popular", get(routes::decks::popular_decks))
         .route("/api/decks/{id}/suggestions", get(routes::decks::deck_suggestions))
         .route("/api/decks/{id}/arena", get(routes::decks::deck_arena))
+        .route("/api/precons", get(routes::decks::precons_list))
+        .route("/api/precons/{file}", get(routes::decks::precon_view))
+        .route("/api/precons/{file}/own", post(routes::decks::precon_own))
         .route(
             "/api/decks/from-precon",
             post(routes::decks::create_deck_from_precon),
@@ -324,6 +335,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::shares::share_collection),
         )
         .route(
+            "/api/share/{token}/captures/{file}",
+            get(routes::shares::share_capture),
+        )
+        .route(
             "/api/share/{token}/decks",
             get(routes::shares::share_decks),
         )
@@ -341,6 +356,10 @@ pub fn build_router(state: AppState) -> Router {
             delete(routes::stations::revoke_station_token),
         )
         .route("/api/stations", get(routes::stations::list_stations))
+        .route(
+            "/api/stations/{id}",
+            patch(routes::stations::rename_station).delete(routes::stations::forget_station),
+        )
         .route(
             "/api/stations/{id}/claim",
             post(routes::stations::claim_station),

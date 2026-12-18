@@ -69,6 +69,61 @@ fn can_control_station(rec: &StationRecord, user_id: &str, is_admin: bool) -> bo
     }
 }
 
+/// Who may rename or forget a station: an admin, or the owner of a personal one. A personal
+/// station of someone else is "not found" (its existence is not theirs to learn).
+fn manageable_station(st: &AppState, auth: &AuthUser, station_id: &str) -> Result<StationRecord, ApiError> {
+    let is_admin = auth.user.role == Role::Admin;
+    let rec = st
+        .db
+        .get_station(station_id)?
+        .ok_or_else(|| ApiError::not_found("Station not found"))?;
+    match rec.owner_user_id.as_deref() {
+        _ if is_admin => Ok(rec),
+        Some(owner) if owner == auth.user.id => Ok(rec),
+        Some(_) => Err(ApiError::not_found("Station not found")),
+        None => Err(ApiError::forbidden("Only an admin can rename or forget a shared station")),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenameStationReq {
+    pub name: String,
+}
+
+/// Rename a station (kept over the name the station itself sends).
+pub async fn rename_station(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(station_id): Path<String>,
+    Json(req): Json<RenameStationReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    manageable_station(&st, &auth, &station_id)?;
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err(ApiError::bad_request("A station's name is 1 to 60 characters"));
+    }
+    st.db.rename_station(&station_id, name)?;
+    let rec = st.db.get_station(&station_id)?.ok_or_else(|| ApiError::not_found("Station not found"))?;
+    Ok(Json(json!({ "success": true, "station": rec })))
+}
+
+/// Forget a station that is not connected (a connected one would only come back: turn it off,
+/// or revoke its token, first). Its scanned cards stay in the trays and review queues.
+pub async fn forget_station(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(station_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    manageable_station(&st, &auth, &station_id)?;
+    if st.station_hub.snapshot(&station_id).connected {
+        return Err(ApiError::conflict(
+            "This station is connected: turn it off (or revoke its token) first, then forget it",
+        ));
+    }
+    st.db.forget_station(&station_id)?;
+    Ok(Json(json!({ "success": true })))
+}
+
 pub async fn list_station_tokens(
     State(st): State<AppState>,
     auth: AuthUser,

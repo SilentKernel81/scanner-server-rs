@@ -12,7 +12,9 @@
 //!   only the deck id is taken from the address pasted;
 //! - an Arena deck's text and wildcard cost: basics free, cards not on Arena left out;
 //! - the "What can I build?" runs (commanders, decks with a card), per user;
-//! - the web cache: legacy's file read as it is; requests to a site spaced out.
+//! - the web cache: legacy's file read as it is; requests to a site spaced out;
+//! - printed precons (MTGJSON): the list, a deck's printings, "I own this precon" (cards in as one
+//!   batch, a deck of them), under the write gate.
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode, Uri};
@@ -132,6 +134,10 @@ async fn sitesim_answer(axum::extract::State(sim): axum::extract::State<Sitesim>
         ),
         "/edhrec/commanders/broken-commander.json" => (StatusCode::INTERNAL_SERVER_ERROR, "oops").into_response(),
         "/archidekt/v3/" => json_of(fixture("archidekt_search_ordinary-bear.json")),
+        // MTGJSON's deck list (a theme deck, two commander decks, a Secret Lair that is no precon)
+        // and one deck, trimmed
+        "/mtgjson/DeckList.json" => json_of(fixture("mtgjson_decklist.json")),
+        "/mtgjson/decks/FirstFlight_SCD.json" => json_of(fixture("mtgjson_deck_FirstFlight_SCD.json")),
         "/archidekt/4302529/" => json_of(fixture("archidekt_deck_4302529.json")),
         "/archidekt/26293897/" => json_of(fixture("archidekt_deck_26293897.json")),
         "/archidekt/25446709/" => json_of(fixture("archidekt_deck_25446709.json")),
@@ -166,7 +172,12 @@ async fn start_sitesim() -> (Sitesim, String) {
 }
 
 fn sites(base: &str) -> Sites {
-    Sites { edhrec: format!("{base}/edhrec"), archidekt: format!("{base}/archidekt"), moxfield: format!("{base}/moxfield") }
+    Sites {
+        edhrec: format!("{base}/edhrec"),
+        archidekt: format!("{base}/archidekt"),
+        moxfield: format!("{base}/moxfield"),
+        mtgjson: format!("{base}/mtgjson"),
+    }
 }
 
 struct Server {
@@ -675,4 +686,105 @@ async fn a_deck_from_a_url_waits_for_a_backup_only_to_write() {
         assert_eq!(st, StatusCode::OK, "{v}");
         assert!(count(&s) > before);
     }
+}
+
+#[tokio::test]
+async fn printed_precons_and_owning_one() {
+    let s = server().await;
+    // First Flight's cards: by MTGJSON's Scryfall id, by set and number, by name; True Conviction unknown
+    {
+        let conn = Connection::open(s.data.join("cards_database.db")).unwrap();
+        let add = |id: &str, name: &str, tl: &str, set: &str, number: &str, finishes: &str| {
+            conn.execute(
+                "INSERT INTO cards (id, name, set_code, set_name, collector_number, rarity, type_line, mana_cost, cmc,
+                     colors, color_identity, oracle_text, price_usd, image_uri, back_image_uri, legalities, released_at, finishes)
+                 VALUES (?1, ?2, ?4, 'Starter Commander Decks', ?5, 'rare', ?3, '{W}', 1, 'W', 'W', '', 1.0, '', '', ?6, '2022-12-02', ?7)",
+                params![id, name, tl, set, number, PAPER_ONLY, finishes],
+            )
+            .unwrap();
+        };
+        add("de3278de-a045-4290-b05f-3b19e7055091", "Isperia, Supreme Judge", "Legendary Creature — Sphinx", "scd", "4", r#"["nonfoil","foil"]"#);
+        // The box's printing, its number written otherwise than MTGJSON's (only the id finds it),
+        // and a newer printing (what the name alone would give)
+        add("2243270a-2e7c-4239-af2e-9b6b47124237", "Archon of Redemption", "Creature — Archon", "scd", "7a", "");
+        conn.execute(
+            "INSERT INTO cards (id, name, set_code, collector_number, rarity, type_line, image_uri, released_at, legalities)
+             VALUES ('c-archon-new', 'Archon of Redemption', 'new', '1', 'rare', 'Creature — Archon', 'https://cards.example/a.jpg', '2026-01-01', ?1)",
+            [PAPER_ONLY],
+        )
+        .unwrap();
+        add("c-hawk", "Cartographer's Hawk", "Creature — Bird", "scd", "10", "");
+        add("c-nova", "Cleansing Nova", "Sorcery", "m19", "9", "");
+    }
+
+    let (st, v) = s.get("/api/precons").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let files: Vec<&str> = v["precons"].as_array().unwrap().iter().map(|p| p["file"].as_str().unwrap()).collect();
+    assert_eq!(files, ["FirstFlight_SCD", "ForcesOfTheImperium_40K", "ArcanisSGuile_10E"], "newest first, no Secret Lair");
+    let (_, v) = s.get("/api/precons?format=commander&q=flight").await;
+    assert_eq!(v["total"], 1);
+    assert_eq!(v["precons"][0]["kind"], "Commander Deck");
+
+    s.own("Archon of Redemption", 1);
+    let (st, v) = s.get("/api/precons/FirstFlight_SCD").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["unknown"], json!(["True Conviction"]));
+    assert_eq!(v["total"], 19);
+    assert_eq!(v["owned"], 1);
+    let card = |name: &str| v["cards"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap().clone();
+    assert_eq!(card("Isperia, Supreme Judge")["board"], "commander");
+    assert_eq!(card("Cartographer's Hawk")["card_id"], "c-hawk", "by set and number");
+    assert_eq!(card("Cleansing Nova")["card_id"], "c-nova", "by name");
+    let (st, _) = s.get("/api/precons/No_Such_Deck").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = s.get("/api/precons/..%2Fsecret").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // I own it: nothing written while a backup holds the gate (MTGJSON is asked meanwhile)
+    let hold = s.state.maintenance.clone().write_owned().await;
+    let (app, cookie) = (s.app.clone(), s.cookie.clone());
+    let req = tokio::spawn(async move {
+        call(&app, Method::POST, "/api/precons/FirstFlight_SCD/own", Some(&cookie), Some(json!({"location": "Box A"}))).await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let copies = |s: &Server| -> i64 {
+        Connection::open(s.user_root().join("collection.db")).unwrap().query_row("SELECT COALESCE(SUM(quantity), 0) FROM inventory", [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(copies(&s), 1, "nothing written while the gate is held");
+    assert!(!req.is_finished());
+    drop(hold);
+    let (st, v, _) = req.await.unwrap();
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["added"], 19);
+    assert_eq!(v["unknown"], json!(["True Conviction"]));
+    assert_eq!(v["deck"]["format"], "commander");
+    assert_eq!(v["deck"]["name"], "First Flight");
+    assert_eq!(copies(&s), 20);
+
+    let conn = Connection::open(s.user_root().join("collection.db")).unwrap();
+    let row = |name: &str| -> (String, String, String, i64) {
+        conn.query_row(
+            "SELECT COALESCE(card_id,''), finish, location, quantity FROM inventory WHERE card_name = ?1 AND location = 'Box A'",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(row("Archon of Redemption").0, "2243270a-2e7c-4239-af2e-9b6b47124237", "the printing in the box");
+    assert_eq!(row("Isperia, Supreme Judge").1, "foil", "the box's finish when the printing has it");
+    assert_eq!(row("Plains").3, 15);
+    let deck_id = v["deck"]["id"].as_i64().unwrap();
+    let (_, d) = s.get(&format!("/api/decks/{deck_id}")).await;
+    assert_eq!(d["detail"]["deck"]["card_count"], 19, "{}", d["detail"]["deck"]);
+    assert_eq!(d["detail"]["deck"]["missing_count"], 0, "all owned now");
+
+    // One batch: its undo takes the precon's cards back, the copy owned before stays, the deck too
+    let (_, b) = s.get("/api/collection/batches").await;
+    let batch = b["batches"].as_array().unwrap().iter().find(|x| x["batch"] == v["batch"]).unwrap().clone();
+    assert_eq!(batch["total_copies"], 19);
+    let (st, _) = s.send(Method::DELETE, &format!("/api/collection/batches/{}", v["batch"].as_str().unwrap()), json!({})).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(copies(&s), 1);
+    let (st, _) = s.get(&format!("/api/decks/{deck_id}")).await;
+    assert_eq!(st, StatusCode::OK);
 }

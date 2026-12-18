@@ -6,7 +6,7 @@
 use crate::cards_db::{search_key, CardInfo, CardsDb};
 use crate::collection_db::{DeckDetail, DeckEntry, DeckUse};
 use crate::legality::{is_basic_land, is_commander_format};
-use crate::recommendations::{Recommendations, SiteEntry, Unavailable};
+use crate::recommendations::{PreconEntry, Recommendations, SiteEntry, Unavailable};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -99,6 +99,39 @@ pub fn resolve_entries(cards_db: &CardsDb, entries: &[SiteEntry], deck_format: &
         });
     }
     (out, unknown)
+}
+
+/// The printings of a printed precon: the one MTGJSON names by its Scryfall id (when it is
+/// this card), else by set and number, else any printing of the name. Returns the cards found,
+/// each with its entry, and the names not found.
+pub fn resolve_precon(cards_db: &CardsDb, entries: &[PreconEntry]) -> (Vec<(PreconEntry, CardInfo)>, Vec<String>) {
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let by_name = cards_by_names(cards_db, &names);
+    let ids: Vec<String> = entries.iter().filter_map(|e| e.scryfall_id.clone()).collect();
+    let by_id = cards_db.lookup_many(&ids);
+    let mut found = Vec::new();
+    let mut unknown = Vec::new();
+    for e in entries {
+        let same = |c: &CardInfo| front_key(&c.name) == front_key(&e.name);
+        let card = e
+            .scryfall_id
+            .as_ref()
+            .and_then(|id| by_id.get(id))
+            .filter(|c| same(c))
+            .cloned()
+            .or_else(|| {
+                (!e.set.is_empty() && !e.number.is_empty())
+                    .then(|| cards_db.get_by_set_number(&e.set, &e.number))
+                    .flatten()
+                    .filter(|c| same(c))
+            })
+            .or_else(|| by_name.get(&front_key(&e.name)).cloned());
+        match card {
+            Some(c) => found.push((e.clone(), c)),
+            None => unknown.push(e.name.clone()),
+        }
+    }
+    (found, unknown)
 }
 
 #[derive(Debug, Clone, Serialize)]

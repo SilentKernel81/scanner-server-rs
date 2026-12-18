@@ -977,6 +977,8 @@ async function openCardModal(it) {
               <div class="field"><label>Price Override ($)</label><input type="number" step="0.01" id="m-price" value="${it.price_usd != null ? it.price_usd : ''}"></div>
             </div>
 
+            <div id="m-scan" class="entry-scan" hidden></div>
+
             <div class="row" style="margin-top:0.9rem">
               <button class="primary" id="m-save">Save Changes</button>
               <button class="sm" id="m-trade">Set Aside for Trade</button>
@@ -1035,6 +1037,29 @@ async function openCardModal(it) {
     close();
     await promptAddToTrade([it.id]);
   };
+
+  // The newest scan of a scanned entry, and "this copy is the wrong card / printing"
+  // (paper only: an Arena entry's id is of the Arena collection, never scanned)
+  if (S.area === 'paper') api(`/api/collection/${it.id}/scans`).then((res) => {
+    const file = (res.scans || [])[0];
+    const box = $('m-scan');
+    if (!file || !box || modalItem !== it) return;
+    box.hidden = false;
+    box.innerHTML = `
+      <img src="/api/collection/captures/${encodeURIComponent(file)}" alt="Scan of this card" loading="lazy">
+      <div>
+        <div class="muted" style="font-size:0.8rem">${res.scans.length > 1 ? `Newest of ${res.scans.length} scans` : 'The scan of this card'}</div>
+        <button class="sm" id="m-to-review" title="The wrong card or printing: one copy leaves this entry and waits in the review queue">Send Back to Review</button>
+      </div>`;
+    $('m-to-review').onclick = async () => {
+      try {
+        const sent = await api(`/api/collection/${it.id}/to-review`, { method: 'POST', body: JSON.stringify({ capture: file }) });
+        toast(sent.message || 'Sent back to review');
+        close();
+        await loadCollection(true);
+      } catch (e) { toast(e.message, true); }
+    };
+  }).catch(() => {});
 
   $('m-del').onclick = async () => {
     if (it.held_quantity > 0) {
@@ -2197,6 +2222,7 @@ function updateStationControls() {
   if (!st) {
     pill.textContent = 'No station'; pill.className = 'pill muted';
     $('btn-claim').hidden = true; $('btn-release').hidden = true;
+    $('btn-st-rename').hidden = true; $('btn-st-forget').hidden = true;
     return;
   }
   const online = !!st.connected;
@@ -2205,6 +2231,10 @@ function updateStationControls() {
   const shared = !st.owner_user_id;
   $('btn-claim').hidden = !(shared && st.active_user_id !== S.user?.id);
   $('btn-release').hidden = !(shared && st.active_user_id === S.user?.id);
+  // Rename / forget: an admin, or the owner of a personal station
+  const manages = S.user?.role === 'admin' || (!!st.owner_user_id && st.owner_user_id === S.user?.id);
+  $('btn-st-rename').hidden = !manages;
+  $('btn-st-forget').hidden = !manages || online;
 
   // Sync hardware state from live snapshot if present
   const liveState = st.live_state || {};
@@ -3072,7 +3102,7 @@ async function loadShares() {
       <div style="min-width:0">
         <div style="font-weight:700">${esc(s.label || 'Untitled Share')} <span class="pill muted">${esc(s.scope)}</span></div>
         <div class="mono"><a href="/share/${esc(s.token)}" target="_blank">${esc(fullUrl)}</a></div>
-        <div class="muted" style="font-size:0.78rem">Prices: ${s.show_prices ? 'Shown' : 'Hidden'} · Locations: ${s.show_locations ? 'Shown' : 'Hidden'}</div>
+        <div class="muted" style="font-size:0.78rem">Prices: ${s.show_prices ? 'Shown' : 'Hidden'} · Locations: ${s.show_locations ? 'Shown' : 'Hidden'} · Scans: ${s.show_scans ? 'Shown' : 'Hidden'}</div>
       </div>
       <div class="row">
         <button class="sm" data-copy="${esc(fullUrl)}">Copy Link</button>
@@ -3092,15 +3122,18 @@ async function loadShares() {
 }
 
 $('btn-create-share').onclick = async () => {
-  await api('/api/shares', {
-    method: 'POST',
-    body: JSON.stringify({
-      label: $('sh-label').value.trim(),
-      scope: $('sh-scope').value,
-      show_prices: $('sh-prices').checked,
-      show_locations: $('sh-locs').checked,
-    }),
-  });
+  try {
+    await api('/api/shares', {
+      method: 'POST',
+      body: JSON.stringify({
+        label: $('sh-label').value.trim(),
+        scope: $('sh-scope').value,
+        show_prices: $('sh-prices').checked,
+        show_locations: $('sh-locs').checked,
+        show_scans: $('sh-scans').checked,
+      }),
+    });
+  } catch (e) { toast(e.message, true); return; }
   $('sh-label').value = '';
   toast('Share link created');
   loadShares();
@@ -3293,6 +3326,34 @@ async function loadAdminUsers() {
   });
 }
 
+async function renameStation(id, current) {
+  const name = prompt('New name for this station', current || '');
+  if (name == null || !name.trim()) return false;
+  try {
+    await api(`/api/stations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) });
+    toast('Station renamed');
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+
+async function forgetStation(id, name) {
+  if (!confirm(`Forget ${name}? It leaves the list; cards it scanned stay in the scanned cards and the review queue. It comes back if it connects again with a valid token.`)) return false;
+  try {
+    await api(`/api/stations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    toast(`${name} forgotten`);
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+
+$('btn-st-rename').onclick = async () => {
+  const st = S.stations.find((s) => s.id === S.activeStationId);
+  if (st && await renameStation(st.id, st.name)) loadStations();
+};
+$('btn-st-forget').onclick = async () => {
+  const st = S.stations.find((s) => s.id === S.activeStationId);
+  if (st && await forgetStation(st.id, st.name)) { S.activeStationId = null; loadStations(); }
+};
+
 async function loadAdminStations() {
   try {
     const res = await api('/api/stations');
@@ -3310,14 +3371,23 @@ async function loadAdminStations() {
     const userOpts = (ownerId) => `<option value="" ${!ownerId ? 'selected' : ''}>Shared (any user can claim)</option>` +
       ADMIN_USERS_CACHE.map((u) => `<option value="${esc(u.id)}" ${ownerId === u.id ? 'selected' : ''}>Personal: ${esc(u.display_name)} (${esc(u.username)})</option>`).join('');
     el.innerHTML = `<div class="table-wrap"><table class="data-table">
-      <thead><tr><th>Station</th><th>Status</th><th>Active User</th><th>Ownership</th></tr></thead>
+      <thead><tr><th>Station</th><th>Status</th><th>Active User</th><th>Ownership</th><th></th></tr></thead>
       <tbody>${list.map((s) => `<tr>
         <td><strong>${esc(s.name)}</strong> <span class="mono muted">(${esc(s.id)})</span></td>
         <td><span class="pill ${s.connected ? '' : 'muted'}">${s.connected ? 'Online' : 'Offline'}</span></td>
         <td class="muted">${esc(s.active_display_name || 'Unclaimed')}</td>
         <td><select data-st-owner="${esc(s.id)}">${userOpts(s.owner_user_id)}</select></td>
+        <td class="row"><button class="sm" data-st-rename="${esc(s.id)}">Rename</button>${s.connected ? '' : `<button class="sm danger" data-st-forget="${esc(s.id)}">Forget</button>`}</td>
       </tr>`).join('')}</tbody>
     </table></div>`;
+    el.querySelectorAll('[data-st-rename]').forEach((b) => {
+      const s = list.find((x) => x.id === b.dataset.stRename);
+      b.onclick = async () => { if (await renameStation(s.id, s.name)) loadAdminStations(); };
+    });
+    el.querySelectorAll('[data-st-forget]').forEach((b) => {
+      const s = list.find((x) => x.id === b.dataset.stForget);
+      b.onclick = async () => { if (await forgetStation(s.id, s.name)) loadAdminStations(); };
+    });
     el.querySelectorAll('[data-st-owner]').forEach((sel) => {
       sel.onchange = async () => {
         try {
@@ -4547,10 +4617,12 @@ async function openDeckIdeasModal() {
         </div>
         <div class="segmented" id="ideas-tabs" style="margin-bottom:0.75rem">
           <button type="button" data-tab="precons" class="active">Precons &amp; Archetypes</button>
+          <button type="button" data-tab="printed">Printed Precons</button>
           <button type="button" data-tab="commanders">Commanders I Can Build</button>
           <button type="button" data-tab="card">Decks With a Card</button>
         </div>
         <div id="ideas-run" hidden></div>
+        <div id="ideas-printed" hidden></div>
         <div id="ideas-precons">
         <div class="row" style="margin-bottom:0.5rem">
           <select id="ideas-kind">
@@ -4575,9 +4647,12 @@ async function openDeckIdeasModal() {
   document.querySelectorAll('#ideas-tabs button').forEach((b) => {
     b.onclick = () => {
       document.querySelectorAll('#ideas-tabs button').forEach((x) => x.classList.toggle('active', x === b));
-      $('ideas-precons').hidden = b.dataset.tab !== 'precons';
-      $('ideas-run').hidden = b.dataset.tab === 'precons';
-      if (b.dataset.tab !== 'precons') openIdeasRun(b.dataset.tab, defaultKind);
+      const tab = b.dataset.tab;
+      $('ideas-precons').hidden = tab !== 'precons';
+      $('ideas-printed').hidden = tab !== 'printed';
+      $('ideas-run').hidden = tab === 'precons' || tab === 'printed';
+      if (tab === 'printed') openPrintedPrecons(close);
+      else if (tab !== 'precons') openIdeasRun(tab, defaultKind);
     };
   });
   $('m-close').onclick = close;
@@ -4642,6 +4717,82 @@ async function openDeckIdeasModal() {
   $('ideas-fmt').onchange = loadIdeas;
   $('ideas-q').onkeydown = (e) => { if (e.key === 'Enter') loadIdeas(); };
   loadIdeas();
+}
+
+/* Printed precons (MTGJSON's list): look one up, see what of it is owned, and "I own this
+   precon" (its cards into the collection as one batch, and a deck of them) */
+async function openPrintedPrecons(closeModal) {
+  const host = $('ideas-printed');
+  if (host.dataset.ready) return;
+  host.dataset.ready = '1';
+  host.innerHTML = `
+    <div class="row" style="margin-bottom:0.5rem">
+      <select id="pp-fmt">
+        <option value="all">All formats</option><option value="commander">Commander</option>
+        <option value="standard">Standard</option><option value="pioneer">Pioneer</option>
+        <option value="modern">Modern</option><option value="legacy">Legacy</option>
+      </select>
+      <input type="search" id="pp-q" placeholder="Name, set code or kind (e.g. Commander Deck)" style="flex:1;min-width:160px">
+      <button class="sm primary" id="pp-go">Search</button>
+    </div>
+    <div id="pp-body"><div class="muted">Loading MTGJSON's precons...</div></div>`;
+  const body = $('pp-body');
+  const list = async () => {
+    const params = new URLSearchParams({ format: $('pp-fmt').value, limit: '80' });
+    const q = $('pp-q').value.trim();
+    if (q) params.set('q', q);
+    body.innerHTML = '<div class="muted">Loading MTGJSON&rsquo;s precons...</div>';
+    try {
+      const res = await api('/api/precons?' + params.toString());
+      if (!res.precons.length) { body.innerHTML = '<div class="muted">No precon matches.</div>'; return; }
+      body.innerHTML = `<div class="muted" style="font-size:0.8rem;margin-bottom:0.3rem">${res.total > res.precons.length ? `Newest ${res.precons.length} of ${res.total}` : `${res.total} precon(s)`}</div>
+        <div class="suggest-list">${res.precons.map((p) => `<div class="suggest-row">
+          <div style="min-width:0"><strong>${esc(p.name)}</strong>
+            <div class="muted" style="font-size:0.78rem">${esc(p.kind)} · ${esc(p.set)} · ${esc(p.released)} · ${esc(p.format)}</div></div>
+          <button class="sm" data-pp="${esc(p.file)}">View</button></div>`).join('')}</div>`;
+      body.querySelectorAll('[data-pp]').forEach((b) => { b.onclick = () => view(b.dataset.pp); });
+    } catch (e) { body.innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+  };
+  const view = async (file) => {
+    body.innerHTML = '<div class="muted">Loading the deck...</div>';
+    try {
+      const res = await api(`/api/precons/${encodeURIComponent(file)}`);
+      const p = res.precon;
+      body.innerHTML = `
+        <div class="row-between"><div><strong>${esc(p.name)}</strong>
+          <div class="muted" style="font-size:0.8rem">${esc(p.kind)} · ${esc(p.set)} · ${esc(p.released)} · You own ${res.owned} of its ${res.total} cards</div></div>
+          <button class="sm ghost" id="pp-back">&lsaquo; Back</button></div>
+        ${res.unknown.length ? `<div class="muted" style="font-size:0.8rem">Not in the card data (left out): ${res.unknown.map(esc).join(', ')}</div>` : ''}
+        <div class="form-grid" style="margin:0.6rem 0">
+          <div class="field"><label>Deck name</label><input id="pp-name" value="${esc(p.name)}"></div>
+          <div class="field"><label>Location of the cards</label><input id="pp-loc" placeholder="Box, shelf..."></div>
+        </div>
+        <button class="primary" id="pp-own" title="Its cards go into your collection (Near Mint, the printings in the box) as one batch you can undo, and it becomes a deck">I Own This Precon</button>
+        <div class="suggest-list" style="margin-top:0.6rem">${res.cards.map((c) => `<div class="suggest-row">
+          <div style="min-width:0">${c.quantity > 1 ? `${c.quantity}× ` : ''}<strong>${esc(c.name)}</strong>
+            <span class="muted" style="font-size:0.78rem">${esc((c.set || '').toUpperCase())} #${esc(c.number)}${c.finish !== 'regular' ? ' · ' + esc(c.finish) : ''}${c.board !== 'main' ? ' · ' + esc(c.board) : ''}</span></div>
+          <span class="pill ${c.owned ? '' : 'muted'}">${c.owned ? `own ${c.owned}` : 'not owned'}</span></div>`).join('')}</div>`;
+      $('pp-back').onclick = list;
+      $('pp-own').onclick = async () => {
+        $('pp-own').disabled = true;
+        try {
+          const made = await api(`/api/precons/${encodeURIComponent(file)}/own`, {
+            method: 'POST',
+            body: JSON.stringify({ name: $('pp-name').value.trim(), location: $('pp-loc').value.trim() }),
+          });
+          toast(`${made.added} cards added to the collection; deck "${made.deck.name}" made`);
+          closeModal();
+          S.colLoaded = false;
+          await loadDecks();
+          openDeck(made.deck.id);
+        } catch (e) { toast(e.message, true); $('pp-own').disabled = false; }
+      };
+    } catch (e) { body.innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+  };
+  $('pp-go').onclick = list;
+  $('pp-fmt').onchange = list;
+  $('pp-q').onkeydown = (e) => { if (e.key === 'Enter') list(); };
+  list();
 }
 
 /* "What can I build?" runs: they ask a site per commander / deck, so they run on the server and

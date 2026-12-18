@@ -1,0 +1,116 @@
+{
+ "meta": {
+  "date": "2026-10-05",
+  "version": "5.3.0+20261005"
+ },
+ "data": {
+  "code": "SCD",
+  "name": "First Flight",
+  "releaseDate": "2022-12-02",
+  "type": "Commander Deck",
+  "commander": [
+   {
+    "name": "Isperia, Supreme Judge",
+    "count": 1,
+    "setCode": "SCD",
+    "number": "4",
+    "isFoil": true,
+    "isEtched": true,
+    "identifiers": {
+     "scryfallId": "de3278de-a045-4290-b05f-3b19e7055091"
+    }
+   }
+  ],
+  "mainBoard": [
+   {
+    "name": "Archon of Redemption",
+    "count": 1,
+    "setCode": "SCD",
+    "number": "7",
+    "isFoil": false,
+    "isEtched": false,
+    "identifiers": {
+     "scryfallId": "2243270a-2e7c-4239-af2e-9b6b47124237"
+    }
+   },
+   {
+    "name": "Cartographer's Hawk",
+    "count": 1,
+    "setCode": "SCD",
+    "number": "10",
+    "isFoil": false,
+    "isEtched": false,
+    "identifiers": {
+     "scryfallId": "c72102e8-3bcf-4164-a41a-43e3cf1b4b72"
+    }
+   },
+   {
+    "name": "Cleansing Nova",
+    "count": 1,
+    "setCode": "SCD",
+    "number": "12",
+    "isFoil": false,
+    "isEtched": false,
+    "identifiers": {
+     "scryfallId": "31619741-1899-4503-bc1c-176a3248df86"
+    }
+   },
+   {
+    "name": "True Conviction",
+    "count": 1,
+    "setCode": "SCD",
+    "number": "38",
+    "isFoil": false,
+    "isEtched": false,
+    "identifiers": {
+     "scryfallId": "e3afc893-58bb-4620-94e9-ed544e93d830"
+    }
+   },
+   {
+    "name": "Plains",
+    "count": 4,
+    "setCode": "SCD",
+    "number": "333",
+    "isFoil": false,
+    "isEtched": false,
+    "identifiers": {
+     "scryfallId": "b41e0881-6ecb-4b1b-816b-d80a74a414ac"
+    }
+   },
+   {
+    "name": "Plains",
+    "count": 4,
+    "setCode": "SCD",
+    "number": "334",
+    "isFoil": false,
+    "isEtched": false,
+    "identifiers": {
+     "scryfallId": "3dd7745b-db3e-4477-a867-fea8c4a38350"
+    }
+   },
+   {
+    "name": "Plains",
+    "count": 4,
+    "setCode": "SCD",
+    "number": "335",
+    "isFoil": false,
+    "isEtched": false,
+    "identifiers": {
+     "scryfallId": "ae15af8d-da17-4967-9d1d-49a9071d80df"
+    }
+   },
+   {
+    "name": "Plains",
+    "count": 3,
+    "setCode": "SCD",
+    "number": "336",
+    "isFoil": false,
+    "isEtched": false,
+    "identifiers": {
+     "scryfallId": "b18fb598-90bf-41fa-ab53-a182580296e5"
+    }
+   }
+  ],
+  "sideBoard": []
+ }
+}

@@ -81,6 +81,8 @@ pub struct Sites {
     pub edhrec: String,
     pub archidekt: String,
     pub moxfield: String,
+    /// MTGJSON's API (the printed precons)
+    pub mtgjson: String,
 }
 
 impl Default for Sites {
@@ -89,6 +91,7 @@ impl Default for Sites {
             edhrec: "https://json.edhrec.com/pages".into(),
             archidekt: "https://archidekt.com/api/decks".into(),
             moxfield: "https://api2.moxfield.com".into(),
+            mtgjson: "https://mtgjson.com/api/v5".into(),
         }
     }
 }
@@ -370,6 +373,142 @@ impl Recommendations {
             None => Err(DeckUrlError::NotADeck),
         }
     }
+}
+
+impl Recommendations {
+    /// MTGJSON's printed precons, newest first (the list is fetched at most once a week).
+    pub async fn precon_list(&self) -> Result<Vec<PreconListing>, Unavailable> {
+        let page = self.get(&format!("{}/DeckList.json", self.sites.mtgjson), 7.0 * DAY, SLOW_TIMEOUT).await?;
+        if is_missing(&page) {
+            return Err(Unavailable("MTGJSON's deck list is not available".into()));
+        }
+        parse_precon_list(&page)
+            .ok_or_else(|| Unavailable("MTGJSON's deck list has changed - precons are not available".into()))
+    }
+
+    /// A printed precon's cards (the printings in the box), or None when MTGJSON has no such
+    /// deck. `file` is MTGJSON's file name, checked before it goes into a URL.
+    pub async fn precon(&self, file: &str) -> Result<Option<Vec<PreconEntry>>, Unavailable> {
+        if !valid_precon_file(file) {
+            return Ok(None);
+        }
+        // Printed decks don't change
+        let page = self.get(&format!("{}/decks/{file}.json", self.sites.mtgjson), MAX_AGE, SLOW_TIMEOUT).await?;
+        if is_missing(&page) {
+            return Ok(None);
+        }
+        parse_precon(&page)
+            .map(Some)
+            .ok_or_else(|| Unavailable("MTGJSON's deck has changed - it could not be read".into()))
+    }
+}
+
+/// The kinds of MTGJSON deck that are a box someone buys, and the format each is played in.
+pub const PRECON_TYPES: &[(&str, &str)] = &[
+    ("Commander Deck", "commander"),
+    ("Challenger Deck", "standard"),
+    ("Pioneer Challenger Deck", "pioneer"),
+    // Sold beside a set, made of its cards (the yearly two-deck Starter Kits among them)
+    ("Theme Deck", "standard"),
+    ("Intro Pack", "standard"),
+    ("Planeswalker Deck", "standard"),
+    ("Starter Kit", "standard"),
+    ("Arena Starter Kit", "standard"),
+    ("Spellslinger Starter Kit", "standard"),
+    ("Starter Deck", "standard"),
+    ("Welcome Deck", "standard"),
+    ("Event Deck", "standard"),
+    ("Clash Pack", "standard"),
+    // Reprints from many sets
+    ("Jumpstart", "legacy"),
+    ("Duel Deck", "legacy"),
+    ("Game Night Deck", "legacy"),
+    ("Guild Kit", "legacy"),
+    ("Premium Deck", "legacy"),
+    ("World Championship Deck", "legacy"),
+    ("Modern Event Deck", "modern"),
+];
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PreconListing {
+    /// MTGJSON's file name: the precon's id here
+    pub file: String,
+    pub name: String,
+    /// MTGJSON's kind ("Commander Deck", ...)
+    pub kind: String,
+    pub format: String,
+    pub released: String,
+    pub set: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PreconEntry {
+    pub name: String,
+    pub quantity: i64,
+    /// commander / main / side
+    pub board: String,
+    pub scryfall_id: Option<String>,
+    /// The printing in the box
+    pub set: String,
+    pub number: String,
+    /// regular / foil / etched
+    pub finish: String,
+}
+
+/// MTGJSON's file names are letters, digits, `_` and `-`.
+pub fn valid_precon_file(file: &str) -> bool {
+    !file.is_empty() && file.len() <= 120 && file.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub fn parse_precon_list(page: &Value) -> Option<Vec<PreconListing>> {
+    let decks = page.get("data")?.as_array()?;
+    let mut out: Vec<PreconListing> = decks
+        .iter()
+        .filter_map(|d| {
+            let kind = d.get("type")?.as_str()?;
+            let format = PRECON_TYPES.iter().find(|(k, _)| *k == kind)?.1;
+            let file = d.get("fileName")?.as_str()?;
+            if !valid_precon_file(file) {
+                return None;
+            }
+            Some(PreconListing {
+                file: file.to_string(),
+                name: d.get("name")?.as_str()?.to_string(),
+                kind: kind.to_string(),
+                format: format.to_string(),
+                released: d.get("releaseDate").and_then(Value::as_str).unwrap_or("").to_string(),
+                set: d.get("code").and_then(Value::as_str).unwrap_or("").to_string(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.released.cmp(&a.released).then_with(|| a.name.cmp(&b.name)));
+    Some(out)
+}
+
+pub fn parse_precon(page: &Value) -> Option<Vec<PreconEntry>> {
+    let deck = page.get("data")?.as_object()?;
+    let mut out = Vec::new();
+    for (key, board) in [("commander", "commander"), ("mainBoard", "main"), ("sideBoard", "side")] {
+        let Some(cards) = deck.get(key) else { continue };
+        for card in cards.as_array()? {
+            let name = card.get("name")?.as_str()?.to_string();
+            let flag = |k: &str| card.get(k).and_then(Value::as_bool).unwrap_or(false);
+            out.push(PreconEntry {
+                name,
+                quantity: card.get("count").and_then(Value::as_i64).unwrap_or(1).max(1),
+                board: board.to_string(),
+                scryfall_id: card
+                    .get("identifiers")
+                    .and_then(|i| i.get("scryfallId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                set: card.get("setCode").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+                number: card.get("number").and_then(Value::as_str).unwrap_or("").to_string(),
+                finish: if flag("isEtched") { "etched" } else if flag("isFoil") { "foil" } else { "regular" }.into(),
+            });
+        }
+    }
+    Some(out)
 }
 
 #[derive(Debug)]

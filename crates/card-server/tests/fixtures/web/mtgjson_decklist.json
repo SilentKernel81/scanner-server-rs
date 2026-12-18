@@ -1,0 +1,36 @@
+{
+ "meta": {
+  "date": "2026-10-05",
+  "version": "5.3.0+20261005"
+ },
+ "data": [
+  {
+   "code": "10E",
+   "fileName": "ArcanisSGuile_10E",
+   "name": "Arcanis's Guile",
+   "releaseDate": "2007-07-13",
+   "type": "Theme Deck"
+  },
+  {
+   "code": "SCD",
+   "fileName": "FirstFlight_SCD",
+   "name": "First Flight",
+   "releaseDate": "2022-12-02",
+   "type": "Commander Deck"
+  },
+  {
+   "code": "SLC",
+   "fileName": "30ThAnniversaryCountdownKit_SLC",
+   "name": "30th Anniversary Countdown Kit",
+   "releaseDate": "2022-11-01",
+   "type": "Secret Lair Drop"
+  },
+  {
+   "code": "40K",
+   "fileName": "ForcesOfTheImperium_40K",
+   "name": "Forces of the Imperium",
+   "releaseDate": "2022-10-07",
+   "type": "Commander Deck"
+  }
+ ]
+}

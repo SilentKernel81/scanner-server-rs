@@ -2725,6 +2725,111 @@ impl CollectionDb {
         )
     }
 
+    /// Send one copy of a collection entry back to the review queue (the wrong printing, or the
+    /// wrong card): the picture of its newest scan - or of `capture`, the scan the page showed,
+    /// so a repeated request finds that copy gone instead of taking another - waits there with
+    /// the entry's printing as the suggestion, and the copy leaves the entry. One transaction:
+    /// the card is in the queue or in the collection, never both nor neither.
+    /// The item gets a capture id of its own: the station's id is used up (a station asking
+    /// about its old capture must not find, and delete, a card that is now only here).
+    /// `on_disk` says whether a scan's picture still exists (there is nothing to review without).
+    pub fn send_entry_to_review(
+        &self,
+        id: i64,
+        capture: Option<&str>,
+        on_disk: &dyn Fn(&str) -> bool,
+    ) -> Result<ReviewQueueItem, DbError> {
+        self.atomically(|| {
+            let (name, set_code, number, finish, quantity): (String, String, String, String, i64) = self
+                .conn
+                .query_row(
+                    "SELECT card_name, COALESCE(set_code,''), COALESCE(card_number,''), COALESCE(finish,'regular'), quantity
+                     FROM inventory WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?
+                .ok_or(DbError::NotFound)?;
+            let scan: Option<(i64, String, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT id, file, station FROM inventory_captures
+                     WHERE inventory_id = ?1 AND file != '' AND (?2 IS NULL OR file = ?2)
+                     ORDER BY id DESC LIMIT 1",
+                    params![id, capture],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((scan_id, file, station)) = scan else {
+                if capture.is_some() && !self.entry_captures(id).is_empty() {
+                    return Err(DbError::Conflict(
+                        "That copy is not here any more (already sent back, moved or removed): reload the list".into(),
+                    ));
+                }
+                return Err(DbError::BadRequest(
+                    "This card has no scan to review it by (only scanned cards have one)".into(),
+                ));
+            };
+            if !on_disk(&file) {
+                return Err(DbError::BadRequest(
+                    "This card's scan is no longer on disk: there is nothing to review it by".into(),
+                ));
+            }
+            if quantity - 1 < self.open_trade_held_qty(id) {
+                return Err(DbError::Conflict(TRADE_HELD_MESSAGE.into()));
+            }
+            if quantity <= 1 {
+                // Its scans and batch rows go with it (ON DELETE CASCADE)
+                self.conn.execute("DELETE FROM inventory WHERE id = ?1", params![id])?;
+            } else {
+                self.conn.execute(
+                    "UPDATE inventory SET quantity = quantity - 1 WHERE id = ?1",
+                    params![id],
+                )?;
+                self.conn
+                    .execute("DELETE FROM inventory_captures WHERE id = ?1", params![scan_id])?;
+                // The copy leaves the newest batch it came in with: undoing that batch later
+                // must not take one more copy than is left of it
+                let newest: Option<(i64, i64)> = self
+                    .conn
+                    .query_row(
+                        "SELECT rowid, quantity FROM inventory_batches WHERE inventory_id = ?1
+                         ORDER BY added_at DESC, rowid DESC LIMIT 1",
+                        params![id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                if let Some((rowid, q)) = newest {
+                    if q <= 1 {
+                        self.conn
+                            .execute("DELETE FROM inventory_batches WHERE rowid = ?1", params![rowid])?;
+                    } else {
+                        self.conn.execute(
+                            "UPDATE inventory_batches SET quantity = quantity - 1 WHERE rowid = ?1",
+                            params![rowid],
+                        )?;
+                    }
+                }
+            }
+            // A direct add's history row would let Undo take this copy a second time
+            self.conn.execute(
+                "DELETE FROM scan_tray WHERE committed_inventory_id = ?1 AND capture_file = ?2",
+                params![id, file],
+            )?;
+            self.add_review_item(
+                &format!("back-{}", uuid::Uuid::new_v4().simple()),
+                station.as_deref().unwrap_or(""),
+                &file,
+                "Sent back from collection",
+                &name,
+                &set_code,
+                &number,
+                &finish,
+                "sent back",
+            )
+        })
+    }
+
     /// Update quantity, condition, or finish on a Scanned Inventory (`scan_tray`) entry before moving to Collection.
     pub fn update_tray_item(
         &self,

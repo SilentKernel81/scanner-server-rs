@@ -1,0 +1,434 @@
+//! Porting plan, Phase 8, through the HTTP routes on a temporary data folder:
+//! - a collection copy sent back to review: the scan the page showed, one copy only (a repeat is
+//!   a 409), one transaction; the item gets a capture id of its own (an old station sync can't
+//!   delete it), a direct add's history row goes (no second Undo of the copy), the batch it came
+//!   in with gives the copy up (the batch's undo takes no copy it didn't bring);
+//! - share links show scans only when the owner chose so, only collection scans, only to a
+//!   link that includes the collection;
+//! - a station renamed keeps its name over the one it sends; who can rename / forget; a
+//!   forgotten station's cards stay.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use card_server::scryfall::{write_cards_db_atomic, ScryfallCard};
+use card_server::state::AppState;
+use card_server::{build_router, pending::spawn_pending_worker};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use tower::ServiceExt;
+
+/// One server at a time (each starts its own ONNX sessions)
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Server {
+    dir: PathBuf,
+    state: AppState,
+    app: axum::Router,
+    worker: tokio::task::JoinHandle<()>,
+    cookie: String,
+    token: String,
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.worker.abort();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn raw(app: &axum::Router, method: Method, uri: &str, headers: &[(&str, &str)], body: Body) -> (StatusCode, Vec<u8>, String) {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = res.status();
+    let mime = res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap();
+    (status, bytes.to_vec(), mime)
+}
+
+async fn call(app: &axum::Router, method: Method, uri: &str, headers: &[(&str, &str)], body: Body) -> (StatusCode, Value) {
+    let (st, bytes, _) = raw(app, method, uri, headers, body).await;
+    (st, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn call_json(app: &axum::Router, method: Method, uri: &str, cookie: &str, body: Value) -> (StatusCode, Value) {
+    call(app, method, uri, &[("cookie", cookie), ("content-type", "application/json")], Body::from(body.to_string())).await
+}
+
+async fn login(app: &axum::Router, username: &str, password: &str) -> String {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"username": username, "password": password}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    cookie_of(&res)
+}
+
+fn cookie_of(res: &axum::response::Response) -> String {
+    res.headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(|v| v.split(';').next().unwrap_or("").to_string())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+impl Server {
+    async fn start(prefix: &str) -> Self {
+        let serial = SERIAL.lock().await;
+        std::env::set_var("OCR_PROVIDER", "cpu");
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let catalog: Vec<ScryfallCard> = serde_json::from_str(
+            r#"[{"id": "c-bolt", "name": "Lightning Bolt", "set": "sta", "set_name": "Mystical Archive",
+                 "collector_number": "42", "rarity": "rare", "type_line": "Instant", "finishes": ["nonfoil", "foil"],
+                 "prices": {"usd": "2.50"}},
+                {"id": "c-sol", "name": "Sol Ring", "set": "cmd", "set_name": "Commander",
+                 "collector_number": "1", "rarity": "uncommon", "type_line": "Artifact", "finishes": ["nonfoil"],
+                 "prices": {"usd": "1.00"}}]"#,
+        )
+        .unwrap();
+        write_cards_db_atomic(&dir.join("cards_database.db"), &catalog, None).unwrap();
+        let state = AppState::open(&dir).unwrap();
+        let worker = spawn_pending_worker(state.clone());
+        let app = build_router(state.clone());
+        let boot = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/bootstrap")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"username":"admin","display_name":"Admin","password":"secretpassword123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(boot.status(), StatusCode::CREATED);
+        let cookie = cookie_of(&boot);
+        let (st, tok) = call_json(&app, Method::POST, "/api/station-tokens", &cookie, json!({"label": "Desk", "shared": false})).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let token = tok["token"].as_str().unwrap().to_string();
+        Server { dir, state, app, worker, cookie, token, _serial: serial }
+    }
+
+    /// A plain picture (it can't be read: it goes to review) as `capture_id`, from `station`.
+    async fn upload(&self, station: &str, capture_id: &str, name: &str) -> Value {
+        let img = image::RgbImage::from_pixel(32, 44, image::Rgb([40, 80, 120]));
+        let mut jpg = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg)
+            .unwrap();
+        let b = "----phase8test";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"wait\"\r\n\r\n10\r\n\
+                 --{b}\r\nContent-Disposition: form-data; name=\"capture_id\"\r\n\r\n{capture_id}\r\n\
+                 --{b}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n{name}\r\n\
+                 --{b}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"card.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&jpg);
+        body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+        let (st, v) = call(
+            &self.app,
+            Method::POST,
+            &format!("/api/stations/{station}/captures"),
+            &[("X-Station-Token", &self.token), ("content-type", &format!("multipart/form-data; boundary={b}"))],
+            Body::from(body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        v
+    }
+
+    async fn get(&self, uri: &str) -> (StatusCode, Value) {
+        call(&self.app, Method::GET, uri, &[("cookie", &self.cookie)], Body::empty()).await
+    }
+
+    async fn send(&self, method: Method, uri: &str, body: Value) -> (StatusCode, Value) {
+        call_json(&self.app, method, uri, &self.cookie, body).await
+    }
+
+    async fn review(&self) -> Vec<Value> {
+        self.get("/api/scan/state").await.1["review"].as_array().unwrap().clone()
+    }
+
+    fn conn(&self) -> rusqlite::Connection {
+        let admin = self.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+        rusqlite::Connection::open(self.state.user_store(&admin.id).unwrap().collection_db()).unwrap()
+    }
+
+    fn captures_dir(&self) -> PathBuf {
+        let admin = self.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+        self.state.user_store(&admin.id).unwrap().captures_dir()
+    }
+
+    /// Two scanned Lightning Bolts committed from the tray into one collection entry (one
+    /// batch, two scans), the newest captured as `cap-2`: (entry id, batch, capture numbers).
+    async fn two_scanned_bolts(&self) -> (i64, String, Vec<i64>) {
+        let mut numbers = Vec::new();
+        for cid in ["cap-1", "cap-2"] {
+            let a = self.upload("desk-1", cid, "Desk").await;
+            numbers.push(a["capture"].as_i64().unwrap());
+            let rid = self.review().await[0]["id"].as_i64().unwrap();
+            let (st, v) = self
+                .send(Method::POST, &format!("/api/review/{rid}/approve"), json!({"card_id": "c-bolt", "finish": "regular", "destination": "tray"}))
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+        }
+        let (st, v) = self.send(Method::POST, "/api/scan/tray/commit", json!({})).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        let (entry, batch): (i64, String) = self
+            .conn()
+            .query_row("SELECT i.id, b.batch FROM inventory i JOIN inventory_batches b ON b.inventory_id = i.id", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        (entry, batch, numbers)
+    }
+
+    fn quantity(&self, entry: i64) -> Option<i64> {
+        self.conn().query_row("SELECT quantity FROM inventory WHERE id = ?1", [entry], |r| r.get(0)).ok()
+    }
+}
+
+#[tokio::test]
+async fn a_collection_copy_goes_back_to_review() {
+    let s = Server::start("p8-review").await;
+    let (entry, batch, numbers) = s.two_scanned_bolts().await;
+    // One more copy added by hand (not of the batch): the batch's undo must leave it
+    let (st, _) = s.send(Method::PATCH, &format!("/api/collection/{entry}"), json!({"quantity": 3})).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, scans) = s.get(&format!("/api/collection/{entry}/scans")).await;
+    let scans: Vec<String> = scans["scans"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
+    assert_eq!(scans.len(), 2, "newest first: {scans:?}");
+    let newest = scans[0].clone();
+    // A direct add would have left this history row: Undo must not take this copy again
+    s.conn()
+        .execute(
+            "INSERT INTO scan_tray (capture_id, station_id, capture_file, card_id, card_name, set_name, set_code, card_number,
+                 rarity, type_line, price_usd, quantity, committed_inventory_id, scanned_at)
+             VALUES ('cap-2', 'desk-1', ?1, 'c-bolt', 'Lightning Bolt', 'Mystical Archive', 'sta', '42', 'rare', 'Instant',
+                 2.5, 1, ?2, '2026-12-18 10:00:00')",
+            rusqlite::params![newest, entry],
+        )
+        .unwrap();
+
+    let (st, v) = s.send(Method::POST, &format!("/api/collection/{entry}/to-review"), json!({"capture": newest})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(s.quantity(entry), Some(2), "one copy left the entry");
+    let review = s.review().await;
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0]["capture_file"], newest.as_str());
+    assert_eq!(review[0]["ocr_name"], "Lightning Bolt");
+    assert_eq!(review[0]["ocr_set"], "sta");
+    assert_eq!(review[0]["station_id"], "desk-1");
+    assert_ne!(review[0]["capture_id"], "cap-2", "a capture id of its own");
+    let (_, left) = s.get(&format!("/api/collection/{entry}/scans")).await;
+    assert_eq!(left["scans"], json!([scans[1]]), "its scan went with it");
+    assert!(s.captures_dir().join(&newest).is_file(), "the picture is kept for the review");
+
+    // The same request again (its answer lost): that copy is gone, no other is taken
+    let (st, v) = s.send(Method::POST, &format!("/api/collection/{entry}/to-review"), json!({"capture": newest})).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(s.quantity(entry), Some(2));
+
+    // The station asking about its old capture doesn't find (nor delete) the review item
+    let (_, sync) = call(
+        &s.app,
+        Method::DELETE,
+        &format!("/api/stations/desk-1/captures/{}/sync", numbers[1]),
+        &[("X-Station-Token", &s.token)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(sync["state"], "resolved", "{sync}");
+    assert_eq!(s.review().await.len(), 1, "still waiting in review");
+    // ... and its Undo has nothing of this copy to take back
+    let (_, undo) = call(&s.app, Method::POST, "/api/stations/desk-1/undo", &[("X-Station-Token", &s.token)], Body::empty()).await;
+    assert_eq!(undo["success"], false, "{undo}");
+    assert_eq!(s.quantity(entry), Some(2));
+
+    // The batch gave the copy up: its undo takes one copy (the one left of it), not two
+    let (st, v) = s.send(Method::DELETE, &format!("/api/collection/batches/{batch}"), json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(s.quantity(entry), Some(1), "the copy added by hand stays");
+
+    // Approved again (the right printing this time), it is a card again
+    let rid = review[0]["id"].as_i64().unwrap();
+    let (st, v) = s.send(Method::POST, &format!("/api/review/{rid}/approve"), json!({"card_id": "c-sol"})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let sol: i64 = s.conn().query_row("SELECT quantity FROM inventory WHERE card_id = 'c-sol'", [], |r| r.get(0)).unwrap();
+    assert_eq!(sol, 1);
+}
+
+#[tokio::test]
+async fn the_last_copy_and_the_cards_that_cant_go() {
+    let s = Server::start("p8-review-last").await;
+    let (entry, _, _) = s.two_scanned_bolts().await;
+    // Without naming a scan: the newest; twice, and the entry is gone with its last copy
+    for left in [Some(1), None] {
+        let (st, v) = s.send(Method::POST, &format!("/api/collection/{entry}/to-review"), json!({})).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(s.quantity(entry), left);
+    }
+    assert_eq!(s.review().await.len(), 2);
+    let (st, _) = s.send(Method::POST, &format!("/api/collection/{entry}/to-review"), json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // A card typed in has no scan to review it by
+    let (st, v) = s.send(Method::POST, "/api/collection", json!({"card_id": "c-sol", "quantity": 1})).await;
+    assert!(st.is_success(), "{v}");
+    let typed: i64 = s.conn().query_row("SELECT id FROM inventory WHERE card_id = 'c-sol'", [], |r| r.get(0)).unwrap();
+    let (st, v) = s.send(Method::POST, &format!("/api/collection/{typed}/to-review"), json!({})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+
+    // A scan whose picture is gone from the disk: nothing to review, the card stays
+    let a = s.upload("desk-1", "cap-9", "Desk").await;
+    assert!(a["capture"].is_i64());
+    let rid = s.review().await.iter().find(|r| r["capture_id"] == "cap-9").unwrap()["id"].as_i64().unwrap();
+    s.send(Method::POST, &format!("/api/review/{rid}/approve"), json!({"card_id": "c-bolt"})).await;
+    let (bolt, file): (i64, String) = s
+        .conn()
+        .query_row("SELECT inventory_id, file FROM inventory_captures ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    std::fs::remove_file(s.captures_dir().join(&file)).unwrap();
+    let (st, v) = s.send(Method::POST, &format!("/api/collection/{bolt}/to-review"), json!({"capture": file})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(s.quantity(bolt), Some(1));
+}
+
+#[tokio::test]
+async fn share_links_show_scans_only_when_chosen() {
+    let s = Server::start("p8-share").await;
+    let (entry, _, _) = s.two_scanned_bolts().await;
+    let newest = s.get(&format!("/api/collection/{entry}/scans")).await.1["scans"][0].as_str().unwrap().to_string();
+    // A picture waiting in review: never shown
+    s.upload("desk-1", "cap-r", "Desk").await;
+    let in_review = s.review().await[0]["capture_file"].as_str().unwrap().to_string();
+
+    let share = |body: Value| {
+        let app = s.app.clone();
+        let cookie = s.cookie.clone();
+        async move {
+            let (st, v) = call_json(&app, Method::POST, "/api/shares", &cookie, body).await;
+            assert_eq!(st, StatusCode::CREATED, "{v}");
+            v["share"]["token"].as_str().unwrap().to_string()
+        }
+    };
+    let picture = |token: String, file: String| {
+        let app = s.app.clone();
+        async move {
+            let (st, bytes, mime) = raw(&app, Method::GET, &format!("/api/share/{token}/captures/{file}"), &[], Body::empty()).await;
+            (st, bytes.len(), mime)
+        }
+    };
+
+    // Not chosen (the default, and every link made before): no scan named, none served
+    let plain = share(json!({"scope": "collection"})).await;
+    let (_, col) = call(&s.app, Method::GET, &format!("/api/share/{plain}/collection"), &[], Body::empty()).await;
+    assert!(col["items"][0].get("scan").is_none(), "{}", col["items"][0]);
+    assert_eq!(picture(plain.clone(), newest.clone()).await.0, StatusCode::NOT_FOUND);
+    let (_, info) = call(&s.app, Method::GET, &format!("/api/share/{plain}/info"), &[], Body::empty()).await;
+    assert_eq!(info["show_scans"], false);
+
+    // Chosen: the newest scan of each entry, and that picture
+    let scans = share(json!({"scope": "collection", "show_scans": true})).await;
+    let (_, col) = call(&s.app, Method::GET, &format!("/api/share/{scans}/collection"), &[], Body::empty()).await;
+    assert_eq!(col["items"][0]["scan"], newest.as_str());
+    let (st, len, mime) = picture(scans.clone(), newest.clone()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(len > 100);
+    assert_eq!(mime, "image/jpeg");
+    // ... never a review picture, nor anything outside the photos
+    assert_eq!(picture(scans.clone(), in_review.clone()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(picture(scans.clone(), "..%2Fcollection.db".into()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(picture(scans.clone(), "frames".into()).await.0, StatusCode::NOT_FOUND);
+    let (_, list) = s.get("/api/shares").await;
+    assert!(list["shares"].as_array().unwrap().iter().any(|l| l["token"] == scans.as_str() && l["show_scans"] == true));
+
+    // The share form's default ("Collection + Decks") makes a link, whichever way it is spelled
+    for scope in ["collection+decks", "collection_and_decks"] {
+        let (st, v) = s.send(Method::POST, "/api/shares", json!({"scope": scope})).await;
+        assert_eq!(st, StatusCode::CREATED, "{scope}: {v}");
+        assert_eq!(v["share"]["scope"], "collection+decks");
+    }
+
+    // A decks-only link shows no collection pictures, whatever it says
+    let decks = share(json!({"scope": "decks", "show_scans": true})).await;
+    assert_eq!(picture(decks, newest.clone()).await.0, StatusCode::NOT_FOUND);
+
+    // Revoked: gone
+    let (st, _) = s.send(Method::DELETE, &format!("/api/shares/{scans}"), json!({})).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(picture(scans, newest).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn stations_are_renamed_and_forgotten() {
+    let s = Server::start("p8-stations").await;
+    s.upload("desk-1", "cap-a", "Desk").await;
+    let (_, list) = s.get("/api/stations").await;
+    assert_eq!(list["stations"][0]["name"], "Desk");
+
+    // Renamed by its owner, the name stays when the station says its own again
+    let (st, v) = s.send(Method::PATCH, "/api/stations/desk-1", json!({"name": "Sorting table"})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    s.upload("desk-1", "cap-b", "Desk").await;
+    let (_, list) = s.get("/api/stations").await;
+    assert_eq!(list["stations"][0]["name"], "Sorting table");
+    let (st, _) = s.send(Method::PATCH, "/api/stations/desk-1", json!({"name": "  "})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Another user: someone's personal station is not theirs to find; a shared one is an admin's
+    let (st, v) = s
+        .send(Method::POST, "/api/admin/users", json!({"username": "bob", "display_name": "Bob", "password": "bobpassword123", "role": "member"}))
+        .await;
+    assert!(st.is_success(), "{v}");
+    let bob = login(&s.app, "bob", "bobpassword123").await;
+    let (st, _) = call_json(&s.app, Method::PATCH, "/api/stations/desk-1", &bob, json!({"name": "Mine"})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call_json(&s.app, Method::DELETE, "/api/stations/desk-1", &bob, json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    s.state.db.upsert_station("shared-1", "Shared", None).unwrap();
+    let (st, _) = call_json(&s.app, Method::PATCH, "/api/stations/shared-1", &bob, json!({"name": "Mine"})).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = s.send(Method::PATCH, "/api/stations/shared-1", json!({"name": "Club table"})).await;
+    assert_eq!(st, StatusCode::OK, "an admin can");
+
+    // Forgotten: off the list; the cards it scanned stay where they are
+    let waiting = s.review().await.len();
+    assert_eq!(waiting, 2);
+    let (st, v) = s.send(Method::DELETE, "/api/stations/desk-1", json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, list) = s.get("/api/stations").await;
+    assert!(list["stations"].as_array().unwrap().iter().all(|x| x["id"] != "desk-1"));
+    assert_eq!(s.review().await.len(), waiting);
+    let (st, _) = s.send(Method::DELETE, "/api/stations/desk-1", json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // A forgotten station that sends again is back, with the name it says
+    s.upload("desk-1", "cap-c", "Desk again").await;
+    let (_, list) = s.get("/api/stations").await;
+    assert!(list["stations"].as_array().unwrap().iter().any(|x| x["id"] == "desk-1" && x["name"] == "Desk again"));
+}

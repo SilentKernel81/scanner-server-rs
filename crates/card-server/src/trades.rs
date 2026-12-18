@@ -643,6 +643,26 @@ impl CollectionDb {
             .unwrap_or_default()
     }
 
+    /// The newest scan of every scanned entry: entry id -> file.
+    pub fn newest_scans(&self) -> std::collections::HashMap<i64, String> {
+        let Ok(mut st) = self.conn().prepare(
+            "SELECT inventory_id, file FROM inventory_captures WHERE file != ''
+             AND id IN (SELECT MAX(id) FROM inventory_captures WHERE file != '' GROUP BY inventory_id)",
+        ) else {
+            return Default::default();
+        };
+        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether a file is the scan of a collection entry.
+    pub fn is_collection_scan(&self, file: &str) -> bool {
+        self.conn()
+            .query_row("SELECT 1 FROM inventory_captures WHERE file = ?1 AND file != ''", params![file], |_| Ok(()))
+            .is_ok()
+    }
+
     /// A trade's receives, as put in, and the rows the fingerprint is made of.
     #[allow(clippy::type_complexity)]
     fn load_receives(&self, trade_id: i64) -> Result<(Vec<OtherCard>, Vec<(i64, String, String, i64)>), DbError> {

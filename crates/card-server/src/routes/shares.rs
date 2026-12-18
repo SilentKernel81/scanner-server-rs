@@ -17,6 +17,8 @@ pub struct CreateShareReq {
     pub scope: Option<String>,
     pub show_prices: Option<bool>,
     pub show_locations: Option<bool>,
+    /// Show the photos of scanned cards (default off)
+    pub show_scans: Option<bool>,
     /// Optional lifetime in days (omit or 0 for non-expiring).
     pub expires_in_days: Option<u64>,
 }
@@ -44,6 +46,7 @@ pub async fn create_share(
     };
     let show_prices = req.show_prices.unwrap_or(true);
     let show_locations = req.show_locations.unwrap_or(false);
+    let show_scans = req.show_scans.unwrap_or(false);
     let expires_at = req
         .expires_in_days
         .filter(|&d| d > 0)
@@ -57,6 +60,7 @@ pub async fn create_share(
         scope,
         show_prices,
         show_locations,
+        show_scans,
         expires_at,
     )?;
 
@@ -97,6 +101,7 @@ pub async fn share_info(share: ShareAccess) -> impl IntoResponse {
         "allows_decks": share.share.scope.allows_decks(),
         "show_prices": share.share.show_prices,
         "show_locations": share.share.show_locations,
+        "show_scans": share.share.show_scans && share.share.scope.allows_collection(),
         "expires_at": share.share.expires_at,
     }))
 }
@@ -137,6 +142,23 @@ pub async fn share_collection(
         share.share.show_locations,
     )?;
     let stats = cdb.inventory_stats(share.share.show_prices, share.share.show_locations)?;
+    // The newest scan of each scanned entry, when the link shows them
+    let items: Vec<serde_json::Value> = if share.share.show_scans {
+        let scans = cdb.newest_scans();
+        items
+            .into_iter()
+            .map(|it| {
+                let scan = scans.get(&it.id).cloned();
+                let mut v = serde_json::to_value(it).unwrap_or_default();
+                if let (Some(obj), Some(file)) = (v.as_object_mut(), scan) {
+                    obj.insert("scan".into(), json!(file));
+                }
+                v
+            })
+            .collect()
+    } else {
+        items.into_iter().map(|it| serde_json::to_value(it).unwrap_or_default()).collect()
+    };
     Ok(Json(json!({
         "success": true,
         "read_only": true,
@@ -146,6 +168,27 @@ pub async fn share_collection(
         "items": items,
         "stats": stats,
     })))
+}
+
+/// A photo of a scanned card in the shared collection: only when the link includes the
+/// collection and its owner chose to show scans, and only a file linked to a collection entry
+/// (never a review, staged or camera-frame picture). Anything else is "not found".
+pub async fn share_capture(
+    share: ShareAccess,
+    Path((_token, file)): Path<(String, String)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let not_found = || ApiError::not_found("Picture not found");
+    if !share.share.scope.allows_collection() || !share.share.show_scans {
+        return Err(not_found());
+    }
+    let cdb = CollectionDb::open(&share.owner_store.collection_db())?;
+    if !cdb.is_collection_scan(&file) {
+        return Err(not_found());
+    }
+    let path = share.owner_store.safe_capture_path(&file).ok_or_else(not_found)?;
+    let bytes = std::fs::read(&path).map_err(|_| not_found())?;
+    let mime = if file.to_ascii_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" };
+    Ok(([(axum::http::header::CONTENT_TYPE, mime)], bytes))
 }
 
 /// Public read-only deck list endpoint.

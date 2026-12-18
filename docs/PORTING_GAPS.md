@@ -45,9 +45,9 @@ The phone calls 6 server endpoints. **[read]**
 - ✔ (Phase 6) **Buy list** (their cards grouped by seller, export). **[read]** Every `buylist` hit in Rust is a Card Kingdom *price*.
 - ✔ (Phase 6) **Trade "receives"** (what a trade gets from someone's collection) **[read]**, and the receive-side trade export. Rust has a single CSV format; legacy has one per export format.
 - ✔ (Phase 6) **Sale picture** (a 3×3 grid of a trade's scans). **[grep]** Scans are now linked to their entry (they weren't in Rust) and kept.
-- **Send a collection entry back to review** (`/api/inventory/<id>/to_review`). **[read]** Only tray items can go.
-- **Share-link capture images** (`/api/share/{token}/captures/{file}`). `ARCHITECTURE.md` §5 specifies it, but it isn't in the router. **[read]**
-- `capture_copy` (keep a high-res copy), `/api/inventory/suggested`. **[grep]** `scan_location` *is* covered by `default_location` in scan prefs.
+- ✔ (Phase 8) **Send a collection entry back to review** (`/api/inventory/<id>/to_review`). **[read]** Only tray items can go.
+- ✔ (Phase 8, opt-in per link) **Share-link capture images** (`/api/share/{token}/captures/{file}`). `ARCHITECTURE.md` §5 specifies it, but it isn't in the router. **[read]**
+- `capture_copy` (keep a high-res copy): confirmed missing, left to the user (Rust's captures are already ~1000 px; Phase 8). `/api/inventory/suggested`: dropped, legacy never called it. **[grep]** `scan_location` *is* covered by `default_location` in scan prefs.
 
 ### Decks
 - ✔ (Phase 7) **EDHREC card suggestions for a commander** (`/api/decks/<id>/suggestions`). **[read]** Absent from the server and the UI. `card-mcp` also lacks `suggest_for_deck`.
@@ -55,7 +55,7 @@ The phone calls 6 server endpoints. **[read]**
 - ✔ (Phase 7) **Import a deck from a Moxfield/Archidekt URL.** **[read]** `ImportDeckReq` has only `text`.
 - ✔ (Phase 7) **Arena wildcard cost of a user's own Arena deck** (`/api/decks/<id>/arena`). **[read]** Wildcards are only counted for precons and the account total.
 - ✔ (Phase 7) **"Used by another deck"** (ownership across decks). **[read]** Only `card-mcp` computes it, on the client side.
-- `/api/precons/<file>/own` (add a precon to the collection). **[grep]**
+- ✔ (Phase 8) `/api/precons/<file>/own` (add a precon to the collection), with MTGJSON's precon list. **[grep]**
 - **EDHREC's average deck for a commander** (legacy `average_deck`, a new deck's source `average`). **[read]** Not ported in Phase 7.
 
 ### Reading / AI
@@ -63,7 +63,7 @@ The phone calls 6 server endpoints. **[read]**
 - **Picture index transfer:** zip export/import, backup, and phone download (§2). **[read]** Rust only has `index/status` and `index/update`.
 
 ### Stations
-- **Rename / forget a station** (`PUT/DELETE /api/stations/<id>`). **[read]**
+- ✔ (Phase 8) **Rename / forget a station** (`PUT/DELETE /api/stations/<id>`). **[read]**
 - **Per-station undo** (§2).
 
 ### Operations

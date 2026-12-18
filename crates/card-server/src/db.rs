@@ -72,7 +72,8 @@ impl ShareScope {
         match s.trim().to_ascii_lowercase().as_str() {
             "collection" => Ok(ShareScope::Collection),
             "decks" => Ok(ShareScope::Decks),
-            "collection+decks" => Ok(ShareScope::CollectionAndDecks),
+            // (the share form sent "collection_and_decks": every link made there was refused)
+            "collection+decks" | "collection_and_decks" => Ok(ShareScope::CollectionAndDecks),
             other => Err(DbError::BadRequest(format!("invalid share scope '{other}'"))),
         }
     }
@@ -110,6 +111,8 @@ pub struct ShareLink {
     pub scope: ShareScope,
     pub show_prices: bool,
     pub show_locations: bool,
+    /// The photos of the owner's scanned cards (off unless the owner ticks it)
+    pub show_scans: bool,
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub revoked_at: Option<i64>,
@@ -336,6 +339,13 @@ impl ServerDb {
             .exists([])?;
         if !has_captured_at {
             conn.execute_batch("ALTER TABLE pending_captures ADD COLUMN captured_at_ms INTEGER NULL")?;
+        }
+        // Whether a share link shows the photos of scanned cards: links made before it don't
+        let has_show_scans: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('share_links') WHERE name = 'show_scans'")?
+            .exists([])?;
+        if !has_show_scans {
+            conn.execute_batch("ALTER TABLE share_links ADD COLUMN show_scans INTEGER NOT NULL DEFAULT 0")?;
         }
         Ok(())
     }
@@ -662,13 +672,14 @@ impl ServerDb {
         scope: ShareScope,
         show_prices: bool,
         show_locations: bool,
+        show_scans: bool,
         expires_at: Option<i64>,
     ) -> Result<ShareLink, DbError> {
         let conn = self.conn.lock().unwrap();
         let now = now_unix();
         conn.execute(
-            "INSERT INTO share_links (token, owner_user_id, label, scope, show_prices, show_locations, created_at, expires_at, revoked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
+            "INSERT INTO share_links (token, owner_user_id, label, scope, show_prices, show_locations, created_at, expires_at, revoked_at, show_scans)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)",
             params![
                 token,
                 owner_user_id,
@@ -677,7 +688,8 @@ impl ServerDb {
                 show_prices as i64,
                 show_locations as i64,
                 now,
-                expires_at
+                expires_at,
+                show_scans as i64
             ],
         )?;
         Ok(ShareLink {
@@ -687,6 +699,7 @@ impl ServerDb {
             scope,
             show_prices,
             show_locations,
+            show_scans,
             created_at: now,
             expires_at,
             revoked_at: None,
@@ -696,7 +709,7 @@ impl ServerDb {
     pub fn list_share_links(&self, owner_user_id: &str) -> Result<Vec<ShareLink>, DbError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT token, owner_user_id, label, scope, show_prices, show_locations, created_at, expires_at, revoked_at
+            "SELECT token, owner_user_id, label, scope, show_prices, show_locations, created_at, expires_at, revoked_at, show_scans
              FROM share_links
              WHERE owner_user_id = ?1 AND revoked_at IS NULL
              ORDER BY created_at DESC",
@@ -711,6 +724,7 @@ impl ServerDb {
                     scope: ShareScope::parse(&scope_s).unwrap_or(ShareScope::Collection),
                     show_prices: r.get::<_, i64>(4)? != 0,
                     show_locations: r.get::<_, i64>(5)? != 0,
+                    show_scans: r.get::<_, i64>(9)? != 0,
                     created_at: r.get(6)?,
                     expires_at: r.get(7)?,
                     revoked_at: r.get(8)?,
@@ -746,7 +760,7 @@ impl ServerDb {
         conn.query_row(
             "SELECT s.token, s.owner_user_id, s.label, s.scope, s.show_prices, s.show_locations,
                     s.created_at, s.expires_at, s.revoked_at,
-                    u.id, u.username, u.display_name, u.role, u.disabled, u.created_at
+                    u.id, u.username, u.display_name, u.role, u.disabled, u.created_at, s.show_scans
              FROM share_links s
              JOIN users u ON u.id = s.owner_user_id
              WHERE s.token = ?1
@@ -765,6 +779,7 @@ impl ServerDb {
                         scope: ShareScope::parse(&scope_s).unwrap_or(ShareScope::Collection),
                         show_prices: r.get::<_, i64>(4)? != 0,
                         show_locations: r.get::<_, i64>(5)? != 0,
+                        show_scans: r.get::<_, i64>(15)? != 0,
                         created_at: r.get(6)?,
                         expires_at: r.get(7)?,
                         revoked_at: r.get(8)?,
@@ -908,8 +923,12 @@ impl ServerDb {
             .optional()?;
         match exists {
             Some(_) => {
+                // A name given on the server stays: the station's own is only taken until then
                 tx.execute(
-                    "UPDATE stations SET name = ?1, last_seen = ?2 WHERE id = ?3",
+                    "UPDATE stations
+                     SET name = CASE WHEN json_extract(settings_json, '$.renamed') THEN name ELSE ?1 END,
+                         last_seen = ?2
+                     WHERE id = ?3",
                     params![name, now, station_id],
                 )?;
             }
@@ -1103,6 +1122,32 @@ impl ServerDb {
             }
         }
         Ok(Some(st))
+    }
+
+    /// Give a station a name of the server's (kept over the name its hello says).
+    pub fn rename_station(&self, station_id: &str, name: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE stations SET name = ?1, settings_json = json_set(settings_json, '$.renamed', json('true'))
+             WHERE id = ?2",
+            params![name, station_id],
+        )?;
+        if changed == 0 {
+            return Err(DbError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Forget a station: its record only. Cards it scanned stay where they are (in each
+    /// workspace's tray and review queue, whoever's they are), and so do the records of its
+    /// captures (pruned with age): a station that comes back keeps counting from where it was.
+    pub fn forget_station(&self, station_id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute("DELETE FROM stations WHERE id = ?1", params![station_id])?;
+        if changed == 0 {
+            return Err(DbError::NotFound);
+        }
+        Ok(())
     }
 
     pub fn update_station_setting(

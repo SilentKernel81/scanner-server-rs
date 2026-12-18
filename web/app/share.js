@@ -206,6 +206,8 @@ function openReadOnlyCard(it) {
           <div class="card-modal-art">
             ${it.image_uri ? `<img id="m-art" src="${esc(it.image_uri)}">` : ''}
             ${it.back_image_uri ? `<button class="sm" id="m-flip" style="width:100%;margin-top:0.5rem">Flip Face</button>` : ''}
+            ${it.scan ? `<div class="muted" style="font-size:0.78rem;margin-top:0.6rem">The owner's scan of this card</div>
+              <img class="share-scan" src="${BASE}/captures/${encodeURIComponent(it.scan)}" alt="Scan of this card" loading="lazy">` : ''}
           </div>
           <div>
             <div style="font-weight:700">${esc(it.type_line || '')}</div>

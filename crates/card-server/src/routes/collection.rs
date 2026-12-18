@@ -161,6 +161,50 @@ pub async fn update_item(
     Ok(Json(json!({ "success": true, "item": item })))
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct ToReviewReq {
+    /// The scan the page showed (its file name): only that copy is sent back
+    pub capture: Option<String>,
+}
+
+/// An entry's scans that are still on disk, newest first (the edit window shows the newest
+/// and offers to send that copy back to review).
+pub async fn entry_scans(auth: AuthUser, Path(id): Path<i64>) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let scans: Vec<String> = cdb
+        .entry_captures(id)
+        .into_iter()
+        .filter(|f| auth.store.safe_capture_path(f).is_some())
+        .collect();
+    Ok(Json(json!({ "success": true, "scans": scans })))
+}
+
+/// Send one copy of a collection entry back to the review queue (`CollectionDb::send_entry_to_review`).
+pub async fn entry_to_review(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<i64>,
+    body: Option<Json<ToReviewReq>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let capture = body
+        .and_then(|b| b.0.capture)
+        .map(|c| c.rsplit('/').next().unwrap_or("").to_string())
+        .filter(|c| !c.is_empty());
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let store = auth.store.clone();
+    let review = cdb.send_entry_to_review(id, capture.as_deref(), &|f| store.safe_capture_path(f).is_some())?;
+    let (tray_count, review_count) = cdb.tray_and_review_counts();
+    st.event_hub
+        .emit_to_user(&auth.user.id, "review_changed", json!({ "added": review.id }));
+    Ok(Json(json!({
+        "success": true,
+        "message": format!("{} is waiting in the review queue", review.ocr_name),
+        "review": review,
+        "tray_count": tray_count,
+        "review_count": review_count,
+    })))
+}
+
 pub async fn delete_item(
     auth: AuthUser,
     Path(id): Path<i64>,

@@ -299,6 +299,7 @@ async fn mcp_suggest_for_deck() {
             edhrec: format!("http://{site_addr}"),
             archidekt: format!("http://{site_addr}/a"),
             moxfield: format!("http://{site_addr}/m"),
+            mtgjson: format!("http://{site_addr}/j"),
         },
         std::time::Duration::ZERO,
     ));

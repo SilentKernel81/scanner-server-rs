@@ -462,6 +462,8 @@ const APP_HTML: &str = r#"<!doctype html>
             <select id="station-select" style="min-width:190px"></select>
             <button id="btn-claim" hidden>Use Station</button>
             <button id="btn-release" hidden>Release</button>
+            <button class="sm" id="btn-st-rename" hidden title="Give this station a name of your own">Rename</button>
+            <button class="sm danger" id="btn-st-forget" hidden title="Remove this station from the list (it must be off)">Forget</button>
             <button class="primary" id="btn-capture">Capture</button>
             <button id="btn-autocap">Auto-Capture: Off</button>
             <button class="sm" id="btn-rotate">Rotate 90&deg;</button>
@@ -600,12 +602,13 @@ const APP_HTML: &str = r#"<!doctype html>
           <div class="row" style="margin-bottom:0.85rem">
             <input id="sh-label" placeholder="Label (e.g. Trade Binder)" style="flex:1">
             <select id="sh-scope">
-              <option value="collection_and_decks">Collection + Decks</option>
+              <option value="collection+decks">Collection + Decks</option>
               <option value="collection">Collection Only</option>
               <option value="decks">Decks Only</option>
             </select>
             <label class="chip-toggle"><input type="checkbox" id="sh-prices" checked><span>Prices</span></label>
             <label class="chip-toggle"><input type="checkbox" id="sh-locs"><span>Locations</span></label>
+            <label class="chip-toggle" title="The photos of your scanned cards"><input type="checkbox" id="sh-scans"><span>Scans</span></label>
             <button class="primary" id="btn-create-share">Create Link</button>
           </div>
           <div id="shares-list"></div>
