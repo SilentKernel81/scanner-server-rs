@@ -152,6 +152,32 @@ These were spot-checked, not exhaustively compared:
 - **Scan photos left behind by the move to Rust:** the live collection links 9,958 scans, and none of the files is in `data/users/<id>/captures/` (the links are intact; nothing drops a link whose file is missing). ✔ (2026-12-18) All copied back: 1,226 from the legacy checkout, the rest (and the 7,620 high-res copies in `captures_full/`) from the legacy server's `data/`, read-only there; every link now has its file.
 - Checked and present (the audit had not named them): the picture index extending itself after a card data update (only an index that exists, as legacy), Mana Pool, Card Kingdom's buylist, exact set, all 12 formats, tokens, a dash read as a dot, the double-scan guard, fixed area, sounds, spares, no CDN.
 
+## 10. Card search and the MCP (found 2026-12-19, comparing the two MCP servers' tools)
+
+All 14 legacy MCP tools exist in `card-mcp` (plus `find_spare_cards`), but:
+- **The card search** (`GET /api/cards/search`). Legacy: one result per name with the copies owned,
+  filtered by rules text (`text`), type line (`type`), colour identity within (`identity`),
+  colours (`colors`, `C` colourless), mana value (`cmc`), rarity, legal in a format (`format`),
+  owned only (`owned`), the Arena collection and only cards on Arena / on paper (`kind`), mana
+  it can make (`produces`), not used by another deck (`free`, `deck_id`), a commander
+  (`commander`), `sort=popularity` (EDHREC rank), pages (`offset`, `more`), the owned printing's
+  picture. Rust: name / set / number / treatment only.
+- **The deck builder's card panel** (legacy `decks.js`: text, type, rules text, mana value,
+  rarity, colours, owned, not in another deck, legal, the commander's identity, More) is
+  missing: the Rust deck page adds cards through Quick Add (name and set).
+- **"Build around a card"** (What can I build: your cards legal in a format, then the public
+  decks that play one) lists its cards with the same search.
+- **`card-mcp` `search_cards`** filters on its own: no `cmc`, `produces`, `sort`, `offset`;
+  `deck_format` ignored for owned cards; a search by rules text alone looks only among names
+  (it sends `q=text`); the other filters see only the first `limit x 3` cards; Arena / paper
+  availability not checked; no power / toughness / loyalty / produces / game changer.
+- **`card-mcp` `suggest_for_deck`**: its filter is `owned_only`, legacy's `only_owned` (an
+  assistant told the legacy name gets every card).
+- **`card-mcp` `what_can_i_build`**: precons only, scored at once (`format`, `query`); legacy's
+  `kind='commanders'` (owned legendary creatures by the share of their EDHREC deck owned, a run
+  that waits `wait_seconds` and answers `running` to ask again) is missing, although the server
+  has the run (`/api/decks/ideas/commanders`).
+
 ## Plan
 
 See [`PORTING_PLAN.md`](PORTING_PLAN.md).
