@@ -23,6 +23,8 @@ pub struct SharedScanner {
     pub state: Arc<Mutex<ScannerState>>,
     pub cfg: Arc<StationRuntimeConfig>,
     pub camera_source: Arc<Mutex<String>>,
+    /// The capture loop's detector, shared with a capture for its full-resolution corners
+    pub detector: Arc<std::sync::OnceLock<Arc<ObjectDetector>>>,
 }
 
 pub struct ScannerState {
@@ -169,6 +171,7 @@ impl SharedScanner {
             state: Arc::new(Mutex::new(state)),
             cfg: Arc::new(cfg),
             camera_source: Arc::new(Mutex::new(camera_source)),
+            detector: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -307,6 +310,10 @@ impl SharedScanner {
                             p.x *= sx;
                             p.y *= sy;
                         }
+                        // Measured again at full resolution (the tracked ones are half-resolution's)
+                        if let Some(detector) = self.detector.get() {
+                            d.corners = detector.refine_for_capture(&full_frame, d.corners);
+                        }
                         d.bbox = (
                             ((d.bbox.0 as f32 * sx).round() as usize).min(full_frame.w),
                             ((d.bbox.1 as f32 * sy).round() as usize).min(full_frame.h),
@@ -410,7 +417,8 @@ impl SharedScanner {
         G: Fn(i64) + Send + 'static,
     {
         let neural = CornerNet::load(&self.cfg.neural, &self.cfg.top_dir);
-        let detector = ObjectDetector::new(self.cfg.allow_landscape, neural);
+        let detector = Arc::new(ObjectDetector::new(self.cfg.allow_landscape, neural));
+        let _ = self.detector.set(detector.clone());
 
         let mut camera: Option<UsbCamera> = None;
         let mut last_frame_at: Option<Instant> = None;

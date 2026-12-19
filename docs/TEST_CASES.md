@@ -40,6 +40,7 @@ compare database rows, quantities, scans and batches before and after, not the p
 | ST-10 | P1 | A feeder: pairing, one card per capture, waiting for focus | One card each time | Stand-in only; Never with the real feeder |
 | ST-11 | P2 | Server away during a run | Captures wait on disk, sent later | Live; **no test** of the station's outbox |
 | ST-12 | P2 | Debug trace dumps | Frames before and after, size capped | Unit `debug_trace.rs`; `card_gone_soon_after_capture` Never |
+| ST-13 | P1 | A capture while tracking at half resolution: corners a little off; far off (over 3% of the diagonal); no corner network | Measured again on the full-resolution frame; the tracked ones kept; kept | Unit `detector.rs` (made-up card); live frames 2026-12-19: picture similarity 0.624 -> 0.639 |
 
 ## 3. Reading
 

@@ -149,7 +149,6 @@ impl CornerNet {
         self.read_window(rgb, cx, cy, card_h * ZOOM_OUT)
     }
 
-    #[allow(dead_code)]
     pub fn refine_corners(&self, rgb: &ImgRgb, corners: [Point; 4]) -> ([Point; 4], f32) {
         self.refine_window(rgb, &corners).unwrap_or((corners, 0.0))
     }
