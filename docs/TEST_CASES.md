@@ -42,6 +42,8 @@ compare database rows, quantities, scans and batches before and after, not the p
 | ST-12 | P2 | Debug trace dumps | Frames before and after, size capped | Unit `debug_trace.rs`; `card_gone_soon_after_capture` Never |
 | ST-13 | P1 | A capture while tracking at half resolution: corners a little off; far off (over 3% of the diagonal); no corner network | Measured again on the full-resolution frame; the tracked ones kept; kept | Unit `detector.rs` (made-up card); live frames 2026-12-19: picture similarity 0.624 -> 0.639 |
 | ST-14 | P2 | Sharing & Stations lists the stations; Camera settings of an online station | The setup page on the machine it connected from (the server's address when on the server's computer, IPv4-mapped addresses too); offline: none | Auto `station_hub::setup_page_tests`, `station_hub_and_ocr`; Live (headless, a station connected over Socket.IO) |
+| ST-15 | P0 | Capture clicked with no station, an offline one, or one with no camera chosen; then a camera chosen | Each click ignored with the reason (the station refuses too, never keeps it); after the camera is chosen one click is one capture, none replayed; a second click while one is taken refused | Live 2026-12-19 (test station on temp folders, the webcam; headless page) |
+| ST-16 | P1 | A camera listing a control the V4L library cannot read (a laptop's built-in camera) | Opens without a focus control; the station keeps running | Live 2026-12-19 (/dev/video0) |
 
 ## 3. Reading
 

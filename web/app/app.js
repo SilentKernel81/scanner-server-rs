@@ -2404,12 +2404,17 @@ function updateStationControls() {
   const pill = $('st-status-pill');
   if (!st) {
     pill.textContent = 'No station'; pill.className = 'pill muted';
+    $('btn-capture').classList.add('dim');
+    $('btn-capture').title = 'No station selected';
     $('btn-claim').hidden = true; $('btn-release').hidden = true;
     $('btn-st-rename').hidden = true; $('btn-st-forget').hidden = true;
     return;
   }
   const online = !!st.connected;
   pill.textContent = online ? 'Online' : 'Offline';
+  const noCamera = stationCamera();
+  $('btn-capture').classList.toggle('dim', !!noCamera);
+  $('btn-capture').title = noCamera || 'Capture the card in view now';
   pill.className = online ? 'pill' : 'pill muted';
   const shared = !st.owner_user_id;
   $('btn-claim').hidden = !(shared && st.active_user_id !== S.user?.id);
@@ -2477,7 +2482,28 @@ async function sendStationSet(updates) {
   } catch (e) { toast(e.message, true); return false; }
 }
 
-$('btn-capture').onclick = () => sendStationCmd('capture');
+/* A capture is now or never: with no station, an offline one or one with no camera, a click is
+   ignored (told why) - never kept until a camera is chosen; one capture at a time */
+function stationCamera() {
+  const st = (S.stations || []).find((s) => s.id === S.activeStationId);
+  if (!st) return 'No station selected';
+  if (!st.connected) return 'The station is offline';
+  if (!(st.live_state || {}).camera_type) return 'No camera on this station: choose one on its setup page (Sharing & Stations > Camera settings)';
+  return null;
+}
+let captureBusy = false;
+$('btn-capture').onclick = async () => {
+  if (captureBusy) return;
+  captureBusy = true;
+  try {
+    // What the page knows may be old (a camera chosen since): asked again before giving up
+    if (stationCamera()) await loadStations();
+    const why = stationCamera();
+    if (why) { toast(why, true); return; }
+    const r = await sendStationCmd('capture');
+    if (r && r.ok === false) loadStations();
+  } finally { captureBusy = false; }
+};
 $('btn-autocap').onclick = async () => {
   if (!S.activeStationId) { toast('No station selected', true); return; }
   S.autoCapture = !S.autoCapture;

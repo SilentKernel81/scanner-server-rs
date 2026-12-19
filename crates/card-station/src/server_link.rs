@@ -361,23 +361,45 @@ impl ServerLink {
                 Ok(area.unwrap_or(Value::Null))
             }
             "capture" => {
-                let sc = scanner.clone();
-                let up = uploader.clone();
-                let link = self.clone();
-                tokio::spawn(async move {
-                    if let Some((num, cap)) = tokio::task::spawn_blocking(move || sc.capture_now())
-                        .await
-                        .ok()
-                        .flatten()
-                    {
-                        let cid = uuid::Uuid::new_v4().simple().to_string();
-                        link.emit("captured", json!({"number": num}));
-                        up.enqueue(cap.image_path, "review", cap.foil_is_image, cid, None, cap.frame);
+                // A capture is now or never: with no camera (none chosen, none found) or one
+                // already being taken, the click is refused at once - never kept for later
+                let refused = {
+                    let mut st = scanner.state.lock().unwrap();
+                    if !st.camera_open || st.current_frame.is_none() {
+                        Some(match &st.camera_error {
+                            Some(e) => format!("No camera on this station ({e}): choose one on its setup page"),
+                            None => "No camera on this station yet: choose one on its setup page".to_string(),
+                        })
+                    } else if st.manual_capture_running {
+                        Some("A capture is already being taken".to_string())
                     } else {
-                        link.send_log("Failed to capture image", "error");
+                        st.manual_capture_running = true;
+                        None
                     }
-                });
-                Ok(Value::Null)
+                };
+                if let Some(why) = refused {
+                    Err(why)
+                } else {
+                    let sc = scanner.clone();
+                    let up = uploader.clone();
+                    let link = self.clone();
+                    tokio::spawn(async move {
+                        let sc_done = sc.clone();
+                        if let Some((num, cap)) = tokio::task::spawn_blocking(move || sc.capture_now())
+                            .await
+                            .ok()
+                            .flatten()
+                        {
+                            let cid = uuid::Uuid::new_v4().simple().to_string();
+                            link.emit("captured", json!({"number": num}));
+                            up.enqueue(cap.image_path, "review", cap.foil_is_image, cid, None, cap.frame);
+                        } else {
+                            link.send_log("Failed to capture image", "error");
+                        }
+                        sc_done.state.lock().unwrap().manual_capture_running = false;
+                    });
+                    Ok(Value::Null)
+                }
             }
             "drop_card" => {
                 if !dropper.enabled() {

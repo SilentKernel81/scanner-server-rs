@@ -477,6 +477,7 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
   max-height: calc(2 * 65px + 0.3rem + 2px); padding: 1px 2px 1px 1px; align-content: flex-start;
 }
 .rev-strip:empty { display: none; }
+button.dim { opacity: 0.45; }
 .rev-thumb {
   position: relative; flex: 0 0 auto; width: 44px; height: 61px; padding: 0; border: 2px solid var(--border);
   border-radius: 6px; background: var(--bg-deep); overflow: hidden; cursor: pointer;

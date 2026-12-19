@@ -111,7 +111,12 @@ impl UsbCamera {
 }
 
 fn query_focus_range(dev: &Device) -> Option<(i64, i64)> {
-    let ctrls = dev.query_controls().ok()?;
+    // The v4l crate panics on a control of a type it does not know (a laptop's built-in camera
+    // has one): that is no focus range, never a dead camera thread
+    let ctrls = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dev.query_controls()))
+        .map_err(|_| tracing::warn!("The camera lists a control this program cannot read: no focus control"))
+        .ok()?
+        .ok()?;
     for c in ctrls {
         if c.id == V4L2_CID_FOCUS_ABSOLUTE && c.maximum > c.minimum {
             return Some((c.minimum, c.maximum));

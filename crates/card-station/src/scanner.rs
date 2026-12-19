@@ -40,6 +40,8 @@ pub struct ScannerState {
     pub fast_scan_mode: bool,
     pub card_under_review: bool,
     pub capture_pending: bool,
+    /// A Capture clicked on the server's page is being taken (another click meanwhile is refused)
+    pub manual_capture_running: bool,
     pub require_drop_signal: bool,
     pub enable_detection: bool,
     pub debug_trace_enabled: bool,
@@ -132,6 +134,7 @@ impl SharedScanner {
             fast_scan_mode: true,
             card_under_review: false,
             capture_pending: false,
+            manual_capture_running: false,
             require_drop_signal: false,
             enable_detection: true,
             debug_trace_enabled: false,
