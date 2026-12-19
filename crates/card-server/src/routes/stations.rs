@@ -217,6 +217,7 @@ pub async fn list_stations(
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("connected".into(), json!(live.connected));
                 obj.insert("setup_port".into(), json!(live.setup_port));
+                obj.insert("setup_host".into(), json!(live.setup_host));
                 obj.insert("live_state".into(), live.state);
                 obj.insert("detection".into(), live.detection);
             }

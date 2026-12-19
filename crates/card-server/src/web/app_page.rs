@@ -628,6 +628,11 @@ const APP_HTML: &str = r#"<!doctype html>
           <div id="shares-list"></div>
         </div>
         <div class="panel">
+          <h2>Stations</h2>
+          <p class="muted" style="margin-top:0">The camera stations you can scan with. <b>Camera settings</b> opens a station's own page: the camera, its resolution and the crop around the card.</p>
+          <div id="stations-list"><div class="muted">Loading...</div></div>
+        </div>
+        <div class="panel">
           <h2>Camera Station Tokens</h2>
           <p class="muted" style="margin-top:0">Pair a personal camera station (scans go straight to your account) or, as admin, a shared station anyone can claim. Leave the custom token blank to auto-generate a secure key.</p>
           <div class="row" style="margin-bottom:0.85rem">

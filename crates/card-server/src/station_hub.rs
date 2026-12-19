@@ -53,6 +53,8 @@ struct LiveStation {
     state: Value,
     detection: Value,
     setup_port: u16,
+    /// Where the station connected from: its setup page is on that machine
+    peer_ip: Option<std::net::IpAddr>,
     last_watched: Option<Instant>,
     preview_tx: watch::Sender<Option<(u64, Vec<u8>)>>,
     preview_rx: watch::Receiver<Option<(u64, Vec<u8>)>>,
@@ -65,6 +67,9 @@ struct LiveStation {
 pub struct StationLiveSnapshot {
     pub connected: bool,
     pub setup_port: Option<u16>,
+    /// The machine of the station's setup page: None when it is the server's own machine (or
+    /// not known), the browser then uses the address it reaches the server at
+    pub setup_host: Option<String>,
     pub state: Value,
     pub detection: Value,
 }
@@ -90,6 +95,11 @@ impl StationHub {
             StationLiveSnapshot {
                 connected: true,
                 setup_port: (st.setup_port > 0).then_some(st.setup_port),
+                setup_host: st
+                    .peer_ip
+                    .map(|ip| ip.to_canonical())
+                    .filter(|ip| !ip.is_loopback())
+                    .map(|ip| ip.to_string()),
                 state: st.state.clone(),
                 detection: st.detection.clone(),
             }
@@ -97,6 +107,7 @@ impl StationHub {
             StationLiveSnapshot {
                 connected: false,
                 setup_port: None,
+                setup_host: None,
                 state: Value::Null,
                 detection: Value::Null,
             }
@@ -216,6 +227,7 @@ impl StationHub {
         &self,
         station_id: String,
         setup_port: u16,
+        peer_ip: Option<std::net::IpAddr>,
         tx: mpsc::UnboundedSender<String>,
         pending_acks: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     ) {
@@ -230,6 +242,7 @@ impl StationHub {
                 state: Value::Null,
                 detection: Value::Null,
                 setup_port,
+                peer_ip,
                 last_watched: None,
                 preview_tx: ptx,
                 preview_rx: prx,
@@ -280,11 +293,13 @@ impl StationHub {
 pub async fn socketio_ws(
     ws: WebSocketUpgrade,
     State(st): State<AppState>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_station_socket(socket, st))
+    let peer_ip = peer.map(|p| p.0 .0.ip());
+    ws.on_upgrade(move |socket| handle_station_socket(socket, st, peer_ip))
 }
 
-async fn handle_station_socket(socket: WebSocket, st: AppState) {
+async fn handle_station_socket(socket: WebSocket, st: AppState, peer_ip: Option<std::net::IpAddr>) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
 
@@ -395,6 +410,7 @@ async fn handle_station_socket(socket: WebSocket, st: AppState) {
                             st.station_hub.register(
                                 station_id.clone(),
                                 setup_port,
+                                peer_ip,
                                 out_tx.clone(),
                                 pending_acks.clone(),
                             );
@@ -512,4 +528,34 @@ async fn handle_station_socket(socket: WebSocket, st: AppState) {
     // Drop out_tx so the writer task flushes any final message (e.g. 44/station auth error) cleanly
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_secs(1), writer).await;
+}
+
+#[cfg(test)]
+mod setup_page_tests {
+    use super::*;
+
+    fn connect(hub: &StationHub, id: &str, port: u16, peer: Option<&str>) {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        hub.register(id.into(), port, peer.map(|p| p.parse().unwrap()), tx, Default::default());
+    }
+
+    #[test]
+    fn a_station_setup_page_is_on_the_machine_it_connected_from() {
+        let hub = StationHub::default();
+        connect(&hub, "lan", 8080, Some("192.168.51.40"));
+        connect(&hub, "here", 8080, Some("127.0.0.1"));
+        connect(&hub, "here6", 8080, Some("::ffff:127.0.0.1"));
+        connect(&hub, "mapped", 8081, Some("::ffff:192.168.51.41"));
+        connect(&hub, "unknown", 8080, None);
+        connect(&hub, "no-page", 0, Some("192.168.51.42"));
+        assert_eq!(hub.snapshot("lan").setup_host.as_deref(), Some("192.168.51.40"));
+        assert_eq!(hub.snapshot("lan").setup_port, Some(8080));
+        assert_eq!(hub.snapshot("here").setup_host, None);
+        assert_eq!(hub.snapshot("here6").setup_host, None);
+        assert_eq!(hub.snapshot("mapped").setup_host.as_deref(), Some("192.168.51.41"));
+        assert_eq!(hub.snapshot("unknown").setup_host, None);
+        assert_eq!(hub.snapshot("no-page").setup_port, None);
+        let gone = hub.snapshot("never-connected");
+        assert!(!gone.connected && gone.setup_port.is_none() && gone.setup_host.is_none());
+    }
 }

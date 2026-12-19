@@ -49,7 +49,9 @@ The program has two parts: **camera stations** (find and capture the card) and *
   later (*live; the station's outbox has no test*); a capture sent twice is one card (the server
   keeps a record per capture; *tests*).
 - **Setup page** (port 8080, password-protected): the server's address, name, token, camera,
-  crop, a test picture. **System tray** (Open Setup Page, Open Server, Restart, Quit),
+  crop, a test picture. Opened from the server's **Sharing & Stations > Stations** (*Camera
+  settings* on an online station: on the machine it connected from, or at the server's own
+  address for a station on the server's computer). **System tray** (Open Setup Page, Open Server, Restart, Quit),
   single-instance lock, `--quit`. *Live on Omarchy/Hyprland (used throughout the port); the
   setup login has a unit test.*
 - **Debug trace:** the frames before and after a doubtful moment, kept on disk. *Unit tests.*

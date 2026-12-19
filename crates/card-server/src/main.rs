@@ -256,7 +256,9 @@ async fn main() {
             let _ = stopping_tx.send(true);
         }
     };
-    let serve = axum::serve(listener, app).with_graceful_shutdown(shutdown);
+    // The peer's address: a station's setup page is on the machine it connects from
+    let serve = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .with_graceful_shutdown(shutdown);
     tokio::select! {
         res = std::future::IntoFuture::into_future(serve) => res.expect("serve failed"),
         _quiet = async {

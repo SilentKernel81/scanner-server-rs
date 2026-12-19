@@ -212,7 +212,7 @@ function switchTab(tab) {
   }
   if (tab === 'decks') { loadDecks(); }
   if (tab === 'trades') { loadTrades(); }
-  if (tab === 'sharing') { loadShares(); loadStationTokens(); loadApiTokens(); }
+  if (tab === 'sharing') { loadShares(); loadStationList(); loadStationTokens(); loadApiTokens(); }
   if (tab === 'admin') { loadAdminAll(); }
 }
 
@@ -3613,6 +3613,38 @@ $('btn-create-share').onclick = async () => {
   loadShares();
 };
 
+// A station's own setup page (camera, resolution, crop): on the machine the station connected
+// from; a station on the server's machine (setup_host null) at the address the browser uses
+function stationSetupUrl(st) {
+  if (!st.connected || !st.setup_port) return null;
+  const host = st.setup_host || location.hostname;
+  return `http://${host.includes(':') ? `[${host}]` : host}:${st.setup_port}/`;
+}
+
+async function loadStationList() {
+  const el = $('stations-list');
+  try {
+    const res = await api('/api/stations');
+    const list = res.stations || [];
+    if (!list.length) { el.innerHTML = '<div class="muted">No station has connected yet: pair one with a token below.</div>'; return; }
+    el.innerHTML = list.map((st) => {
+      const url = stationSetupUrl(st);
+      const kind = st.owner_user_id ? 'Personal' : (st.active_user_id ? `Shared · ${esc(st.active_display_name || 'Claimed')}` : 'Shared · Available');
+      const where = st.connected ? (st.setup_host ? `at ${esc(st.setup_host)}` : 'on this server\'s computer') : '';
+      return `<div class="row-between" style="padding:0.5rem 0;border-bottom:1px solid var(--border)">
+        <div>
+          <strong>${esc(st.name || st.id)}</strong>
+          <span class="pill muted">${kind}</span>
+          <span class="pill ${st.connected ? '' : 'muted'}">${st.connected ? 'Online' : 'Offline'}</span>
+          ${where ? `<div class="muted" style="font-size:0.75rem">${where}</div>` : ''}
+        </div>
+        ${url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener" title="The station's own page: camera, resolution and the crop around the card">Camera settings</a>`
+    : `<span class="muted" style="font-size:0.78rem">${st.connected ? 'No setup page' : 'Settings when online'}</span>`}
+      </div>`;
+    }).join('');
+  } catch (e) { el.innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+}
+
 async function loadStationTokens() {
   try {
     const res = await api('/api/station-tokens');
@@ -3724,7 +3756,7 @@ async function loadAdminProgram() {
   const reach = p.on_network
     ? (p.network_url ? `On this network: <code>${esc(p.network_url)}</code>` : 'On this network')
     : 'This computer only';
-  $('prog-info').innerHTML = `Address: <code>${esc(p.url)}</code> · ${reach}<br>Data folder: <code>${esc(p.home)}</code><br>Camera station: ${esc(p.station.text)}${p.station_setup_url ? ` · <a href="${esc(p.station_setup_url)}" target="_blank" rel="noopener">Camera settings</a>` : ''}`;
+  $('prog-info').innerHTML = `Address: <code>${esc(p.url)}</code> · ${reach}<br>Data folder: <code>${esc(p.home)}</code><br>Camera station: ${esc(p.station.text)}`;
   $('prog-network').checked = !!p.network_access;
   $('prog-network-note').textContent = p.network_access !== p.on_network
     ? 'Takes effect after a restart.'

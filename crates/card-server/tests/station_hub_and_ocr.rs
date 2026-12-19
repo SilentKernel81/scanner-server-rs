@@ -80,8 +80,11 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     let base = format!("http://{addr}");
     let ws_url = format!("ws://{addr}/socket.io/?EIO=4&transport=websocket");
 
+    // As the server runs: with the peer's address (a station's setup page is on its machine)
     let srv = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await
+            .unwrap();
     });
 
     let http = reqwest::Client::new();
@@ -214,6 +217,22 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     .unwrap();
     let st_ack = ws.next().await.unwrap().unwrap().into_text().unwrap();
     assert!(st_ack.contains("\"preview\":false"), "got {st_ack}");
+
+    // Alice's list: the station's setup page, on the server's own machine (it connected from
+    // this computer: no separate host, the browser uses the server's address)
+    let list: Value = http
+        .get(format!("{base}/api/stations"))
+        .header("cookie", &alice_ck)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cam = list["stations"].as_array().unwrap().iter().find(|s| s["id"] == "alice-cam").unwrap().clone();
+    assert_eq!(cam["connected"], true);
+    assert_eq!(cam["setup_port"], 8080);
+    assert!(cam["setup_host"].is_null(), "{cam}");
 
     // Bob is forbidden from Alice's video feed & commands
     let bob_vid = http
