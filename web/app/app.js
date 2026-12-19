@@ -888,9 +888,32 @@ function renderCollectionStats() {
 let modalItem = null;
 let modalShowingBack = false;
 
+// The card window's picture: your scan (one of the entry's scans; a click shows the next) or the
+// printing's own picture. The scan is the default for a scanned entry: the copy you really have
+let modalScans = [];
+let modalScanIndex = 0;
+function showModalArt(view) {
+  const scanImg = $('m-scan-img');
+  if (!scanImg) return;
+  const showScan = view === 'scan' && modalScans.length > 0;
+  if (showScan) {
+    scanImg.src = `/api/collection/captures/${encodeURIComponent(modalScans[modalScanIndex])}`;
+    $('m-scan-cap').textContent = modalScans.length > 1
+      ? `Your scan ${modalScanIndex + 1} of ${modalScans.length} — click for the next` : 'Your scan';
+  }
+  scanImg.hidden = !showScan;
+  scanImg.classList.toggle('is-clickable', modalScans.length > 1);
+  $('m-scan-cap').hidden = !showScan;
+  $('m-art').hidden = showScan || !$('m-art').getAttribute('src');
+  if ($('m-flip')) $('m-flip').hidden = showScan;
+  if ($('m-views')) $('m-views').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.view === (showScan ? 'scan' : 'card')));
+}
+
 async function openCardModal(it) {
   hideHoverPreview();
   modalItem = it;
+  modalScans = [];
+  modalScanIndex = 0;
   modalShowingBack = false;
   const isArena = S.area === 'arena';
   const root = $('modal-root');
@@ -949,6 +972,12 @@ async function openCardModal(it) {
         </div>
         <div class="card-modal-grid">
           <div class="card-modal-art">
+            <div class="seg art-views" id="m-views" hidden>
+              <button class="sm active" data-view="scan" title="The photo the scanner took of your copy">Your scan</button>
+              <button class="sm" data-view="card" title="The printing's picture (Scryfall)">Card picture</button>
+            </div>
+            <img id="m-scan-img" class="scan-photo" alt="Your scan of this card" hidden>
+            <div class="muted art-caption" id="m-scan-cap" hidden></div>
             <img id="m-art" src="${esc(it.image_uri || '')}" alt="${esc(it.card_name)}" ${it.image_uri ? '' : 'hidden'}>
             ${it.back_image_uri ? `<button class="sm" id="m-flip" style="width:100%;margin-top:0.5rem">Flip Card Face</button>` : ''}
             <div style="margin-top:0.6rem;display:flex;justify-content:space-between;align-items:center">
@@ -1051,27 +1080,36 @@ async function openCardModal(it) {
     await promptAddToTrade([it.id]);
   };
 
-  // The newest scan of a scanned entry, and "this copy is the wrong card / printing"
+  // The entry's scans (newest first): shown in place of the card's picture, the switch above
+  // it goes between them; "this copy is the wrong card / printing" sends the scan shown back
   // (paper only: an Arena entry's id is of the Arena collection, never scanned)
   if (S.area === 'paper') api(`/api/collection/${it.id}/scans`).then((res) => {
-    const file = (res.scans || [])[0];
+    const scans = res.scans || [];
+    if (!scans.length || modalItem !== it || !$('m-scan')) return;
+    modalScans = scans;
+    modalScanIndex = 0;
+    $('m-views').hidden = false;
+    $('m-views').querySelectorAll('button').forEach((b) => { b.onclick = () => showModalArt(b.dataset.view); });
+    $('m-scan-img').onclick = () => {
+      if (modalScans.length < 2) return;
+      modalScanIndex = (modalScanIndex + 1) % modalScans.length;
+      showModalArt('scan');
+    };
     const box = $('m-scan');
-    if (!file || !box || modalItem !== it) return;
     box.hidden = false;
     box.innerHTML = `
-      <img src="/api/collection/captures/${encodeURIComponent(file)}" alt="Scan of this card" loading="lazy">
-      <div>
-        <div class="muted" style="font-size:0.8rem">${res.scans.length > 1 ? `Newest of ${res.scans.length} scans` : 'The scan of this card'}</div>
-        <button class="sm" id="m-to-review" title="The wrong card or printing: one copy leaves this entry and waits in the review queue">Send Back to Review</button>
-      </div>`;
+      <div class="muted" style="font-size:0.8rem">Is your scan a different card or printing?</div>
+      <button class="sm" id="m-to-review" title="The wrong card or printing: one copy leaves this entry and waits in the review queue with the scan shown">Send Back to Review</button>`;
     $('m-to-review').onclick = async () => {
       try {
+        const file = modalScans[modalScanIndex];
         const sent = await api(`/api/collection/${it.id}/to-review`, { method: 'POST', body: JSON.stringify({ capture: file }) });
         toast(sent.message || 'Sent back to review');
         close();
         await loadCollection(true);
       } catch (e) { toast(e.message, true); }
     };
+    showModalArt('scan');
   }).catch(() => {});
 
   $('m-del').onclick = async () => {
@@ -1148,7 +1186,7 @@ async function openCardModal(it) {
           chosenCardId = c.id;
           strip.querySelectorAll('.printing-opt').forEach((x) => x.classList.remove('active'));
           div.classList.add('active');
-          if (c.image_uri) { $('m-art').src = c.image_uri; $('m-art').hidden = false; }
+          if (c.image_uri) { $('m-art').src = c.image_uri; showModalArt('card'); }
           if (c.price_usd != null) $('m-price').value = c.price_usd;
         };
         strip.appendChild(div);

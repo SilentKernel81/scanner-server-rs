@@ -121,8 +121,10 @@ The program has two parts: **camera stations** (find and capture the card) and *
   condition, finish, location or printing (*Copies to change*); an entry that becomes the same
   as another is merged into it; the copies' scans, batches and history go with them. *Tests.*
 - **The photo of every scanned card** stays with its entry; photos no card uses are pruned after
-  the days chosen. *Tests.*
-- **Send back to review:** one copy, with its scan, goes back to the review queue. *Tests;
+  the days chosen. *Tests.* A scanned card's window opens on **your scan** (a click shows the
+  next of its scans), with *Your scan* / *Card picture* to switch; picking another printing
+  shows that printing's picture. *Headless browser.*
+- **Send back to review:** one copy, with the scan shown, goes back to the review queue. *Tests;
   headless browser.*
 - **Statistics:** totals, value, breakdowns, the most valuable cards. *Code only.*
 - **Prices:** TCGplayer (USD) or Cardmarket (EUR) from Scryfall, or Card Kingdom / Mana Pool

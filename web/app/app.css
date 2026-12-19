@@ -562,6 +562,11 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .card-modal-grid > * { min-width: 0; }
 @media (max-width: 700px) { .card-modal-grid { grid-template-columns: 1fr; } }
 .card-modal-art img { width: 100%; border-radius: 12px; display: block; box-shadow: var(--shadow); }
+.card-modal-art .art-views { display: flex; gap: 0.3rem; margin-bottom: 0.45rem; }
+.card-modal-art .art-views button { flex: 1; }
+.card-modal-art .art-views button.active { background: var(--accent); color: #04201a; border-color: var(--accent); }
+.card-modal-art .scan-photo.is-clickable { cursor: pointer; }
+.card-modal-art .art-caption { font-size: 0.75rem; margin-top: 0.3rem; text-align: center; }
 .oracle-box {
   background: var(--bg-deep); border: 1px solid var(--border); border-radius: 8px;
   padding: 0.65rem 0.8rem; font-size: 0.84rem; white-space: pre-wrap;
