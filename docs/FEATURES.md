@@ -93,8 +93,14 @@ The program has two parts: **camera stations** (find and capture the card) and *
   Ollama): a button on the review screen sends that one picture and offers the card it names.
   Scanning never sends a picture to an AI. *Tests with a stand-in provider; never against a
   real one since the change.*
-- **The reading log** `data/logs/reading.jsonl`: what each step said about every capture.
-  *Live.* Nothing sums it up yet (legacy `reading_report` not ported).
+- **The reading log** `data/logs/reading.jsonl`: one line per capture with what became of the
+  card (`outcome`: added / staged / review / duplicate_skipped / card_back, the final `reason`, the
+  station and capture id) and what each step saw: the picture's five best printings and their
+  similarity, the lead, the collector line read (set, number, ★/•, the foil network), Rule A2's
+  path and the guard that stopped it, the full-card OCR's read, milliseconds per step. A review
+  settled by hand adds a `review_pick` line naming the same capture: the printing picked and its
+  rank among the picture's candidates. *Tests on a station capture and a review approval; live.*
+  Nothing sums it up yet (legacy `reading_report` not ported).
 - **Card data** from Scryfall: download (gzipped JSON Lines, as Scryfall publishes it now, or
   the older JSON array), safe replacement, automatic updates. After an update
   every collection takes the new data's prices (*tests, with a stand-in Scryfall*; see Prices), and the

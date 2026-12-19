@@ -65,6 +65,62 @@ pub async fn process_capture_for_user(
     .await
 }
 
+/// Write a capture's reading to the reading log with what became of the card: `outcome`
+/// (added / staged / review / duplicate_skipped / card_back), the station, the capture id (a review
+/// pick names it too) and, for a card left to review, why (the final reason, which a duplicate or
+/// an unread finish gives after the reading itself matched).
+fn log_reading(
+    st: &AppState,
+    record: Option<Value>,
+    station_id: &str,
+    capture_id: &str,
+    outcome: &str,
+    reason: Option<&str>,
+) {
+    let Some(mut record) = record else { return };
+    if let Some(obj) = record.as_object_mut() {
+        obj.insert("outcome".into(), json!(outcome));
+        obj.insert("station".into(), json!(station_id));
+        obj.insert("capture_id".into(), json!(capture_id));
+        if let Some(r) = reason {
+            obj.insert("reason".into(), json!(r));
+        }
+    }
+    st.reading.append_record(&record);
+}
+
+/// The reading log's record of a review settled by a person: the printing picked and where it
+/// stood among the picture's five candidates the review showed (`rank` 0: the picture's best was
+/// right and a guard held it back; null: the picture did not have it). Joined to the capture's
+/// reading by `capture_id`. Written in the background: the approval never waits for it.
+fn log_review_pick(st: &AppState, capture_path: &std::path::Path, rev: &crate::collection_db::ReviewQueueItem, picked: &str) {
+    let reading = st.reading.clone();
+    let cards_db = st.cards_db.clone();
+    let path = capture_path.to_path_buf();
+    let mut record = json!({
+        "kind": "review_pick",
+        "capture_id": rev.capture_id,
+        "station": rev.station_id,
+        "reason": rev.reason,
+        "picked": picked,
+    });
+    tokio::task::spawn_blocking(move || {
+        let candidates: Vec<String> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+            .map(|img| {
+                let rgb = img.to_rgb8();
+                let img = card_cv::img::ImgRgb::from_raw(rgb.width() as usize, rgb.height() as usize, rgb.into_raw());
+                reading.visual_candidates_for_rgb(&img, &cards_db).into_iter().map(|c| c.id).collect()
+            })
+            .unwrap_or_default();
+        let picked = record["picked"].as_str().unwrap_or_default().to_string();
+        record["rank"] = json!(candidates.iter().position(|id| *id == picked));
+        record["candidates"] = json!(candidates);
+        reading.append_record(&record);
+    });
+}
+
 /// The reading settings of the station a capture comes from (its record's settings: Scanner >
 /// station settings); the defaults for an upload from no station (the phone's own camera, a
 /// picture uploaded by hand).
@@ -109,7 +165,7 @@ pub async fn process_saved_capture_for_user(
     let foil_for_read = foil_bytes;
     let opts = station_read_options(st, station_id);
     let read_res = tokio::task::spawn_blocking(move || {
-        reading.read_jpeg_with(
+        reading.read_jpeg_traced(
             &bytes_for_read,
             foil_for_read.as_deref(),
             &cards_db,
@@ -119,6 +175,12 @@ pub async fn process_saved_capture_for_user(
     })
     .await
     .map_err(|e| ApiError::internal(format!("Reading worker panicked: {e}")))?;
+    // The reading log's line for this capture: written once what became of the card is known
+    let mut record = read_res
+        .as_ref()
+        .ok()
+        .map(|(outcome, trace)| crate::reading::engine::read_record(outcome, Some(trace)));
+    let read_res = read_res.map(|(outcome, _)| outcome);
 
     let mut matched_card: Option<CardInfo> = None;
     let mut foil_str = "regular".to_string();
@@ -140,6 +202,7 @@ pub async fn process_saved_capture_for_user(
                 let _ = st.station_hub.set_auto_capture(station_id, false);
             }
             let _ = std::fs::remove_file(user_store.captures_dir().join(&filename));
+            log_reading(st, record.take(), station_id, &capture_id, "card_back", None);
             let cdb = CollectionDb::open(&user_store.collection_db())?;
             let (tray_count, review_count) = cdb.tray_and_review_counts();
             let id_json = json!({
@@ -193,6 +256,10 @@ pub async fn process_saved_capture_for_user(
             // silently guessing 'regular' — matching legacy `decide_finish` safety guarantee.
             if finish == "unknown" {
                 fail_reason = format!("finish_unknown ({finish_source})");
+                // The reading named the printing but left the card to review
+                if let Some(obj) = record.as_mut().and_then(Value::as_object_mut) {
+                    obj.insert("kind".into(), json!("review"));
+                }
                 foil_str = "regular".to_string();
                 identify_json = json!({
                     "matched": card,
@@ -323,6 +390,7 @@ pub async fn process_saved_capture_for_user(
                 }
                 let _ = std::fs::remove_file(user_store.captures_dir().join(&filename));
                 st.station_hub.send_review_done(station_id, &capture_id);
+                log_reading(st, record.take(), station_id, &capture_id, "duplicate_skipped", Some(&msg));
                 let (tray_count, review_count) = cdb.tray_and_review_counts();
                 return Ok(CaptureOutcome {
                     status: "duplicate_skipped",
@@ -454,6 +522,14 @@ pub async fn process_saved_capture_for_user(
         status_label = "review";
     }
 
+    log_reading(
+        st,
+        record.take(),
+        station_id,
+        &capture_id,
+        status_label,
+        (status_label == "review").then_some(fail_reason.as_str()),
+    );
     let (tray_count, review_count) = cdb.tray_and_review_counts();
     let pending_captures = st.db.pending_capture_count();
 
@@ -795,6 +871,7 @@ pub async fn approve_review(
     let (rev, added, tray_item) = cdb.approve_review_item(id, &input, &st.cards_db)?;
     // Unblock card dropper on station if waiting for this capture
     st.station_hub.send_review_done(&rev.station_id, &rev.capture_id);
+    log_review_pick(&st, &auth.store.captures_dir().join(&rev.capture_file), &rev, &input.card_id);
     let (tray_count, review_count) = cdb.tray_and_review_counts();
     Ok(Json(json!({
         "success": true,

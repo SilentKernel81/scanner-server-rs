@@ -111,6 +111,122 @@ pub enum ReadOutcome {
     },
 }
 
+/// What each step of a reading saw, for the reading log (`data/logs/reading.jsonl`): the picture's
+/// five best printings, the collector line, the rule's path and the guard that stopped it, the
+/// full-card OCR, and the milliseconds of each step. The thresholds are judged on these records.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ReadTrace {
+    pub candidates: Vec<TraceCandidate>,
+    /// best - second best similarity of the picture search
+    pub picture_lead: Option<f64>,
+    pub orientation_sure: bool,
+    /// None: no OCR
+    pub strip: Option<TraceStrip>,
+    /// The foil network's probability on the station's own crop of the ★/• corner
+    pub station_foil: Option<f64>,
+    /// Rule A2's answer: "strong" | "image" | "review"
+    pub path: Option<String>,
+    /// The guard that stopped the picture's printing (decide.rs codes)
+    pub refused: Option<String>,
+    /// The full-card OCR, when it ran
+    pub ocr: Option<TraceOcr>,
+    pub ms: TraceTimes,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TraceCandidate {
+    pub id: String,
+    pub set: String,
+    pub number: String,
+    pub similarity: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TraceStrip {
+    pub set: String,
+    pub number: String,
+    pub symbol: String,
+    pub net: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TraceOcr {
+    pub name: String,
+    pub set: String,
+    pub number: String,
+    pub foil: String,
+    /// Whether it confirmed the picture's printing (asked to)
+    pub confirmed: Option<bool>,
+    /// The printing its read names (the fallback; None: no printing confirmed)
+    pub printing: Option<String>,
+    /// Its printing refused because the picture clearly looks like another
+    pub picture_disagrees: bool,
+}
+
+impl TraceOcr {
+    fn of(parsed: Option<&ParsedCardText>) -> Self {
+        match parsed {
+            Some(p) => Self {
+                name: p.name.clone(),
+                set: p.set_code.clone(),
+                number: p.collector_number.clone(),
+                foil: p.foil.clone(),
+                ..Self::default()
+            },
+            None => Self::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TraceTimes {
+    pub picture: u64,
+    pub strip: u64,
+    pub ocr: u64,
+}
+
+/// One line of the reading log for a reading: what `recent_telemetry` counts (`kind`, `reader`,
+/// `elapsed_ms`, ...) and, with a trace, what each step saw. The caller adds what became of the
+/// card (`outcome`, `station`, `capture_id`) and writes it with `append_record`.
+pub fn read_record(outcome: &ReadOutcome, trace: Option<&ReadTrace>) -> Value {
+    let mut v = match outcome {
+        ReadOutcome::CardBack { similarity, elapsed_ms } => json!({
+            "kind": "card_back",
+            "similarity": similarity,
+            "elapsed_ms": elapsed_ms,
+        }),
+        ReadOutcome::Matched { card, finish, finish_source, reader, similarity, lead, rotated, elapsed_ms, .. } => json!({
+            "kind": "matched",
+            "reader": reader,
+            "printing_id": card.id,
+            "name": card.name,
+            "set": card.set_code,
+            "number": card.collector_number,
+            "finish": finish,
+            "finish_source": finish_source,
+            "similarity": similarity,
+            "lead": lead,
+            "rotated": rotated,
+            "elapsed_ms": elapsed_ms,
+        }),
+        ReadOutcome::Review { reason, ocr_name, ocr_set, ocr_number, rotated, elapsed_ms, .. } => json!({
+            "kind": "review",
+            "reason": reason,
+            "ocr_name": ocr_name,
+            "ocr_set": ocr_set,
+            "ocr_number": ocr_number,
+            "rotated": rotated,
+            "elapsed_ms": elapsed_ms,
+        }),
+    };
+    if let (Some(t), Some(obj)) = (trace, v.as_object_mut()) {
+        if let Ok(Value::Object(extra)) = serde_json::to_value(t) {
+            obj.extend(extra);
+        }
+    }
+    v
+}
+
 struct IndexSnapshot {
     image_index: Option<ImageIndex>,
     shield_index: Option<ShieldIndex>,
@@ -231,6 +347,10 @@ impl ReadingEngine {
         let slice = &parsed[start..];
         let mut times: Vec<u64> = Vec::with_capacity(slice.len());
         for v in slice {
+            // A review pick (what the person chose for a card the reading left) is not a reading
+            if v.get("kind").and_then(Value::as_str) == Some("review_pick") {
+                continue;
+            }
             out.total_reads += 1;
             if let Some(ms) = v.get("elapsed_ms").and_then(Value::as_u64) {
                 times.push(ms);
@@ -320,11 +440,26 @@ impl ReadingEngine {
         ocr: &InProcessOcr,
         opts: ReadOptions,
     ) -> Result<ReadOutcome, String> {
+        let (outcome, trace) = self.read_jpeg_traced(jpeg_bytes, foil_bytes, cards_db, ocr, opts)?;
+        self.append_record(&read_record(&outcome, Some(&trace)));
+        Ok(outcome)
+    }
+
+    /// `read_jpeg_with` without writing the reading log: with what each step saw (`ReadTrace`), for
+    /// the caller to log once it knows what became of the card (`read_record` + `append_record`).
+    pub fn read_jpeg_traced(
+        &self,
+        jpeg_bytes: &[u8],
+        foil_bytes: Option<&[u8]>,
+        cards_db: &CardsDb,
+        ocr: &InProcessOcr,
+        opts: ReadOptions,
+    ) -> Result<(ReadOutcome, ReadTrace), String> {
         let t0 = Instant::now();
         let rgb = decode_rgb(jpeg_bytes)?;
-        let outcome = self.read_rgb_with(&rgb, foil_bytes, cards_db, ocr, t0, opts);
-        self.append_log(&outcome);
-        Ok(outcome)
+        let mut trace = ReadTrace::default();
+        let outcome = self.read_rgb_traced(&rgb, foil_bytes, cards_db, ocr, t0, opts, &mut trace);
+        Ok((outcome, trace))
     }
 
     pub fn read_rgb(
@@ -347,12 +482,28 @@ impl ReadingEngine {
         t0: Instant,
         opts: ReadOptions,
     ) -> ReadOutcome {
+        self.read_rgb_traced(rgb, foil_bytes, cards_db, ocr, t0, opts, &mut ReadTrace::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_rgb_traced(
+        &self,
+        rgb: &ImgRgb,
+        foil_bytes: Option<&[u8]>,
+        cards_db: &CardsDb,
+        ocr: &InProcessOcr,
+        t0: Instant,
+        opts: ReadOptions,
+        trace: &mut ReadTrace,
+    ) -> ReadOutcome {
         let snap = self.snapshot();
         // 1. Visual fingerprint search (both 0° & 180°) + card-back stop sign
+        let step = Instant::now();
         let search_opt = snap
             .image_index
             .as_ref()
             .map(|idx| idx.search_both_orientations(rgb, TIE_MAX_CANDIDATES));
+        trace.ms.picture = step.elapsed().as_millis() as u64;
 
         if !opts.stop_at_card_back {
             // The camera's "stop at a card back" is off: a face-down card is read like any other
@@ -401,6 +552,7 @@ impl ReadingEngine {
 
         let mut provider_used = String::new();
         let mut ocr_available = true;
+        let step = Instant::now();
         let (mut strip_read, mut strip_net) =
             match self.read_strip_evidence(&work_rgb, ocr, &mut provider_used) {
                 Ok(pair) => pair,
@@ -432,10 +584,20 @@ impl ReadingEngine {
             }
         }
 
+        trace.ms.strip = step.elapsed().as_millis() as u64;
+        trace.orientation_sure = orientation_sure;
+        trace.strip = ocr_available.then(|| TraceStrip {
+            set: strip_read.set_code.clone(),
+            number: strip_read.collector_number.clone(),
+            symbol: strip_read.symbol.clone(),
+            net: strip_net.map(round4),
+        });
+
         // If station sent a dedicated foil crop, use it when strip_net wasn't computed
         if strip_net.is_none() {
             strip_net = station_foil_prob;
         }
+        trace.station_foil = station_foil_prob.map(round4);
 
         // 3. Evidence Engine (Rule A2 + Pre-modern Tiebreaker + Guards)
         let mut full_ocr_cache: Option<Option<ParsedCardText>> = None;
@@ -450,6 +612,19 @@ impl ReadingEngine {
             };
             top_visual_candidates =
                 self.build_visual_candidates(&oriented_matches[..oriented_matches.len().min(5)], cards_db);
+            trace.candidates = top_visual_candidates
+                .iter()
+                .map(|c| TraceCandidate {
+                    id: c.id.clone(),
+                    set: c.set_code.clone(),
+                    number: c.collector_number.clone(),
+                    similarity: round4(c.similarity),
+                })
+                .collect();
+            trace.picture_lead = match oriented_matches.as_slice() {
+                [a, b, ..] => Some(round4(a.similarity - b.similarity)),
+                _ => None,
+            };
 
             let top5_slice = &oriented_matches[..oriented_matches.len().min(5)];
             let (top5_cands, top5_cards) = enrich_candidates(top5_slice, cards_db);
@@ -547,16 +722,21 @@ impl ReadingEngine {
             if let Some(ref r) = verdict.refused {
                 review_reason = r.clone();
             }
+            trace.path = Some(decision.path.clone());
+            trace.refused = verdict.refused.clone();
 
             // If picture-alone / tiebreak requires OCR confirmation, run full-card OCR once and verify
             if verdict.needs_ocr {
                 if let Some(ref card) = chosen_card {
+                    let step = Instant::now();
                     let parsed = get_or_run_full_ocr(
                         &mut full_ocr_cache,
                         &work_rgb,
                         ocr,
                         &mut provider_used,
                     );
+                    trace.ms.ocr += step.elapsed().as_millis() as u64;
+                    trace.ocr = Some(TraceOcr::of(parsed.as_ref()));
                     let facts = build_ocr_confirm_facts(
                         parsed.as_ref(),
                         card,
@@ -564,10 +744,14 @@ impl ReadingEngine {
                         &strip_read,
                     );
                     let conf = confirm_by_ocr(&facts, decision.lead, LEAD_WAIVES_NAME);
+                    if let Some(o) = trace.ocr.as_mut() {
+                        o.confirmed = Some(conf.accepted);
+                    }
                     if conf.accepted {
                         verdict.accepted = true;
                         verdict.needs_ocr = false;
                     } else if let Some(r) = conf.refused {
+                        trace.refused = Some(r.clone());
                         review_reason = r;
                     }
                 }
@@ -604,11 +788,21 @@ impl ReadingEngine {
 
         // 4. Full-card OCR fallback (cross-checked against ImageIndex when present)
         if ocr_available {
+            let step = Instant::now();
             let parsed_opt =
                 get_or_run_full_ocr(&mut full_ocr_cache, &work_rgb, ocr, &mut provider_used)
                     .clone();
+            trace.ms.ocr += step.elapsed().as_millis() as u64;
+            trace.ocr = Some(TraceOcr::of(parsed_opt.as_ref()));
             if let Some(ref parsed) = parsed_opt {
                 let candidate = resolve_ocr_card(parsed, cards_db);
+                if let Some(o) = trace.ocr.as_mut() {
+                    o.printing = candidate.as_ref().map(|c| c.id.clone());
+                }
+                if candidate.is_none() && !parsed.name.trim().is_empty() && review_reason == "No card matched" {
+                    review_reason =
+                        "printing not confirmed (the name was read without a collector number naming one printing)".into();
+                }
                 if let Some(card) = candidate {
                     let mut rejected_by_picture = false;
                     if let (Some(idx), Some(ref search)) = (&snap.image_index, &search_opt) {
@@ -626,6 +820,9 @@ impl ReadingEngine {
                                         || name_only_partly_read(&parsed.name, &card)
                                     {
                                         rejected_by_picture = true;
+                                        if let Some(o) = trace.ocr.as_mut() {
+                                            o.picture_disagrees = true;
+                                        }
                                         review_reason = if check.same_card {
                                             "picture_contradicts_printing".into()
                                         } else {
@@ -891,7 +1088,9 @@ impl ReadingEngine {
             .collect()
     }
 
-    fn append_log(&self, outcome: &ReadOutcome) {
+    /// Append one line to the reading log (`data/logs/reading.jsonl`, renamed to `.jsonl.1` past its
+    /// limit), with the time it was written (`ts`) put first.
+    pub fn append_record(&self, record: &Value) {
         let _guard = self.log_lock.lock().unwrap();
         if let Some(parent) = self.log_path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -906,60 +1105,16 @@ impl ReadingEngine {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let line: Value = match outcome {
-            ReadOutcome::CardBack {
-                similarity,
-                elapsed_ms,
-            } => json!({
-                "ts": ts,
-                "kind": "card_back",
-                "similarity": similarity,
-                "elapsed_ms": elapsed_ms,
-            }),
-            ReadOutcome::Matched {
-                card,
-                finish,
-                finish_source,
-                reader,
-                similarity,
-                lead,
-                rotated,
-                elapsed_ms,
-                ..
-            } => json!({
-                "ts": ts,
-                "kind": "matched",
-                "reader": reader,
-                "printing_id": card.id,
-                "name": card.name,
-                "set": card.set_code,
-                "number": card.collector_number,
-                "finish": finish,
-                "finish_source": finish_source,
-                "similarity": similarity,
-                "lead": lead,
-                "rotated": rotated,
-                "elapsed_ms": elapsed_ms,
-            }),
-            ReadOutcome::Review {
-                reason,
-                ocr_name,
-                ocr_set,
-                ocr_number,
-                rotated,
-                elapsed_ms,
-                ..
-            } => json!({
-                "ts": ts,
-                "kind": "review",
-                "reason": reason,
-                "ocr_name": ocr_name,
-                "ocr_set": ocr_set,
-                "ocr_number": ocr_number,
-                "rotated": rotated,
-                "elapsed_ms": elapsed_ms,
-            }),
-        };
+        let mut line = serde_json::Map::new();
+        line.insert("ts".into(), json!(ts));
+        if let Some(obj) = record.as_object() {
+            for (k, v) in obj {
+                if k != "ts" {
+                    line.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let line = Value::Object(line);
         if let Ok(mut f) = OpenOptions::new()
             .create(true)
             .append(true)

@@ -431,6 +431,74 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
         assert_eq!(bob_col["stats"]["total_cards"], 0);
     }
 
+    // The reading log: each capture's reading with what became of the card and what each step saw;
+    // a review settled by hand as a pick that names the same capture
+    let log_path = dir.join("logs").join("reading.jsonl");
+    let log_lines = || -> Vec<Value> {
+        std::fs::read_to_string(&log_path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    };
+    let first = log_lines().into_iter().next().expect("the capture's reading is logged");
+    assert_eq!(first["station"], "alice-cam");
+    assert!(first["capture_id"].as_str().is_some_and(|c| !c.is_empty()));
+    assert!(first["ts"].as_u64().is_some() && first["elapsed_ms"].as_u64().is_some());
+    assert!(first["ms"]["picture"].as_u64().is_some() && first["candidates"].is_array());
+    if has_real_card {
+        assert_eq!(first["outcome"], "staged");
+        assert_eq!(first["kind"], "matched");
+        assert_eq!(first["ocr"]["number"], "0208");
+    }
+    let blank = {
+        let img = image::RgbImage::from_pixel(63, 88, image::Rgb([128, 128, 128]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut buf, image::ImageFormat::Jpeg).unwrap();
+        buf.into_inner()
+    };
+    let form_blank = Form::new()
+        .part("image", Part::bytes(blank).file_name("blank.jpg").mime_str("image/jpeg").unwrap())
+        .text("mode", "auto")
+        .text("capture_id", "cap004");
+    let up_blank: Value = http
+        .post(format!("{base}/api/stations/alice-cam/captures"))
+        .header("X-Station-Token", &raw_alice_tok)
+        .multipart(form_blank)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let review_id = up_blank["review_item"]["id"].as_i64().expect("a blank picture goes to review");
+    let read_row = log_lines().pop().unwrap();
+    assert_eq!((read_row["outcome"].as_str(), read_row["kind"].as_str()), (Some("review"), Some("review")));
+    assert!(read_row["reason"].as_str().is_some_and(|r| !r.is_empty()));
+    let approve = http
+        .post(format!("{base}/api/review/{review_id}/approve"))
+        .header("cookie", &alice_ck)
+        .json(&json!({ "card_id": "ltr-208" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approve.status(), 200);
+    let mut pick = None;
+    for _ in 0..50 {
+        pick = log_lines().into_iter().find(|v| v["kind"] == "review_pick");
+        if pick.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let pick = pick.expect("the review pick is logged");
+    assert_eq!(pick["capture_id"], read_row["capture_id"]);
+    assert_eq!(pick["picked"], "ltr-208");
+    assert!(pick["candidates"].is_array() && pick.get("rank").is_some());
+    // A pick is not a reading: the reading figures count the two captures only
+    let telemetry = state.reading.recent_telemetry(200);
+    assert_eq!(telemetry.total_reads, 2);
+
     // 4. Shared station rejects upload when unclaimed (409), then routes to Bob after Bob claims it
     let form_unclaimed = Form::new()
         .part("image", Part::bytes(card_bytes.clone()).file_name("c2.jpg").mime_str("image/jpeg").unwrap())

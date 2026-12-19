@@ -56,6 +56,7 @@ compare database rows, quantities, scans and batches before and after, not the p
 | RD-09 | P1 | Undo of an approval: merged into an existing entry; the entry lowered since; added from the scanned cards since; twice | Only its copies go, the item back with its id, capture and reason; 409 / 409 / 400, nothing changed | Auto `collection_review_share_stations` |
 | RD-10 | P2 | Search by treatment and collector number (leading zeros); an unknown treatment; card data without the columns | The printings with it; 400; "update the card data", never every card | Auto `collection_review_share_stations` |
 | RD-11 | P0 | The full-card OCR reads a name with no number, a set but no number, a misread set, the year as the number, another card's set + number, a number two printings share | Added only when the name and the collector number name one printing (set misread: by name + number); otherwise review, never a wrong printing | Auto `engine::ocr_read_tests`; measured on 400 collection photos (11 wrong printings before, 0 after) |
+| RD-12 | P1 | The reading log: a capture added, one left to review (a blank picture, an unread finish), a duplicate skipped; the review approved | Each a line with outcome, station, capture id, reason, candidates, collector line, path, guard, OCR, ms; the approval a `review_pick` with the same capture id and the rank; a pick is not counted as a reading | Auto `station_hub_and_ocr` |
 
 ## 4. Collection
 
