@@ -143,7 +143,7 @@ These were spot-checked, not exhaustively compared:
 
 - ✔ (Phase 11) **Splitting an entry** (`update_card(split_quantity)`): some copies take a new condition / finish / location / printing. **And merging on a single edit:** Rust refused (409) an edit that made an entry the same as another; the bulk edit merged but its cascade **dropped the merged copies' scans and batches**. Both now go through `CollectionDb::move_copies`.
 - ✔ (Phase 11) **Build stamp:** every start logs which build it is; the support file and crash log name it (`card-log`, `CARD_BUILD`).
-- **The review workspace** (legacy 2026-11-26): Rust's review shows the first item only, with search, the picture's candidates, rotate and finish. Missing: the thumbnail strip and Prev / Next, the zoomed collector line and ★ / • crop, keyboard shortcuts (`←` `→` `1`–`5` `F` `R` `Z` `Ctrl+Enter`), several finishes at once, the search's Treatment filter and *All printings*, an Undo that puts the review item back. **[read]** Plan Phase 13.
+- **The review workspace** (legacy 2026-11-26): Rust's review shows the first item only, with search, the picture's candidates, rotate and finish. Missing: the thumbnail strip and Prev / Next, the zoomed collector line and ★ / • crop, keyboard shortcuts (`←` `→` `1`–`5` `F` `R` `Z` `Ctrl+Enter`), several finishes at once, the search's Treatment filter and *All printings*, an Undo that puts the review item back. **[read]** Plan Phase 13. **Done (Phase 13).**
 - ✔ (2026-12-18) **`Secure` session cookie** over HTTPS (behind a proxy that says so); plain HTTP unchanged.
 - **Login back-off:** in the code, no test. **[read]**
 - **`reading_report` / `printing_check_report`:** not ported (the reading log is written; nothing sums it up).

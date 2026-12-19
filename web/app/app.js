@@ -2146,8 +2146,7 @@ const SCAN = {
   },
   rightPanel: 'tray', // 'tray' | 'review'
   rotation: 0,
-  reviewPhotoRot: 0,
-  selectedCandidate: null,
+  reviewUndo: null, // the latest review approval's card, while it can be undone
 };
 
 /* Web Audio API scan chimes (zero external files needed) */
@@ -2475,6 +2474,7 @@ async function refreshScannedNotice() {
     const res = await api('/api/scan/state');
     SCAN.tray = res.tray || [];
     SCAN.review = res.review || [];
+    SCAN.reviewUndo = res.review_undo || null;
     SCAN.aiSearch = !!res.ai_search;
     SCAN.stagedCopies = Number(res.staged_copies || 0);
     if (res.prefs) SCAN.prefs = res.prefs;
@@ -2501,6 +2501,7 @@ async function loadScanState() {
     const res = await api('/api/scan/state');
     SCAN.tray = res.tray || [];
     SCAN.review = res.review || [];
+    SCAN.reviewUndo = res.review_undo || null;
     SCAN.aiSearch = !!res.ai_search;
     SCAN.stagedCopies = Number(res.staged_copies || 0);
     if (res.prefs) SCAN.prefs = res.prefs;
@@ -2938,152 +2939,474 @@ $('btn-tray-clear').onclick = async () => {
   loadScanState();
 };
 
+/* ---- Review workspace (legacy review desk, Phase 13) ----
+   The queue as a strip of thumbnails; Prev / Next move without deleting; the item's reason;
+   the capture with a zoom of its collector line (★ foil / • non-foil marker); the picture's
+   candidates (1-5) and a search (name, set, number, treatment, All printings); a quantity per
+   finish; Undo of the latest approval. A scan arriving re-draws only the strip: what was typed
+   and picked stays. */
+const REV = {
+  id: null,          // the item shown
+  index: 0,          // its place, to stay there when it goes
+  rot: 0,            // 0 or 180
+  card: null,        // the printing picked
+  qty: {},           // finish -> quantity
+  visual: [],        // the picture's candidates
+  treatments: null,  // the Treatment filter's choices (loaded once)
+  keys: false,       // the keyboard listener is registered
+};
+
+function reviewReasonInfo(reason) {
+  const raw = (reason || '').toLowerCase();
+  if (raw.includes('finish')) return { label: 'Check the finish (foil ★ / non-foil • not read)', cls: 'warn' };
+  if (raw.includes('sent back')) return { label: reason, cls: 'info' };
+  if (raw.includes('duplicate') || raw.includes('double')) return { label: reason, cls: 'warn' };
+  if (raw.includes('no card') || raw.includes('not read') || raw.includes('not found') || raw.includes('unidentified')) return { label: reason || 'Not identified', cls: 'err' };
+  return { label: reason || 'To check', cls: '' };
+}
+
+function reviewCaptureUrl(item) {
+  return `/api/collection/captures/${encodeURIComponent(item.capture_file)}`;
+}
+
+function cardFinishKeys(card) {
+  const list = (card && card.finishes && card.finishes.length ? card.finishes : ['nonfoil', 'foil'])
+    .map((f) => (f === 'nonfoil' ? 'regular' : f))
+    .filter((f) => ['regular', 'foil', 'etched'].includes(f));
+  return list.length ? list : ['regular'];
+}
+const FINISH_LABEL = { regular: 'Non-foil', foil: 'Foil', etched: 'Etched' };
+
+function reviewCurrent() {
+  return SCAN.review.find((r) => r.id === REV.id) || null;
+}
+
 function renderReviewWorkspace() {
   const ws = $('review-workspace');
+  if (!ws) return;
   if (!SCAN.review.length) {
-    ws.innerHTML = '<div class="empty-state">Review queue is empty — all scans matched!</div>';
+    REV.id = null;
+    ws.dataset.item = '';
+    ws.innerHTML = `<div class="empty-state">Review queue is empty — all scans matched!
+      ${SCAN.reviewUndo ? `<div style="margin-top:0.6rem"><button class="sm" id="rev-undo">Undo: ${esc(SCAN.reviewUndo)}</button></div>` : ''}</div>`;
+    if ($('rev-undo')) $('rev-undo').onclick = undoReviewApproval;
     return;
   }
-  const cur = SCAN.review[0];
-  SCAN.reviewPhotoRot = 0;
-  SCAN.selectedCandidate = null;
-  const initialQuery = cur.ocr_name || '';
+  // The item shown stays shown (a new scan only adds a thumbnail); gone, the one now in its place
+  if (!reviewCurrent()) {
+    const at = Math.min(REV.index, SCAN.review.length - 1);
+    openReviewItem(SCAN.review[Math.max(0, at)].id);
+    return;
+  }
+  if (ws.dataset.item !== String(REV.id)) {
+    openReviewItem(REV.id);
+    return;
+  }
+  renderReviewStrip();
+}
 
+function renderReviewStrip() {
+  const strip = $('rev-strip');
+  if (!strip) return;
+  REV.index = SCAN.review.findIndex((r) => r.id === REV.id);
+  const max = 80;
+  const start = Math.max(0, Math.min(REV.index - 10, SCAN.review.length - max));
+  const shown = SCAN.review.slice(start, start + max);
+  strip.innerHTML = shown.map((q, k) => {
+    const n = start + k + 1;
+    const info = reviewReasonInfo(q.reason);
+    const title = `#${n}: ${q.ocr_name || 'not read'} — ${q.reason || ''}`;
+    return `<button type="button" class="rev-thumb${q.id === REV.id ? ' current' : ''}" data-rev="${q.id}" title="${esc(title)}">
+        <img src="${reviewCaptureUrl(q)}" alt="" loading="lazy">
+        <span class="rev-thumb-n">${n}</span><span class="rev-dot ${info.cls}"></span></button>`;
+  }).join('') + (SCAN.review.length > start + max ? `<span class="muted rev-more">+${SCAN.review.length - start - max} more</span>` : '');
+  strip.querySelectorAll('[data-rev]').forEach((b) => { b.onclick = () => openReviewItem(Number(b.dataset.rev)); });
+  const cur = strip.querySelector('.rev-thumb.current');
+  if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  $('rev-pos').textContent = `${REV.index + 1} of ${SCAN.review.length}`;
+  $('rev-prev').disabled = $('rev-next').disabled = SCAN.review.length < 2;
+  const undo = $('rev-undo');
+  undo.hidden = !SCAN.reviewUndo;
+  undo.textContent = SCAN.reviewUndo ? `Undo: ${SCAN.reviewUndo}` : 'Undo';
+}
+
+function stepReview(delta) {
+  if (SCAN.review.length < 2) return;
+  const i = SCAN.review.findIndex((r) => r.id === REV.id);
+  const next = SCAN.review[(i + delta + SCAN.review.length) % SCAN.review.length];
+  openReviewItem(next.id);
+}
+
+async function loadTreatments() {
+  if (REV.treatments) return REV.treatments;
+  try { REV.treatments = (await api('/api/cards/treatments')).treatments || []; } catch { REV.treatments = []; }
+  return REV.treatments;
+}
+
+function openReviewItem(id) {
+  const cur = SCAN.review.find((r) => r.id === id);
+  if (!cur) return;
+  REV.id = id;
+  REV.index = SCAN.review.indexOf(cur);
+  REV.rot = 0;
+  REV.card = null;
+  REV.qty = {};
+  REV.visual = [];
+  const ws = $('review-workspace');
+  ws.dataset.item = String(id);
+  const info = reviewReasonInfo(cur.reason);
+  const marker = cur.ocr_foil === 'foil' ? '★ foil' : cur.ocr_foil === 'regular' ? '• non-foil' : 'not read';
+  const read = [cur.ocr_name || 'no name', cur.ocr_set ? cur.ocr_set.toUpperCase() : '', cur.ocr_number ? '#' + cur.ocr_number : ''].filter(Boolean).join(' · ');
+  const created = (cur.created_at || '').replace('T', ' ').slice(0, 19);
   ws.innerHTML = `
     <div class="review-workspace">
-      <div class="row-between">
-        <span class="pill warn">1 of ${SCAN.review.length} pending</span>
-        <span class="muted">${esc(cur.reason)}${cur.ocr_set ? ` · OCR: ${esc(cur.ocr_set)} #${esc(cur.ocr_number)}` : ''}</span>
-      </div>
-      <div class="review-photo-box">
-        <img id="rev-photo" src="/api/collection/captures/${encodeURIComponent(cur.capture_file)}" alt="Captured card">
-        <div class="row">
-          <button class="sm" id="rev-rot">Rotate Photo 90&deg;</button>
-          <button class="sm danger" id="rev-discard">Discard &amp; Next</button>
+      <div class="rev-strip" id="rev-strip"></div>
+      <div class="row-between rev-head">
+        <div class="row" style="gap:0.3rem">
+          <button class="sm" id="rev-prev" title="Previous item, without deleting (←)">&lsaquo;</button>
+          <span class="pill" id="rev-pos"></span>
+          <button class="sm" id="rev-next" title="Next item, without deleting (→)">&rsaquo;</button>
+        </div>
+        <div class="row" style="gap:0.3rem">
+          <button class="sm" id="rev-undo" hidden title="Take back the latest approval and review that card again">Undo</button>
+          <button class="sm danger" id="rev-discard" title="Remove this capture from the queue without adding it">Delete</button>
         </div>
       </div>
-      <div class="row">
-        <input id="rev-q" value="${esc(initialQuery)}" placeholder="Search Scryfall card name..." style="flex:1">
-        <input id="rev-set" value="${esc(cur.ocr_set || '')}" placeholder="Set" style="width:76px">
+      <div class="rev-reason ${info.cls}">${esc(info.label)}</div>
+      <div class="rev-body">
+        <div class="rev-photo-col">
+          <div class="rev-photo-wrap"><img id="rev-photo" src="${reviewCaptureUrl(cur)}" alt="Captured card" title="Zoom (Z)"></div>
+          <div class="row" style="gap:0.3rem">
+            <button class="sm" id="rev-rot" title="Rotate 180° (R)">Rotate 180°</button>
+            <button class="sm" id="rev-zoom" title="Full size (Z)">Zoom</button>
+          </div>
+          <div class="muted rev-label">Collector line &amp; ★/• marker</div>
+          <div class="rev-corner" id="rev-corner" title="The capture's collector line, enlarged (click: full size)" style="background-image:url('${reviewCaptureUrl(cur)}')"></div>
+        </div>
+        <div class="rev-side">
+          <div class="muted rev-label">Read</div>
+          <div class="rev-read">${esc(read)}</div>
+          <div class="muted" style="font-size:0.78rem">Marker: ${esc(marker)}${cur.station_id ? ` · ${esc(cur.station_id)}` : ''}${created ? ` · ${esc(created)}` : ''}</div>
+          ${cur.ocr_foil !== 'foil' && cur.ocr_foil !== 'regular' ? '<div class="rev-hint">The foil marker was not read: check the finish before adding.</div>' : ''}
+          <div class="muted rev-label" style="margin-top:0.45rem">The picture looks like <span class="kbd">1</span>–<span class="kbd">5</span></div>
+          <div class="review-candidates rev-visual" id="rev-visual"><div class="muted">Looking…</div></div>
+        </div>
+      </div>
+      <div class="rev-search">
+        <input id="rev-q" value="${esc(cur.ocr_name || '')}" placeholder="Card name">
+        <input id="rev-set" value="${esc(cur.ocr_set || '')}" placeholder="Set" maxlength="6">
+        <input id="rev-num" value="${esc(cur.ocr_number || '')}" placeholder="No.">
+        <select id="rev-treat" title="Treatment"><option value="">Any treatment</option></select>
         <button class="sm primary" id="rev-search-go">Search</button>
+        <button class="sm" id="rev-all" title="Every printing of this card name">All printings</button>
         ${SCAN.aiSearch ? '<button class="sm" id="rev-ai" title="Send this picture to the AI provider chosen in Settings and show its guess">Search with AI</button>' : ''}
       </div>
-      <div class="review-candidates" id="rev-cands"><div class="muted">Searching Scryfall...</div></div>
-      <div class="row">
-        <select id="rev-finish">
-          <option value="regular" ${cur.ocr_foil !== 'foil' ? 'selected' : ''}>Regular</option>
-          <option value="foil" ${cur.ocr_foil === 'foil' ? 'selected' : ''}>Foil</option>
-          <option value="etched">Etched</option>
-        </select>
-        <select id="rev-cond"><option>Near Mint</option><option>Lightly Played</option><option>Moderately Played</option><option>Heavily Played</option></select>
-        <input id="rev-loc" value="${esc(SCAN.prefs.default_location || '')}" placeholder="Location" style="width:130px">
-        <button class="primary" id="rev-approve" disabled>Approve &amp; Next</button>
+      <div class="review-candidates" id="rev-cands"></div>
+      <div class="rev-pick" id="rev-pick"><div class="muted">Pick a card above.</div></div>
+      <div class="row rev-add">
+        <select id="rev-cond">${['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged']
+          .map((c) => `<option ${c === (SCAN.prefs.default_condition || 'Near Mint') ? 'selected' : ''}>${c}</option>`).join('')}</select>
+        <input id="rev-loc" value="${esc(SCAN.prefs.default_location || '')}" placeholder="Location" style="width:120px">
+        <button class="primary" id="rev-approve" disabled title="Add, then the next item (Ctrl+Enter)">${SCAN.prefs.staging_mode ? 'Add to Scanned' : 'Add to Collection'} &amp; Next</button>
       </div>
+      <div class="muted rev-keys"><span class="kbd">←</span><span class="kbd">→</span> item · <span class="kbd">1</span>–<span class="kbd">5</span> candidate · <span class="kbd">F</span> finish · <span class="kbd">R</span> rotate · <span class="kbd">Z</span> zoom · <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> add</div>
     </div>`;
+  renderReviewStrip();
+  ensureReviewKeys();
+  loadTreatments().then((list) => {
+    const sel = $('rev-treat');
+    if (!sel || REV.id !== id) return;
+    sel.innerHTML = '<option value="">Any treatment</option>' + list.map((t) => `<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('');
+  });
 
-  $('rev-rot').onclick = () => {
-    SCAN.reviewPhotoRot = (SCAN.reviewPhotoRot + 90) % 360;
-    $('rev-photo').style.transform = `rotate(${SCAN.reviewPhotoRot}deg)`;
-  };
+  $('rev-prev').onclick = () => stepReview(-1);
+  $('rev-next').onclick = () => stepReview(1);
+  $('rev-undo').onclick = undoReviewApproval;
+  $('rev-rot').onclick = rotateReview;
+  $('rev-zoom').onclick = zoomReview;
+  $('rev-photo').onclick = zoomReview;
+  $('rev-corner').onclick = zoomReview;
   $('rev-discard').onclick = async () => {
-    await api('/api/review/' + cur.id, { method: 'DELETE' });
-    toast('Discarded capture');
-    loadScanState();
+    try {
+      await api('/api/review/' + cur.id, { method: 'DELETE' });
+      toast('Capture deleted');
+      await loadScanState();
+    } catch (e) { toast(e.message, true); }
   };
+  $('rev-search-go').onclick = () => runReviewSearch();
+  $('rev-all').onclick = () => reviewAllPrintings();
+  ['rev-q', 'rev-set', 'rev-num'].forEach((k) => { $(k).onkeydown = (e) => { if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) runReviewSearch(); }; });
+  $('rev-treat').onchange = () => runReviewSearch();
+  $('rev-approve').onclick = approveReview;
+  if ($('rev-ai')) $('rev-ai').onclick = () => reviewAskAi(cur);
 
-  const renderCandList = (cards, labelPrefix = '') => {
-    const box = $('rev-cands');
-    if (!cards.length) { box.innerHTML = '<div class="muted">No matching cards found — try searching by card name.</div>'; return; }
-    box.innerHTML = '';
-    cards.forEach((c, idx) => {
-      const d = document.createElement('div');
-      d.className = 'review-cand' + (idx === 0 ? ' active' : '');
-      if (idx === 0) { SCAN.selectedCandidate = c; $('rev-approve').disabled = false; }
-      const simTag = typeof c.similarity === 'number' ? ` · ${Math.round(c.similarity * 100)}%` : '';
-      const priceTag = c.price_usd != null ? ` · ${fmtMoney(c.price_usd)}` : '';
-      d.innerHTML = `${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : ''}
-        <div class="rc-name" title="${esc(c.name)}">${esc(c.name)}</div>
-        <div class="rc-sub">${esc(labelPrefix)}${esc((c.set_code || '').toUpperCase())} #${esc(c.collector_number)}${simTag}${priceTag}</div>`;
-      d.onclick = () => {
-        SCAN.selectedCandidate = c;
-        $('rev-approve').disabled = false;
-        box.querySelectorAll('.review-cand').forEach((x) => x.classList.remove('active'));
-        d.classList.add('active');
-      };
-      box.appendChild(d);
-    });
-  };
+  // The picture's candidates first; a search with what was read beside them
+  (async () => {
+    let vis = [];
+    try { vis = (await api(`/api/review/${id}/candidates`)).candidates || []; } catch { /* no image index */ }
+    if (REV.id !== id) return;
+    REV.visual = vis.slice(0, 5);
+    renderCandTiles('rev-visual', REV.visual, true);
+    if (!REV.card && REV.visual.length) pickReviewCard(REV.visual[0]);
+  })();
+  if (cur.ocr_name || cur.ocr_set) runReviewSearch();
+  else $('rev-cands').innerHTML = '<div class="muted">Nothing was read: search by name, or set and number.</div>';
+}
 
-  const runRevSearch = async () => {
-    const q = $('rev-q').value.trim();
-    const set = $('rev-set').value.trim();
-    if (!q && !set) { $('rev-cands').innerHTML = '<div class="muted">Type a card name or set code to search.</div>'; return; }
-    $('rev-cands').innerHTML = '<div class="muted">Searching...</div>';
-    const res = await api(`/api/cards/search?q=${encodeURIComponent(q)}&set=${encodeURIComponent(set)}&limit=24`);
-    renderCandList(res.cards || []);
-  };
-  $('rev-search-go').onclick = runRevSearch;
-  if ($('rev-ai')) {
-    $('rev-ai').onclick = async () => {
-      const btn = $('rev-ai');
-      btn.disabled = true;
-      $('rev-cands').innerHTML = '<div class="muted">Asking the AI...</div>';
-      try {
-        const res = await api(`/api/review/${cur.id}/ai`, { method: 'POST', body: '{}' });
-        const g = res.guess || {};
-        if (g.name) $('rev-q').value = g.name;
-        if (g.set_code) $('rev-set').value = g.set_code;
-        if (g.foil) $('rev-finish').value = 'foil';
-        if (res.card) {
-          renderCandList([res.card], 'AI · ');
-          if (res.disagrees != null) {
-            $('rev-cands').insertAdjacentHTML('beforeend', '<div class="muted" style="font-size:0.8rem">The picture index sees a different card: check before approving.</div>');
-          }
-        } else if (g.name || g.set_code) {
-          toast(`The AI says "${g.name || '?'}"${g.set_code ? ` (${g.set_code} #${g.collector_number || '?'})` : ''}: not found as such, searching`);
-          await runRevSearch();
-        } else {
-          $('rev-cands').innerHTML = '<div class="muted">The AI could not name this card.</div>';
-        }
-      } catch (e) {
-        $('rev-cands').innerHTML = `<div class="muted">${esc(e.message)}</div>`;
-      } finally { btn.disabled = false; }
-    };
+function renderCandTiles(boxId, cards, numbered, labelPrefix = '') {
+  const box = $(boxId);
+  if (!box) return;
+  if (!cards.length) {
+    box.innerHTML = `<div class="muted">${numbered ? 'No picture match (no image index, or nothing close).' : 'No card found: try another name, set or number.'}</div>`;
+    return;
   }
-  $('rev-q').onkeydown = (e) => { if (e.key === 'Enter') runRevSearch(); };
-  $('rev-set').onkeydown = (e) => { if (e.key === 'Enter') runRevSearch(); };
+  box.innerHTML = '';
+  cards.forEach((c, idx) => {
+    const d = document.createElement('div');
+    d.className = 'review-cand' + (REV.card && REV.card.id === c.id ? ' active' : '');
+    d.dataset.card = c.id;
+    const sim = typeof c.similarity === 'number' ? ` · ${Math.round(c.similarity * 100)}%` : '';
+    const tags = (c.treatments || []).map((t) => `<span class="rev-tag">${esc(t)}</span>`).join('');
+    d.innerHTML = `${numbered ? `<span class="rev-cand-n">${idx + 1}</span>` : ''}${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : ''}
+      <div class="rc-name" title="${esc(c.name)}">${esc(c.name)}</div>
+      <div class="rc-sub">${esc(labelPrefix)}${esc((c.set_code || '').toUpperCase())} #${esc(c.collector_number)}${sim}</div>${tags ? `<div class="rev-tags">${tags}</div>` : ''}`;
+    d.onclick = () => pickReviewCard(c);
+    box.appendChild(d);
+  });
+}
 
-  $('rev-approve').onclick = async () => {
-    if (!SCAN.selectedCandidate) return;
-    await api(`/api/review/${cur.id}/approve`, {
+function pickReviewCard(card) {
+  const cur = reviewCurrent();
+  if (!cur) return;
+  REV.card = card;
+  document.querySelectorAll('#review-workspace .review-cand').forEach((x) => x.classList.toggle('active', x.dataset.card === card.id));
+  const keys = cardFinishKeys(card);
+  // One copy, in the finish the marker read when the printing has it
+  const read = cur.ocr_foil === 'foil' ? 'foil' : 'regular';
+  const start = keys.includes(read) ? read : keys[0];
+  REV.qty = {};
+  keys.forEach((k) => { REV.qty[k] = k === start ? 1 : 0; });
+  renderReviewPick();
+}
+
+function renderReviewPick() {
+  const box = $('rev-pick');
+  const c = REV.card;
+  if (!box || !c) return;
+  const keys = Object.keys(REV.qty);
+  const price = (k) => (k === 'foil' ? c.price_usd_foil : k === 'etched' ? c.price_usd_etched : c.price_usd);
+  box.innerHTML = `
+    <div class="rev-pick-head"><strong>${esc(c.name)}</strong> <span class="muted">${esc((c.set_code || '').toUpperCase())} #${esc(c.collector_number)} · ${esc(c.set_name || '')}</span>
+      ${(c.treatments || []).map((t) => `<span class="rev-tag">${esc(t)}</span>`).join('')}</div>
+    <div class="rev-qty-grid">${keys.map((k) => `
+      <div class="rev-qty ${k}${REV.qty[k] > 0 ? ' on' : ''}">
+        <button type="button" class="rev-qty-pick" data-one="${k}" title="One ${FINISH_LABEL[k]} copy only (F switches)">${k === 'foil' ? '★' : k === 'etched' ? '◆' : '•'} ${FINISH_LABEL[k]}${price(k) != null ? ` <span class="muted">${fmtMoney(price(k))}</span>` : ''}</button>
+        <div class="rev-stepper">
+          <button type="button" class="sm" data-dec="${k}" aria-label="One fewer">−</button>
+          <input type="number" min="0" max="999" value="${REV.qty[k]}" data-qty="${k}" aria-label="${FINISH_LABEL[k]} quantity">
+          <button type="button" class="sm" data-inc="${k}" aria-label="One more">+</button>
+        </div>
+      </div>`).join('')}</div>`;
+  box.querySelectorAll('[data-one]').forEach((b) => { b.onclick = () => pickSingleFinish(b.dataset.one); });
+  box.querySelectorAll('[data-dec]').forEach((b) => { b.onclick = () => setFinishQty(b.dataset.dec, REV.qty[b.dataset.dec] - 1); });
+  box.querySelectorAll('[data-inc]').forEach((b) => { b.onclick = () => setFinishQty(b.dataset.inc, REV.qty[b.dataset.inc] + 1); });
+  box.querySelectorAll('[data-qty]').forEach((i) => { i.onchange = () => setFinishQty(i.dataset.qty, parseInt(i.value, 10) || 0); });
+  updateApproveButton();
+}
+
+function setFinishQty(k, n) {
+  REV.qty[k] = Math.max(0, Math.min(999, n));
+  renderReviewPick();
+}
+
+function pickSingleFinish(k) {
+  Object.keys(REV.qty).forEach((f) => { REV.qty[f] = f === k ? 1 : 0; });
+  renderReviewPick();
+}
+
+function updateApproveButton() {
+  const total = Object.values(REV.qty).reduce((a, n) => a + n, 0);
+  $('rev-approve').disabled = !REV.card || total < 1;
+}
+
+async function runReviewSearch() {
+  const id = REV.id;
+  const q = $('rev-q').value.trim();
+  const set = $('rev-set').value.trim();
+  const num = $('rev-num').value.trim();
+  const treat = $('rev-treat').value;
+  if (!q && !set) { $('rev-cands').innerHTML = '<div class="muted">Type a card name, or a set (and number).</div>'; return; }
+  $('rev-cands').innerHTML = '<div class="muted">Searching…</div>';
+  const p = new URLSearchParams({ q, set, limit: '24' });
+  if (num && set) p.set('number', num);
+  if (treat) p.set('treatment', treat);
+  try {
+    let cards = (await api('/api/cards/search?' + p)).cards || [];
+    // A misread number: the name and set alone
+    if (!cards.length && num && set && !treat) {
+      p.delete('number');
+      cards = (await api('/api/cards/search?' + p)).cards || [];
+    }
+    if (REV.id !== id) return;
+    renderCandTiles('rev-cands', cards, false);
+    if (!REV.card && cards.length) pickReviewCard(cards[0]);
+  } catch (e) {
+    if (REV.id === id) $('rev-cands').innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+  }
+}
+
+async function reviewAllPrintings() {
+  const id = REV.id;
+  const name = (REV.card && REV.card.name) || $('rev-q').value.trim();
+  if (!name) { toast('Pick a card or type its name first', true); return; }
+  $('rev-cands').innerHTML = '<div class="muted">Every printing…</div>';
+  try {
+    const res = await api(`/api/cards/printings?name=${encodeURIComponent(name)}&limit=200`);
+    if (REV.id !== id) return;
+    const treat = $('rev-treat').value;
+    const label = treat && REV.treatments ? (REV.treatments.find((t) => t.key === treat) || {}).label : '';
+    let cards = res.cards || [];
+    if (label) cards = cards.filter((c) => (c.treatments || []).includes(label) || (treat === 'regular' && !(c.treatments || []).length));
+    renderCandTiles('rev-cands', cards, false);
+    if (!cards.length) $('rev-cands').innerHTML = `<div class="muted">No printing named “${esc(name)}”${label ? ` with ${esc(label)}` : ''}.</div>`;
+  } catch (e) {
+    if (REV.id === id) $('rev-cands').innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+  }
+}
+
+async function reviewAskAi(cur) {
+  const btn = $('rev-ai');
+  btn.disabled = true;
+  $('rev-cands').innerHTML = '<div class="muted">Asking the AI…</div>';
+  try {
+    const res = await api(`/api/review/${cur.id}/ai`, { method: 'POST', body: '{}' });
+    if (REV.id !== cur.id) return;
+    const g = res.guess || {};
+    if (g.name) $('rev-q').value = g.name;
+    if (g.set_code) $('rev-set').value = g.set_code;
+    if (g.collector_number) $('rev-num').value = g.collector_number;
+    if (res.card) {
+      renderCandTiles('rev-cands', [res.card], false, 'AI · ');
+      pickReviewCard(res.card);
+      if (g.foil && REV.qty.foil !== undefined) pickSingleFinish('foil');
+      if (res.disagrees != null) {
+        $('rev-cands').insertAdjacentHTML('beforeend', '<div class="muted" style="font-size:0.8rem">The picture index sees a different card: check before adding.</div>');
+      }
+    } else if (g.name || g.set_code) {
+      toast(`The AI says "${g.name || '?'}"${g.set_code ? ` (${g.set_code} #${g.collector_number || '?'})` : ''}: not found as such, searching`);
+      await runReviewSearch();
+    } else {
+      $('rev-cands').innerHTML = '<div class="muted">The AI could not name this card.</div>';
+    }
+  } catch (e) {
+    if (REV.id === cur.id) $('rev-cands').innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+  } finally { btn.disabled = false; }
+}
+
+function rotateReview() {
+  REV.rot = REV.rot ? 0 : 180;
+  $('rev-photo').style.transform = REV.rot ? 'rotate(180deg)' : '';
+  // Upside down, the collector line is at the top right: the zoom follows it
+  $('rev-corner').classList.toggle('flipped', !!REV.rot);
+}
+
+function zoomReview() {
+  const cur = reviewCurrent();
+  if (!cur) return;
+  if ($('rev-zoom-view')) { closeReviewZoom(); return; }
+  const el = document.createElement('div');
+  el.id = 'rev-zoom-view';
+  el.className = 'rev-zoom-view';
+  el.title = 'Close (Z, Esc or click)';
+  el.innerHTML = `<img src="${reviewCaptureUrl(cur)}" alt="Capture, full size" style="${REV.rot ? 'transform:rotate(180deg)' : ''}">`;
+  el.onclick = closeReviewZoom;
+  document.body.appendChild(el);
+}
+function closeReviewZoom() { const z = $('rev-zoom-view'); if (z) z.remove(); }
+
+async function approveReview() {
+  const cur = reviewCurrent();
+  const card = REV.card;
+  if (!cur || !card) return;
+  const finishes = Object.entries(REV.qty).filter(([, n]) => n > 0).map(([finish, quantity]) => ({ finish, quantity }));
+  if (!finishes.length) return;
+  $('rev-approve').disabled = true;
+  try {
+    const res = await api(`/api/review/${cur.id}/approve`, {
       method: 'POST',
       body: JSON.stringify({
-        card_id: SCAN.selectedCandidate.id,
-        quantity: 1,
-        finish: $('rev-finish').value,
+        card_id: card.id,
+        finishes,
         condition: $('rev-cond').value,
         location: $('rev-loc').value.trim(),
         destination: SCAN.prefs.staging_mode ? 'tray' : 'collection',
       }),
     });
     playTone('ok');
-    toast(`Approved ${SCAN.selectedCandidate.name}`);
+    const copies = finishes.reduce((a, f) => a + f.quantity, 0);
+    toast(`Added ${copies > 1 ? copies + '× ' : ''}${card.name} (Undo above)`);
+    SCAN.reviewUndo = res.review_undo || card.name;
     S.colLoaded = false;
-    loadScanState();
-  };
+    await loadScanState();
+  } catch (e) {
+    toast(e.message, true);
+    updateApproveButton();
+  }
+}
 
-  // Prefer visual image-index candidates immediately; fall back to OCR search if none
-  (async () => {
-    try {
-      const vis = await api(`/api/review/${cur.id}/candidates`);
-      if (vis.candidates && vis.candidates.length) {
-        renderCandList(vis.candidates, 'Match ');
-        return;
+async function undoReviewApproval() {
+  try {
+    const res = await api('/api/review/undo', { method: 'POST', body: '{}' });
+    toast(`Taken back: ${SCAN.reviewUndo || 'the card'} is in the review queue again`);
+    SCAN.reviewUndo = null;
+    S.colLoaded = false;
+    if (res.review_item) REV.id = res.review_item.id;
+    const ws = $('review-workspace');
+    if (ws) ws.dataset.item = '';
+    await loadScanState();
+  } catch (e) {
+    toast(e.message, true);
+    await loadScanState();
+  }
+}
+
+function reviewKeysActive() {
+  return S.activeTab === 'scanner' && SCAN.rightPanel === 'review' && !!reviewCurrent()
+    && !($('modal-root') && $('modal-root').innerHTML.trim());
+}
+
+function ensureReviewKeys() {
+  if (REV.keys) return;
+  REV.keys = true;
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('rev-zoom-view')) { closeReviewZoom(); return; }
+    if (!reviewKeysActive()) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === 'Enter') {
+      e.preventDefault();
+      if (!$('rev-approve').disabled) approveReview();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = document.activeElement ? document.activeElement.tagName : '';
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
+    const k = e.key.toLowerCase();
+    if (k === 'z') { e.preventDefault(); zoomReview(); return; }
+    if ($('rev-zoom-view')) return;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepReview(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); stepReview(1); }
+    else if (k === 'r') { e.preventDefault(); rotateReview(); }
+    else if (k === 'f' && REV.card) {
+      const keys = Object.keys(REV.qty);
+      if (keys.length > 1) {
+        e.preventDefault();
+        const on = keys.findIndex((f) => REV.qty[f] > 0);
+        pickSingleFinish(keys[(on + 1) % keys.length]);
       }
-    } catch { /* ignore */ }
-    if (initialQuery || cur.ocr_set) runRevSearch();
-    else $('rev-cands').innerHTML = '<div class="muted">Type a card name or set code to search.</div>';
-  })();
+    } else if (/^[1-5]$/.test(e.key)) {
+      const c = REV.visual[Number(e.key) - 1];
+      if (c) { e.preventDefault(); pickReviewCard(c); }
+    }
+  });
 }
 
 function connectEvents() {

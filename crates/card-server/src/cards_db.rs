@@ -31,6 +31,51 @@ pub struct CardInfo {
     pub border_color: String,
     pub finishes: Vec<String>,
     pub legalities: HashMap<String, String>,
+    /// What sets this printing apart (Borderless, Showcase, Extended Art, Full Art, Retro
+    /// frame, Etched, Surge Foil...): the card data's frame effects, promo types and so on
+    pub treatments: Vec<String>,
+}
+
+/// The search's Treatment filter: key, label, the card data columns it needs, its SQL.
+pub const TREATMENTS: &[(&str, &str, &[&str], &str)] = &[
+    (
+        "regular",
+        "Regular frame",
+        &["border_color", "full_art", "frame_effects"],
+        "COALESCE(border_color,'') != 'borderless' AND COALESCE(full_art,0) = 0
+         AND COALESCE(frame_effects,'') NOT LIKE '%\"showcase\"%'
+         AND COALESCE(frame_effects,'') NOT LIKE '%\"extendedart\"%'",
+    ),
+    ("borderless", "Borderless", &["border_color"], "border_color = 'borderless'"),
+    ("showcase", "Showcase", &["frame_effects"], "frame_effects LIKE '%\"showcase\"%'"),
+    ("extendedart", "Extended Art", &["frame_effects"], "frame_effects LIKE '%\"extendedart\"%'"),
+    ("fullart", "Full Art", &["full_art"], "full_art = 1"),
+    ("retro", "Retro frame", &["frame"], "frame IN ('1993', '1997')"),
+    ("etched", "Etched", &["finishes"], "finishes LIKE '%\"etched\"%'"),
+    ("surgefoil", "Surge Foil", &["promo_types"], "promo_types LIKE '%\"surgefoil\"%'"),
+];
+
+/// The treatment labels of a printing, from its card data.
+fn treatments_of(frame: &str, border: &str, finishes: &[String], effects: &str, full_art: bool, promos: &str) -> Vec<String> {
+    let list = |raw: &str| -> Vec<String> { serde_json::from_str(raw).unwrap_or_default() };
+    let effects = list(effects);
+    let promos = list(promos);
+    let mut out = Vec::new();
+    let mut push = |cond: bool, label: &str| {
+        if cond {
+            out.push(label.to_string());
+        }
+    };
+    push(border == "borderless", "Borderless");
+    push(effects.iter().any(|e| e == "showcase"), "Showcase");
+    push(effects.iter().any(|e| e == "extendedart"), "Extended Art");
+    push(full_art, "Full Art");
+    push(frame == "1993" || frame == "1997", "Retro frame");
+    push(finishes.iter().any(|f| f == "etched"), "Etched");
+    for (key, label) in [("surgefoil", "Surge Foil"), ("galaxyfoil", "Galaxy Foil"), ("textured", "Textured"), ("serialized", "Serialized")] {
+        push(promos.iter().any(|p| p == key), label);
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -107,7 +152,7 @@ impl CardsDb {
              COALESCE(colors,''), COALESCE(color_identity,''), cmc,
              COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
              COALESCE(image_uri,''), {}, COALESCE(oracle_text,''), COALESCE(released_at,''),
-             {}, {}, {}, {}, {}, {}, {}, {}",
+             {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
             opt("back_image_uri"),
             opt("oracle_id"),
             opt("flavor_name"),
@@ -117,7 +162,22 @@ impl CardsDb {
             opt_num("price_eur"),
             opt_num("price_eur_foil"),
             opt("legalities"),
+            opt("frame_effects"),
+            opt_num("full_art"),
+            opt("promo_types"),
         )
+    }
+
+    /// The card data's columns (the Treatment filter needs some a card data update adds).
+    fn columns(conn: &Connection) -> HashSet<String> {
+        conn.prepare("PRAGMA table_info(cards)")
+            .ok()
+            .and_then(|mut st| {
+                st.query_map([], |r| r.get::<_, String>(1))
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default()
     }
 
     /// Count how many indexed-eligible cards in `cards_database.db` are missing from `index`.
@@ -300,6 +360,78 @@ impl CardsDb {
             .ok()
             .map(|rows| rows.flatten().collect())
             .unwrap_or_default()
+    }
+
+    /// The review's search: a name (or flavor name), a set, a collector number (leading zeros
+    /// ignored) and a treatment, each optional. An unknown treatment, or one this card data
+    /// has no columns for (an older download), is an error, never every card.
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        set_code: Option<&str>,
+        number: Option<&str>,
+        treatment: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CardInfo>, String> {
+        let treatment = treatment.map(str::trim).filter(|t| !t.is_empty());
+        let number = number.map(str::trim).filter(|n| !n.is_empty());
+        if treatment.is_none() && number.is_none() {
+            return Ok(self.search(query, set_code, limit));
+        }
+        let Some(conn) = self.open_ro() else {
+            return Ok(Vec::new());
+        };
+        let mut wheres: Vec<String> = Vec::new();
+        let mut vals: Vec<rusqlite::types::Value> = Vec::new();
+        use rusqlite::types::Value::Text;
+        if let Some(key) = treatment {
+            let (_, label, needs, sql) = TREATMENTS
+                .iter()
+                .find(|t| t.0 == key)
+                .ok_or_else(|| format!("Unknown treatment: {key}"))?;
+            let have = Self::columns(&conn);
+            if needs.iter().any(|c| !have.contains(*c)) {
+                return Err(format!(
+                    "This card data has no {label} details: update the card data (Admin > Card data) to search by treatment"
+                ));
+            }
+            wheres.push(format!("({sql})"));
+        }
+        let q = query.trim().to_ascii_lowercase();
+        if !q.is_empty() {
+            vals.push(Text(format!("%{q}%")));
+            wheres.push(format!(
+                "(LOWER(name) LIKE ?{0} OR LOWER(COALESCE(flavor_name,'')) LIKE ?{0})",
+                vals.len()
+            ));
+        }
+        if let Some(sc) = set_code.map(str::trim).filter(|s| !s.is_empty()) {
+            vals.push(Text(sc.to_ascii_lowercase()));
+            wheres.push(format!("LOWER(set_code) = ?{}", vals.len()));
+        }
+        if let Some(n) = number {
+            vals.push(Text(n.trim_start_matches('0').to_ascii_lowercase()));
+            wheres.push(format!("LOWER(LTRIM(collector_number,'0')) = ?{}", vals.len()));
+        }
+        if wheres.is_empty() {
+            wheres.push("1".into());
+        }
+        vals.push(Text(format!("{q}%")));
+        let prefix = vals.len();
+        vals.push(rusqlite::types::Value::Integer(limit.clamp(1, 100) as i64));
+        let sql = format!(
+            "SELECT {} FROM cards WHERE {}
+             ORDER BY CASE WHEN LOWER(name) LIKE ?{prefix} THEN 0 ELSE 1 END, released_at DESC, name ASC
+             LIMIT ?{}",
+            Self::select_cols(&conn),
+            wheres.join(" AND "),
+            vals.len()
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(vals), row_to_card)
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
     }
 
     pub fn search(&self, query: &str, set_code: Option<&str>, limit: usize) -> Vec<CardInfo> {
@@ -660,6 +792,14 @@ fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
         flavor_name: r.get(19)?,
         frame: r.get(20)?,
         border_color: r.get(21)?,
+        treatments: treatments_of(
+            &r.get::<_, String>(20)?,
+            &r.get::<_, String>(21)?,
+            &parse_finishes(&raw_finishes),
+            &r.get::<_, String>(26)?,
+            r.get::<_, Option<i64>>(27)?.unwrap_or(0) != 0,
+            &r.get::<_, String>(28)?,
+        ),
         finishes: parse_finishes(&raw_finishes),
         legalities,
     })

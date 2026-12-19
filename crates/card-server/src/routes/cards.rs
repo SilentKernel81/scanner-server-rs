@@ -16,6 +16,8 @@ use serde_json::json;
 pub struct CardSearchQuery {
     pub q: Option<String>,
     pub set: Option<String>,
+    pub number: Option<String>,
+    pub treatment: Option<String>,
     pub limit: Option<usize>,
 }
 
@@ -26,12 +28,30 @@ pub async fn search_cards(
 ) -> impl IntoResponse {
     let q = query.q.as_deref().unwrap_or("");
     let limit = query.limit.unwrap_or(25);
-    let cards = st.cards_db.search(q, query.set.as_deref(), limit);
-    Json(json!({
-        "success": true,
-        "count": cards.len(),
-        "cards": cards,
-    }))
+    match st.cards_db.search_filtered(
+        q,
+        query.set.as_deref(),
+        query.number.as_deref(),
+        query.treatment.as_deref(),
+        limit,
+    ) {
+        Ok(cards) => Json(json!({
+            "success": true,
+            "count": cards.len(),
+            "cards": cards,
+        }))
+        .into_response(),
+        Err(message) => ApiError::bad_request(message).into_response(),
+    }
+}
+
+/// `GET /api/cards/treatments`: the search's Treatment filter choices.
+pub async fn card_treatments(_auth: AuthUser) -> impl IntoResponse {
+    let list: Vec<_> = crate::cards_db::TREATMENTS
+        .iter()
+        .map(|(key, label, _, _)| json!({ "key": key, "label": label }))
+        .collect();
+    Json(json!({ "success": true, "treatments": list }))
 }
 
 #[derive(Debug, Deserialize)]

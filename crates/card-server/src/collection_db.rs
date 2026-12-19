@@ -321,7 +321,7 @@ pub struct ScanTrayItem {
     pub scanned_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewQueueItem {
     pub id: i64,
     pub capture_id: String,
@@ -346,6 +346,27 @@ pub struct ApproveReviewInput {
     pub tags: Option<String>,
     /// "collection" (default) or "tray"
     pub destination: Option<String>,
+    /// Several finishes at once (a quantity each), in place of `finish` / `quantity`; the
+    /// capture's photo goes with the first
+    pub finishes: Option<Vec<FinishQuantity>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FinishQuantity {
+    pub finish: String,
+    pub quantity: i64,
+}
+
+/// What one approval added, so that its Undo can take exactly that back (`review_approvals`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ApprovedPart {
+    /// Copies added to a collection entry (merged into it when it existed); `after`: the
+    /// entry's quantity right after (an Undo needs it unchanged); `linked`: the capture's
+    /// photo was linked to it
+    Collection { inventory_id: i64, quantity: i64, after: i64, finish: String, linked: bool },
+    /// A staged row in the scanned cards
+    Tray { tray_id: i64, quantity: i64 },
 }
 
 /// The message the trade-hold triggers abort with (see `migrate`).
@@ -484,6 +505,15 @@ impl CollectionDb {
                 ocr_foil TEXT NOT NULL DEFAULT 'regular',
                 provider TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
+            );
+
+            -- The latest review approval, for its Undo (kept across restarts; one row)
+            CREATE TABLE IF NOT EXISTS review_approvals (
+                id INTEGER PRIMARY KEY,
+                review_json TEXT NOT NULL,
+                parts_json TEXT NOT NULL,
+                card_name TEXT NOT NULL,
+                approved_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS user_scan_prefs (
@@ -3255,67 +3285,248 @@ impl CollectionDb {
         input: &ApproveReviewInput,
         cards_db: &CardsDb,
     ) -> Result<(ReviewQueueItem, Option<InventoryItem>, Option<ScanTrayItem>), DbError> {
-        let rev = self.get_review_item(id)?.ok_or(DbError::NotFound)?;
         let card = cards_db
             .get_by_id(&input.card_id)
             .ok_or_else(|| DbError::BadRequest("Invalid card_id".into()))?;
-        let qty = input.quantity.unwrap_or(1).max(1);
         let cond = input
             .condition
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("Near Mint");
-        let finish = input
-            .finish
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("regular")
-            .to_ascii_lowercase();
+        // What to add: a quantity per finish, or the one finish and quantity
+        let wanted: Vec<(String, i64)> = match &input.finishes {
+            Some(list) => list
+                .iter()
+                .filter(|f| f.quantity > 0)
+                .map(|f| (f.finish.trim().to_ascii_lowercase(), f.quantity))
+                .collect(),
+            None => vec![(
+                input
+                    .finish
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("regular")
+                    .to_ascii_lowercase(),
+                input.quantity.unwrap_or(1).max(1),
+            )],
+        };
+        if wanted.is_empty() {
+            return Err(DbError::BadRequest("Nothing to add: every quantity is 0".into()));
+        }
+        // Only the finishes the printing exists in (Scryfall's "nonfoil" is "regular" here)
+        let offered: Vec<&str> = card
+            .finishes
+            .iter()
+            .map(|f| if f == "nonfoil" { "regular" } else { f.as_str() })
+            .collect();
+        for (n, (finish, _)) in wanted.iter().enumerate() {
+            if wanted[..n].iter().any(|(f, _)| f == finish) {
+                return Err(DbError::BadRequest(format!("{finish} is listed twice")));
+            }
+            if !["regular", "foil", "etched"].contains(&finish.as_str()) {
+                return Err(DbError::BadRequest(format!("Unknown finish: {finish}")));
+            }
+            if !offered.is_empty() && !offered.contains(&finish.as_str()) {
+                return Err(DbError::BadRequest(format!(
+                    "{} ({} #{}) is not printed in {finish}",
+                    card.name,
+                    card.set_code.to_uppercase(),
+                    card.collector_number
+                )));
+            }
+        }
         let dest = input.destination.as_deref().unwrap_or("collection");
 
-        let (inv_item, tray_item) = if dest == "tray" {
-            let t = self.record_scan_tray(
-                &rev.capture_id,
-                &rev.station_id,
-                &rev.capture_file,
-                &card,
-                cond,
-                &finish,
-                "review",
-                None,
+        self.atomically(|| {
+            let rev = self.get_review_item(id)?.ok_or(DbError::NotFound)?;
+            let mut parts = Vec::new();
+            let mut first_inv = None;
+            let mut first_tray = None;
+            for (n, (finish, qty)) in wanted.iter().enumerate() {
+                if dest == "tray" {
+                    let mut t = self.record_scan_tray(
+                        &rev.capture_id,
+                        &rev.station_id,
+                        &rev.capture_file,
+                        &card,
+                        cond,
+                        finish,
+                        "review",
+                        None,
+                    )?;
+                    if *qty != 1 {
+                        self.conn.execute("UPDATE scan_tray SET quantity = ?1 WHERE id = ?2", params![qty, t.id])?;
+                        t.quantity = *qty;
+                    }
+                    parts.push(ApprovedPart::Tray { tray_id: t.id, quantity: *qty });
+                    first_tray.get_or_insert(t);
+                } else {
+                    let add = AddInventoryInput {
+                        game: Some("mtg".into()),
+                        card_id: Some(card.id.clone()),
+                        card_name: Some(card.name.clone()),
+                        set_name: Some(card.set_name.clone()),
+                        set_code: Some(card.set_code.clone()),
+                        card_number: Some(card.collector_number.clone()),
+                        rarity: Some(card.rarity.clone()),
+                        type_line: Some(card.type_line.clone()),
+                        mana_cost: Some(card.mana_cost.clone()),
+                        colors: Some(card.colors.clone()),
+                        color_identity: Some(card.color_identity.clone()),
+                        price_usd: None,
+                        quantity: Some(*qty),
+                        condition: Some(cond.to_string()),
+                        finish: Some(finish.clone()),
+                        location: input.location.clone(),
+                        tags: input.tags.clone(),
+                    };
+                    let inv = self.add_inventory(&add, cards_db)?;
+                    // The reviewed scan is the first finish's copy's scan (the sale picture
+                    // shows it)
+                    let linked = n == 0 && !rev.capture_file.is_empty();
+                    if linked {
+                        self.link_capture(inv.id, &rev.capture_file, &rev.station_id, &rev.capture_id)?;
+                    }
+                    let after: i64 = self.conn.query_row(
+                        "SELECT quantity FROM inventory WHERE id = ?1",
+                        params![inv.id],
+                        |r| r.get(0),
+                    )?;
+                    parts.push(ApprovedPart::Collection {
+                        inventory_id: inv.id,
+                        quantity: *qty,
+                        after,
+                        finish: finish.clone(),
+                        linked,
+                    });
+                    first_inv.get_or_insert(inv);
+                }
+            }
+            self.conn.execute("DELETE FROM review_queue WHERE id = ?1", params![id])?;
+            // Its Undo: only the latest approval can be taken back
+            self.conn.execute("DELETE FROM review_approvals", [])?;
+            self.conn.execute(
+                "INSERT INTO review_approvals (review_json, parts_json, card_name, approved_at) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    serde_json::to_string(&rev).unwrap_or_default(),
+                    serde_json::to_string(&parts).unwrap_or_default(),
+                    &card.name,
+                    now_iso()
+                ],
             )?;
-            (None, Some(t))
-        } else {
-            let add = AddInventoryInput {
-                game: Some("mtg".into()),
-                card_id: Some(card.id.clone()),
-                card_name: Some(card.name.clone()),
-                set_name: Some(card.set_name.clone()),
-                set_code: Some(card.set_code.clone()),
-                card_number: Some(card.collector_number.clone()),
-                rarity: Some(card.rarity.clone()),
-                type_line: Some(card.type_line.clone()),
-                mana_cost: Some(card.mana_cost.clone()),
-                colors: Some(card.colors.clone()),
-                color_identity: Some(card.color_identity.clone()),
-                price_usd: None,
-                quantity: Some(qty),
-                condition: Some(cond.to_string()),
-                finish: Some(finish),
-                location: input.location.clone(),
-                tags: input.tags.clone(),
-            };
-            let inv = self.add_inventory(&add, cards_db)?;
-            // The reviewed scan is this copy's scan (the sale picture shows it)
-            self.link_capture(inv.id, &rev.capture_file, &rev.station_id, &rev.capture_id)?;
-            (Some(inv), None)
-        };
+            Ok((rev, first_inv, first_tray))
+        })
+    }
 
+    /// The latest approval's card name, when it can still be undone.
+    pub fn last_review_approval(&self) -> Option<String> {
         self.conn
-            .execute("DELETE FROM review_queue WHERE id = ?1", params![id])?;
-        Ok((rev, inv_item, tray_item))
+            .query_row("SELECT card_name FROM review_approvals ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Undo the latest review approval: what it added is taken back (only that: copies merged
+    /// into an entry leave the entry's own) and the review item is back in its place with its
+    /// capture identity (station, capture id, picture, reason, what was read). One transaction;
+    /// refused with nothing changed when what was added has been changed since (moved, merged,
+    /// lowered, removed, its scanned-cards row added to the collection) or is held by a trade.
+    pub fn undo_review_approval(&self) -> Result<ReviewQueueItem, DbError> {
+        self.atomically(|| {
+            let (rec_id, review_json, parts_json): (i64, String, String) = self
+                .conn
+                .query_row(
+                    "SELECT id, review_json, parts_json FROM review_approvals ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(|| DbError::BadRequest("Nothing to undo".into()))?;
+            let rev: ReviewQueueItem = serde_json::from_str(&review_json)
+                .map_err(|e| DbError::BadRequest(format!("Cannot undo: {e}")))?;
+            let parts: Vec<ApprovedPart> = serde_json::from_str(&parts_json)
+                .map_err(|e| DbError::BadRequest(format!("Cannot undo: {e}")))?;
+            let changed = || DbError::Conflict("Cannot undo: that card was changed or moved since".into());
+            for part in &parts {
+                match part {
+                    ApprovedPart::Collection { inventory_id, quantity, after, finish, linked } => {
+                        let row: Option<(i64, String)> = self
+                            .conn
+                            .query_row(
+                                "SELECT quantity, finish FROM inventory WHERE id = ?1",
+                                params![inventory_id],
+                                |r| Ok((r.get(0)?, r.get(1)?)),
+                            )
+                            .optional()?;
+                        let Some((have, now_finish)) = row else { return Err(changed()) };
+                        // Raised, lowered, merged into or out of since: which copies are the
+                        // approval's is no longer certain
+                        if have != *after || have < *quantity || &now_finish != finish {
+                            return Err(changed());
+                        }
+                        if *linked
+                            && !self
+                                .entry_captures(*inventory_id)
+                                .iter()
+                                .any(|c| c == &rev.capture_file)
+                        {
+                            return Err(changed());
+                        }
+                        if have - quantity < self.open_trade_held_qty(*inventory_id) {
+                            return Err(DbError::Conflict(TRADE_HELD_MESSAGE.into()));
+                        }
+                        if have == *quantity {
+                            self.conn.execute("DELETE FROM inventory WHERE id = ?1", params![inventory_id])?;
+                        } else {
+                            self.conn.execute(
+                                "UPDATE inventory SET quantity = quantity - ?1 WHERE id = ?2",
+                                params![quantity, inventory_id],
+                            )?;
+                            if *linked {
+                                self.conn.execute(
+                                    "DELETE FROM inventory_captures WHERE inventory_id = ?1 AND file = ?2",
+                                    params![inventory_id, &rev.capture_file],
+                                )?;
+                            }
+                        }
+                    }
+                    ApprovedPart::Tray { tray_id, quantity } => {
+                        let n = self.conn.execute(
+                            "DELETE FROM scan_tray WHERE id = ?1 AND capture_id = ?2 AND quantity = ?3 AND committed_inventory_id IS NULL",
+                            params![tray_id, &rev.capture_id, quantity],
+                        )?;
+                        if n == 0 {
+                            return Err(DbError::Conflict(
+                                "Cannot undo: that card was already added to the collection or changed (undo it there)".into(),
+                            ));
+                        }
+                    }
+                }
+            }
+            self.conn.execute(
+                "INSERT INTO review_queue
+                    (id, capture_id, station_id, capture_file, reason, ocr_name, ocr_set, ocr_number, ocr_foil, provider, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    rev.id,
+                    &rev.capture_id,
+                    &rev.station_id,
+                    &rev.capture_file,
+                    &rev.reason,
+                    &rev.ocr_name,
+                    &rev.ocr_set,
+                    &rev.ocr_number,
+                    &rev.ocr_foil,
+                    &rev.provider,
+                    &rev.created_at
+                ],
+            )?;
+            self.conn.execute("DELETE FROM review_approvals WHERE id = ?1", params![rec_id])?;
+            Ok(rev)
+        })
     }
 
     pub fn discard_review_item(&self, id: i64) -> Result<ReviewQueueItem, DbError> {

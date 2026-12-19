@@ -51,7 +51,10 @@ compare database rows, quantities, scans and batches before and after, not the p
 | RD-04 | P1 | Old frames tied across reprints (shields) | Decided or review, never a wrong add | Auto `reading_engine` |
 | RD-05 | P1 | Search with AI: off, on, provider failing | Not offered / one request per press / 502 with the key masked; nothing sent while scanning | Auto (stand-in OpenAI); a real provider Never |
 | RD-06 | P1 | Review: candidates, search, approve, discard | The card added, the item gone | Auto; Live (headless) |
-| RD-07 | P2 | Review workspace of the old server (strip, Prev / Next, zoom, shortcuts) | — | Not ported |
+| RD-07 | P1 | Review workspace: strip, Prev / Next (no delete), collector-line zoom (follows Rotate), the keys (none while typing in a box) | As described; a new scan keeps what was typed | Live (headless, real keys and captures) |
+| RD-08 | P1 | A quantity per finish: 2 non-foil + 1 foil; a finish the printing lacks; a finish twice; all 0 | Two entries, the photo with the first; refused, nothing changed | Auto `collection_review_share_stations` |
+| RD-09 | P1 | Undo of an approval: merged into an existing entry; the entry lowered since; added from the scanned cards since; twice | Only its copies go, the item back with its id, capture and reason; 409 / 409 / 400, nothing changed | Auto `collection_review_share_stations` |
+| RD-10 | P2 | Search by treatment and collector number (leading zeros); an unknown treatment; card data without the columns | The printings with it; 400; "update the card data", never every card | Auto `collection_review_share_stations` |
 
 ## 4. Collection
 

@@ -163,6 +163,9 @@ pub struct ScryfallCard {
     pub released_at: Option<String>,
     pub frame: Option<String>,
     pub border_color: Option<String>,
+    pub frame_effects: Option<Vec<String>>,
+    pub full_art: Option<bool>,
+    pub promo_types: Option<Vec<String>>,
     pub finishes: Option<Vec<String>>,
     pub layout: Option<String>,
     pub arena_id: Option<i64>,
@@ -251,7 +254,10 @@ pub fn write_cards_db_atomic(
              finishes TEXT,
              layout TEXT,
              arena_id INTEGER,
-             legalities TEXT
+             legalities TEXT,
+             frame_effects TEXT,
+             full_art INTEGER DEFAULT 0,
+             promo_types TEXT
          );",
     )
     .map_err(|e| format!("create schema: {e}"))?;
@@ -265,8 +271,9 @@ pub fn write_cards_db_atomic(
                      price_usd, price_usd_foil, price_usd_etched, price_eur, price_eur_foil,
                      price, price_foil, price_etched, image_uri, back_image_uri, oracle_text, type_line,
                      colors, mana_cost, color_identity, cmc, released_at,
-                     frame, border_color, finishes, layout, arena_id, legalities)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?9,?10,?11,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)",
+                     frame, border_color, finishes, layout, arena_id, legalities,
+                     frame_effects, full_art, promo_types)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?9,?10,?11,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31)",
             )
             .map_err(|e| format!("prepare insert: {e}"))?;
 
@@ -366,6 +373,9 @@ pub fn write_cards_db_atomic(
                 c.layout,
                 c.arena_id,
                 legalities_json,
+                c.frame_effects.as_ref().and_then(|f| serde_json::to_string(f).ok()).unwrap_or_default(),
+                c.full_art.unwrap_or(false) as i64,
+                c.promo_types.as_ref().and_then(|f| serde_json::to_string(f).ok()).unwrap_or_default(),
             ])
             .map_err(|e| format!("insert card {}: {e}", c.id))?;
         }

@@ -545,6 +545,8 @@ pub async fn get_scan_state(
         "success": true,
         "tray": tray,
         "review": review,
+        // The latest review approval's card, while its Undo can still take it back
+        "review_undo": cdb.last_review_approval(),
         "prefs": prefs,
         "tray_count": tray_count,
         "staged_entries": staged_entries,
@@ -798,6 +800,21 @@ pub async fn approve_review(
         "success": true,
         "added": added,
         "tray_item": tray_item,
+        "tray_count": tray_count,
+        "review_count": review_count,
+        "review_undo": cdb.last_review_approval(),
+    })))
+}
+
+/// `POST /api/review/undo`: take back the latest review approval (what it added) and put its
+/// review item back with its capture identity, to be reviewed again.
+pub async fn undo_review_approval(auth: AuthUser) -> Result<impl IntoResponse, ApiError> {
+    let cdb = CollectionDb::open(&auth.store.collection_db())?;
+    let item = cdb.undo_review_approval()?;
+    let (tray_count, review_count) = cdb.tray_and_review_counts();
+    Ok(Json(json!({
+        "success": true,
+        "review_item": item,
         "tray_count": tray_count,
         "review_count": review_count,
     })))

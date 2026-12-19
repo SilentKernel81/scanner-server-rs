@@ -27,7 +27,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 10 | Operations: logs, support bundle, Origin check (compress not needed) | M | ☑ |
 | 11 | Docs, dead code, packaging (+ entry split / merge, build stamp) | M | ☑ |
 | 12 | Standalone desktop program (AppImage: server + station in one) | L | ☑ |
-| 13 | Review workspace (legacy 2026-11-26) (the `Secure` cookie done ahead) | M | ☐ |
+| 13 | Review workspace (legacy 2026-11-26) (the `Secure` cookie done ahead) | M | ✔ |
 | 14 | Photo size setting, storage compress, high-res capture copies, EDHREC average deck | M | ☐ |
 | 15 | Training / detector tools in Rust; made-up test fixtures | L | ☐ |
 
@@ -433,6 +433,13 @@ Legacy reference: `static/js/scanner.js` (the review workspace, 2026-11-26), `se
 4. The search's Treatment filter and *All printings*.
 5. Keyboard shortcuts: `←` / `→`, `1`–`5` (candidate), `F` (finish), `R` (rotate), `Z` (zoom), `Ctrl+Enter` (add).
 6. Undo of an approval that puts the review item back with its capture identity.
+
+**Done (2026-12-19):**
+- **Server:** an approval takes `finishes: [{finish, quantity}]` (the old `finish` / `quantity` still work), only finishes the printing exists in, each once; one transaction; the photo goes with the first finish; to the scanned cards a row carries its quantity. Its record (`review_approvals`, one row, so it survives a restart) lets `POST /api/review/undo` take back exactly what it added and put the item back with its id, capture id, station, picture, reason and reading. Refused with nothing changed when an entry's quantity is no longer what the approval left (raised, lowered, merged), its photo or finish changed, a trade holds it, or its scanned-cards row was added. `GET /api/scan/state` says what can be undone.
+- **Search:** `/api/cards/search` takes `number` (leading zeros ignored) and `treatment` (legacy's eight: `GET /api/cards/treatments`); cards carry `treatments` (Borderless, Showcase, Surge Foil…). The card data download now writes `frame_effects`, `full_art`, `promo_types`; an older download answers "update the card data" instead of every card. *All printings* uses `/api/cards/printings`.
+- **Page:** the workspace as in FEATURES.md; one key listener; answers for an item no longer shown are dropped; a scan arriving redraws only the strip.
+- **Not as legacy:** Prev / Next don't release the station's dropper (as legacy; Delete and Add do). No queue filter by station (legacy's desk filter).
+- **Checks:** RD-07..10; mutations: the unchanged-quantity guard, the item's own id, the duplicate finish (each fails the test). Headless Chromium on a scratch copy with six real captures: real key events, a `1` and an `f` typed into the search box stay text, screenshots read.
 
 ## Android app follow-ups (in `../mtg-scanner-android`, for later)
 

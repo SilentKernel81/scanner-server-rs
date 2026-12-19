@@ -7,6 +7,10 @@
 //!   link that includes the collection;
 //! - a station renamed keeps its name over the one it sends; who can rename / forget; a
 //!   forgotten station's cards stay, and whoever registers its id next can't reach them;
+//! - Phase 13, the review workspace: an approval with a quantity per finish (only finishes the
+//!   printing has; the photo goes with the first), its Undo (only what it added; the item back
+//!   with its capture identity and id; refused with nothing changed once the card was changed,
+//!   or its scanned-cards row added), the search's Treatment and collector number filters;
 //! - Search with AI: never asked while scanning, only by the review screen's button; its guess
 //!   names the card; a provider's failure is a 502 that never shows the key.
 
@@ -104,7 +108,11 @@ impl Server {
                  "prices": {"usd": "2.50"}},
                 {"id": "c-sol", "name": "Sol Ring", "set": "cmd", "set_name": "Commander",
                  "collector_number": "1", "rarity": "uncommon", "type_line": "Artifact", "finishes": ["nonfoil"],
-                 "prices": {"usd": "1.00"}}]"#,
+                 "prices": {"usd": "1.00"}},
+                {"id": "c-bolt-show", "name": "Lightning Bolt", "set": "sta", "set_name": "Mystical Archive",
+                 "collector_number": "100", "rarity": "rare", "type_line": "Instant", "finishes": ["foil"],
+                 "border_color": "borderless", "frame_effects": ["showcase"], "promo_types": ["surgefoil"],
+                 "prices": {"usd_foil": "9.00"}}]"#,
         )
         .unwrap();
         write_cards_db_atomic(&dir.join("cards_database.db"), &catalog, None).unwrap();
@@ -602,4 +610,126 @@ async fn search_with_ai_only_when_asked() {
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{v}");
     assert!(!v.to_string().contains("sk-test-SECRET"), "{v}");
     assert!(v.to_string().contains("***"), "{v}");
+}
+
+#[tokio::test]
+async fn the_review_workspace_adds_several_finishes_and_undoes_an_approval() {
+    let s = Server::start("phase13-review").await;
+    // A Bolt already in the box: an approval merges into it, and its Undo leaves it be
+    let (st, v) = s
+        .send(Method::POST, "/api/collection", json!({"card_id": "c-bolt", "quantity": 1, "finish": "regular", "condition": "Near Mint", "location": "Box"}))
+        .await;
+    assert!(st.is_success(), "{v}");
+    let mine: i64 = s.conn().query_row("SELECT id FROM inventory", [], |r| r.get(0)).unwrap();
+
+    s.upload("desk-1", "cap-a", "Desk").await;
+    s.upload("desk-1", "cap-b", "Desk").await;
+    let queue = s.review().await;
+    assert_eq!(queue.len(), 2);
+    let first = queue[0].clone();
+    let rid = first["id"].as_i64().unwrap();
+
+    // Refused, nothing changed: a finish the printing lacks; every quantity 0
+    let (st, v) = s
+        .send(Method::POST, &format!("/api/review/{rid}/approve"), json!({"card_id": "c-sol", "finishes": [{"finish": "foil", "quantity": 1}]}))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let (st, v) = s
+        .send(Method::POST, &format!("/api/review/{rid}/approve"), json!({"card_id": "c-bolt", "finishes": [{"finish": "foil", "quantity": 0}]}))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let (st, v) = s
+        .send(Method::POST, &format!("/api/review/{rid}/approve"), json!({"card_id": "c-bolt", "finishes": [{"finish": "foil", "quantity": 1}, {"finish": "foil", "quantity": 1}]}))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(s.review().await.len(), 2);
+
+    // Two regular and one foil at once; the photo goes with the first finish
+    let (st, v) = s
+        .send(
+            Method::POST,
+            &format!("/api/review/{rid}/approve"),
+            json!({"card_id": "c-bolt", "condition": "Near Mint", "location": "Box",
+                   "finishes": [{"finish": "regular", "quantity": 2}, {"finish": "foil", "quantity": 1}]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["review_undo"], "Lightning Bolt");
+    assert_eq!(s.quantity(mine), Some(3));
+    let foil: (i64, i64) = s
+        .conn()
+        .query_row("SELECT id, quantity FROM inventory WHERE finish = 'foil'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(foil.1, 1);
+    let scans = |id: i64| -> i64 {
+        s.conn().query_row("SELECT COUNT(*) FROM inventory_captures WHERE inventory_id = ?1", [id], |r| r.get(0)).unwrap()
+    };
+    assert_eq!((scans(mine), scans(foil.0)), (1, 0));
+    assert_eq!(s.get("/api/scan/state").await.1["review_undo"], "Lightning Bolt");
+
+    // Undo: only what the approval added goes; the item is back as it was, by its id
+    let (st, v) = s.send(Method::POST, "/api/review/undo", json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(s.quantity(mine), Some(1));
+    assert_eq!(scans(mine), 0);
+    assert_eq!(s.quantity(foil.0), None);
+    let back = s.review().await;
+    assert_eq!(back.len(), 2);
+    for key in ["id", "capture_id", "station_id", "capture_file", "reason", "ocr_name", "created_at"] {
+        assert_eq!(back[0][key], first[key], "{key}");
+    }
+    assert!(s.get("/api/scan/state").await.1["review_undo"].is_null());
+    let (st, _) = s.send(Method::POST, "/api/review/undo", json!({})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // An entry changed since (lowered): the Undo is refused, nothing changed
+    let (st, v) = s
+        .send(Method::POST, &format!("/api/review/{rid}/approve"), json!({"card_id": "c-bolt", "location": "Box", "finishes": [{"finish": "regular", "quantity": 2}]}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    s.conn().execute("UPDATE inventory SET quantity = 2 WHERE id = ?1", [mine]).unwrap();
+    let (st, v) = s.send(Method::POST, "/api/review/undo", json!({})).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(s.quantity(mine), Some(2));
+    assert_eq!(s.review().await.len(), 1);
+
+    // To the scanned cards, two copies; once added to the collection the Undo is refused
+    let rid2 = s.review().await[0]["id"].as_i64().unwrap();
+    let (st, v) = s
+        .send(Method::POST, &format!("/api/review/{rid2}/approve"), json!({"card_id": "c-bolt-show", "destination": "tray", "finishes": [{"finish": "foil", "quantity": 2}]}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["tray_item"]["quantity"], 2);
+    let (st, v) = s.send(Method::POST, "/api/scan/tray/commit", json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = s.send(Method::POST, "/api/review/undo", json!({})).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert!(s.review().await.is_empty());
+
+    // The search: treatment, collector number (leading zeros), an unknown treatment
+    let (_, v) = s.get("/api/cards/search?q=bolt&treatment=showcase").await;
+    let ids: Vec<&str> = v["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["c-bolt-show"]);
+    assert_eq!(v["cards"][0]["treatments"], json!(["Borderless", "Showcase", "Surge Foil"]));
+    let (_, v) = s.get("/api/cards/search?q=bolt&treatment=regular").await;
+    assert_eq!(v["cards"][0]["id"], "c-bolt");
+    assert_eq!(v["count"], 1);
+    let (_, v) = s.get("/api/cards/search?set=sta&number=042").await;
+    assert_eq!(v["cards"][0]["id"], "c-bolt");
+    assert_eq!(v["count"], 1);
+    let (st, _) = s.get("/api/cards/search?q=bolt&treatment=bogus").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (_, v) = s.get("/api/cards/treatments").await;
+    assert_eq!(v["treatments"].as_array().unwrap().len(), 8);
+    // Older card data without the treatment details: say so, never every card
+    rusqlite::Connection::open(s.dir.join("cards_database.db"))
+        .unwrap()
+        .execute_batch("ALTER TABLE cards DROP COLUMN frame_effects")
+        .unwrap();
+    let (st, v) = s.get("/api/cards/search?q=bolt&treatment=showcase").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v.to_string().contains("update the card data"), "{v}");
+    let (st, v) = s.get("/api/cards/search?q=bolt&treatment=borderless").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["count"], 1);
 }

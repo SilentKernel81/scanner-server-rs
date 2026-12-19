@@ -76,9 +76,19 @@ The program has two parts: **camera stations** (find and capture the card) and *
 - **Added or reviewed:** a confirmed card goes to the scanned cards (with Undo) or straight into
   the collection; anything uncertain waits in the **review queue** with the capture, the
   picture index's five nearest printings, a search, rotate and finish. *Tests; the page in a
-  headless browser.* The old server's full-width review workspace (a thumbnail strip, Prev /
-  Next, a zoomed collector line, keyboard shortcuts, several finishes at once) is **not
-  ported** (see PORTING_PLAN.md).
+  headless browser.*
+- **Review workspace:** the queue as a strip of thumbnails (a dot by reason); Prev / Next
+  move without deleting; the item's reason; the capture with an enlarged collector line and
+  ★ / • marker (it follows a 180° turn) and a full-size zoom; a search by name, set, collector
+  number and **treatment** (borderless, showcase, extended art, full art, retro frame,
+  etched, surge foil), *All printings*; a **quantity per finish** (click a finish for one copy
+  of it); **Undo** of the latest approval, which takes back only what it added and puts the
+  item back with its capture, reason and reading (refused, nothing changed, once that card
+  was changed, moved or added from the scanned cards; it survives a restart). Keys: `←` `→`
+  item, `1`–`5` the picture's candidates, `F` finish, `R` rotate, `Z` zoom, `Ctrl+Enter` add.
+  A scan arriving adds a thumbnail and leaves what was typed. *Tests; the page in a headless
+  browser with real captures.* The treatment filter needs card data downloaded since this
+  version (or the old server's): an older download says so.
 - **Search with AI** (off unless an admin chooses a provider: OpenAI, Gemini, Anthropic or
   Ollama): a button on the review screen sends that one picture and offers the card it names.
   Scanning never sends a picture to an AI. *Tests with a stand-in provider; never against a

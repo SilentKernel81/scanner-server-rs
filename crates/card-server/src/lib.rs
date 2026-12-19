@@ -175,6 +175,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Shared Scryfall card catalog
         .route("/api/cards/search", get(routes::cards::search_cards))
+        .route("/api/cards/treatments", get(routes::cards::card_treatments))
         .route("/api/cards/printings", get(routes::cards::card_printings))
         .route("/api/cards/stats", get(routes::cards::catalog_stats))
         .route("/api/cards/{id}", get(routes::cards::get_card))
@@ -415,6 +416,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/review/{id}/approve",
             post(routes::scan::approve_review),
         )
+        .route("/api/review/undo", post(routes::scan::undo_review_approval))
         .route("/api/review/{id}/ai", post(routes::scan::review_ai))
         .route(
             "/api/review/{id}/candidates",
