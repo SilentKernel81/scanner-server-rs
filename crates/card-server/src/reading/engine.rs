@@ -346,12 +346,14 @@ impl ReadingEngine {
         let start = parsed.len().saturating_sub(max_records);
         let slice = &parsed[start..];
         let mut times: Vec<u64> = Vec::with_capacity(slice.len());
+        let mut last: Option<&Value> = None;
         for v in slice {
-            // A review pick (what the person chose for a card the reading left) is not a reading
-            if v.get("kind").and_then(Value::as_str) == Some("review_pick") {
+            // A review pick (what the person chose for a card the reading left) or its undo is not a reading
+            if v.get("kind").and_then(Value::as_str).is_some_and(|k| k.starts_with("review_pick")) {
                 continue;
             }
             out.total_reads += 1;
+            last = Some(v);
             if let Some(ms) = v.get("elapsed_ms").and_then(Value::as_u64) {
                 times.push(ms);
             }
@@ -376,7 +378,22 @@ impl ReadingEngine {
             let p95_idx = ((times.len() - 1) as f64 * 0.95).round() as usize;
             out.p95_ms = times[p95_idx];
         }
-        out.last_read = slice.last().cloned();
+        // The last reading as the Scan page shows it, and nothing more: the log is the whole server's,
+        // and its lines name stations, captures and the steps' evidence
+        out.last_read = last.map(|v| {
+            let mut shown = serde_json::Map::new();
+            for key in ["ts", "kind", "reader", "similarity", "finish", "elapsed_ms"] {
+                if let Some(x) = v.get(key) {
+                    shown.insert(key.into(), x.clone());
+                }
+            }
+            if v.get("kind").and_then(Value::as_str) == Some("review") {
+                if let Some(x) = v.get("reason") {
+                    shown.insert("reason".into(), x.clone());
+                }
+            }
+            Value::Object(shown)
+        });
         out
     }
 

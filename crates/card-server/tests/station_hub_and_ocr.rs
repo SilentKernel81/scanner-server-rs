@@ -495,9 +495,23 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     assert_eq!(pick["capture_id"], read_row["capture_id"]);
     assert_eq!(pick["picked"], "ltr-208");
     assert!(pick["candidates"].is_array() && pick.get("rank").is_some());
-    // A pick is not a reading: the reading figures count the two captures only
+    // Undone, the pick no longer stands: a line says so, for the same capture
+    let undo = http
+        .post(format!("{base}/api/review/undo"))
+        .header("cookie", &alice_ck)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(undo.status(), 200);
+    let undone = log_lines().into_iter().find(|v| v["kind"] == "review_pick_undone").expect("the undo is logged");
+    assert_eq!(undone["capture_id"], read_row["capture_id"]);
+    // Neither is a reading: the reading figures count the two captures only, and the last reading
+    // shown is the review's, without the station or the capture (any signed-in person sees it)
     let telemetry = state.reading.recent_telemetry(200);
     assert_eq!(telemetry.total_reads, 2);
+    let last = telemetry.last_read.expect("a last reading");
+    assert_eq!(last["kind"], "review");
+    assert!(last.get("station").is_none() && last.get("capture_id").is_none() && last.get("candidates").is_none());
 
     // 4. Shared station rejects upload when unclaimed (409), then routes to Bob after Bob claims it
     let form_unclaimed = Form::new()

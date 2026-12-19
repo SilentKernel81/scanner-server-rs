@@ -489,6 +489,7 @@ pub async fn process_saved_capture_for_user(
                 Err(e) => {
                     // Not lost: it waits in review instead (it used to say "review" with nothing queued)
                     tracing::warn!("Adding {} ({capture_id}) to the collection failed: {e}", card.name);
+                    fail_reason = format!("could not add to the collection: {e}");
                     review_item = Some(cdb.add_review_item(
                         &capture_id,
                         station_id,
@@ -885,10 +886,17 @@ pub async fn approve_review(
 
 /// `POST /api/review/undo`: take back the latest review approval (what it added) and put its
 /// review item back with its capture identity, to be reviewed again.
-pub async fn undo_review_approval(auth: AuthUser) -> Result<impl IntoResponse, ApiError> {
+pub async fn undo_review_approval(
+    State(st): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl IntoResponse, ApiError> {
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
     let item = match cdb.undo_review_approval() {
-        Ok(item) => item,
+        Ok(item) => {
+            // The reading log: that pick no longer stands (the last pick of a capture is its answer)
+            st.reading.append_record(&json!({ "kind": "review_pick_undone", "capture_id": item.capture_id }));
+            item
+        }
         Err(e) => {
             // That card was changed since: its Undo can never work, it goes (a trade's hold
             // can be released, and the Undo tried again)
