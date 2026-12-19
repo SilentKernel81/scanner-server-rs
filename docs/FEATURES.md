@@ -85,8 +85,8 @@ The program has two parts: **camera stations** (find and capture the card) and *
   real one since the change.*
 - **The reading log** `data/logs/reading.jsonl`: what each step said about every capture.
   *Live.* Nothing sums it up yet (legacy `reading_report` not ported).
-- **Card data** from Scryfall: download (gzipped JSON Lines, as Scryfall publishes it since
-  late 2026, or the older JSON array), safe replacement, automatic updates. After an update
+- **Card data** from Scryfall: download (gzipped JSON Lines, as Scryfall publishes it now, or
+  the older JSON array), safe replacement, automatic updates. After an update
   every collection takes the new data's prices (*tests, with a stand-in Scryfall*; see Prices), and the
   picture index fetches the new printings' pictures itself when an index exists; the first
   build is only ever the admin's button (*tests*; the extension itself *code only*).
@@ -160,7 +160,8 @@ The program has two parts: **camera stations** (find and capture the card) and *
 
 - **Docker** images for the server (with an NVIDIA option) and a station (`deploy/`); a station
   AppImage; systemd units (`deploy/systemd/`, *never run*). *Both images built and the server
-  image started (2026-12-18).*
+  image started (2026-12-18, before Phase 12 added the tray library to the server: not built
+  since).*
 - **The desktop program** (`scripts/build-appimage.sh`, `card-server --app`): server and camera
   station in one AppImage for one computer: data in `~/.mtg-scanner`, this computer only unless
   an admin turns Network access on, the station started beside it (restarted when it stops,

@@ -99,6 +99,8 @@ pub struct Launch {
     pub server_url: String,
     pub token: String,
     pub setup_port: u16,
+    /// Where its setup page listens: this computer only, unless the program is on the network
+    pub setup_host: String,
 }
 
 pub struct Supervisor {
@@ -144,6 +146,7 @@ async fn run(launch: Launch, status: Arc<Mutex<Status>>, mut stop: watch::Receiv
         cmd.args(["--server", &launch.server_url, "--no-tray", "--no-browser", "--setup-port", &launch.setup_port.to_string()])
             .env("MTG_SCANNER_HOME", &launch.home)
             .env("SCANNER_STATION_TOKEN", &launch.token)
+            .env("SCANNER_SETUP_HOST", &launch.setup_host)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::inherit())

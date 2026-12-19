@@ -7,8 +7,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// How long a stop waits for open connections (a page's live socket never closes by itself)
+/// How long a stop waits for open connections (a page's event stream never ends by itself);
+/// then it waits for a write or restore under way to finish (the write gate), at most
+/// `WRITES_DEADLINE`, before it stops
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(5);
+const WRITES_DEADLINE: Duration = Duration::from_secs(600);
 
 #[derive(Parser, Debug)]
 #[command(name = "card-server", about = "Native Rust multi-user Card Scanner server")]
@@ -193,6 +196,7 @@ async fn main() {
                                 server_url: url.clone(),
                                 token,
                                 setup_port: cli.station_setup_port,
+                                setup_host: if on_network { "0.0.0.0".into() } else { "127.0.0.1".into() },
                             },
                             p.station.clone(),
                         ))
@@ -213,6 +217,7 @@ async fn main() {
         }
     }
 
+    let gate = state.maintenance.clone();
     let app = build_router(state);
     tracing::info!(
         "card-server listening at http://{bound} (data_dir={}){}",
@@ -254,9 +259,12 @@ async fn main() {
     let serve = axum::serve(listener, app).with_graceful_shutdown(shutdown);
     tokio::select! {
         res = std::future::IntoFuture::into_future(serve) => res.expect("serve failed"),
-        _ = async {
+        _quiet = async {
             let _ = stopping_rx.wait_for(|s| *s).await;
             tokio::time::sleep(SHUTDOWN_DEADLINE).await;
+            // Never in the middle of a change: a write or a restore under way finishes first
+            // (a request still waiting for the gate is dropped before it writes anything)
+            tokio::time::timeout(WRITES_DEADLINE, gate.write_owned()).await
         } => tracing::info!("Connections still open after {} s: stopping anyway", SHUTDOWN_DEADLINE.as_secs()),
     }
     worker.abort();

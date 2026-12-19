@@ -31,15 +31,24 @@ scripts/build-appimage.sh           # dist/Card_Scanner-<arch>.AppImage (about 5
   network can reach it (they still sign in). Off, only this computer can.
 - Starting it again while it runs opens the browser on the running one.
 - Options: `--no-browser`, `--no-station`, `--no-tray`, `--port`, `--station-setup-port`, `--quit`.
+- **Bringing a server's collection in:** the program starts empty. Download the server backup
+  there (Admin > Storage & Backups > Download server backup), quit the program, then
+  `Card_Scanner-x86_64.AppImage restore-server-backup <zip>` (into an empty `~/.mtg-scanner/data`:
+  move a first try's folder away) and start it. Or, with both stopped, copy the server's `data/`
+  folder to `~/.mtg-scanner/data`.
+- **Not beside a server on the same computer:** both answer on 127.0.0.1 (the program then on
+  5001), and a browser keeps one sign-in per address, so signing in to one signs you out of the
+  other. Stop one first.
 - The card data and the picture index are not in the AppImage; the OCR models and ONNX Runtime
   (CPU, and WebGPU when the computer has a GPU) are.
 
 **Tried (2026-12-18), from outside the checkout, on a scratch `MTG_SCANNER_HOME`:** it started
 (port 5001: 5000 was taken), loaded every model from inside the AppImage, showed the tray icon,
-started the station (it signed in with its own token and opened the webcam); the admin created;
+started the station (it signed in with its own token, opened the webcam, its setup page on
+127.0.0.1); the admin created;
 the card data downloaded (120,308 cards); the picture index copied in (not built or imported
 there); two captures from the program's own station read (no card under the camera: to review);
-Restart and Quit from the page (Quit left no process and no mount). **Not tried:** opening the
+Restart and Quit from the page, `--quit` (no process and no mount left). **Not tried:** opening the
 browser, the tray's menu, a real card scanned, Network access from another device.
 
 ## 1. The server

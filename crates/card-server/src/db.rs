@@ -840,14 +840,14 @@ impl ServerDb {
         Ok(info)
     }
 
-    /// A new shared station token under `label`, revoking the active ones with that label
-    /// (the desktop program's own station gets a fresh one at every start).
+    /// A new shared station token under `label`, replacing every earlier one with that label
+    /// (the desktop program's own station gets a fresh one at every start; no rows pile up).
     pub fn replace_station_token_labelled(&self, token_hash: &str, label: &str) -> Result<StationTokenInfo, DbError> {
         {
             let conn = self.conn.lock().unwrap();
             conn.execute(
-                "UPDATE station_tokens SET revoked_at = ?1 WHERE owner_user_id IS NULL AND label = ?2 AND revoked_at IS NULL",
-                params![now_unix(), label],
+                "DELETE FROM station_tokens WHERE owner_user_id IS NULL AND label = ?1",
+                params![label],
             )?;
         }
         self.create_station_token(token_hash, None, label)

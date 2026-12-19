@@ -219,7 +219,7 @@ async fn the_program_routes_are_not_on_a_server() {
 
 /// The stand-in station: notes each start (pid, home, token, options), stops on SIGTERM.
 const STUB: &str = r#"#!/bin/sh
-echo "start $$ $MTG_SCANNER_HOME $SCANNER_STATION_TOKEN $*" >> "$STUB_LOG"
+echo "start $$ $MTG_SCANNER_HOME $SCANNER_STATION_TOKEN $SCANNER_SETUP_HOST $*" >> "$STUB_LOG"
 trap 'echo "term $$" >> "$STUB_LOG"; exit 0' TERM
 while true; do sleep 0.1; done
 "#;
@@ -258,9 +258,10 @@ async fn this_computers_station_runs_beside_the_program() {
     let url = wait_url(&home, &mut program);
     wait_for("the station started", Duration::from_secs(20), || !starts(&log).is_empty());
     let first = starts(&log).remove(0);
-    // start <pid> <home> <token> --server <url> --no-tray --no-browser --setup-port 0
+    // start <pid> <home> <token> <setup host> --server <url> --no-tray --no-browser --setup-port 0
     assert_eq!(first[2], home.display().to_string(), "its data beside the program's: {first:?}");
-    assert_eq!(first[4..], ["--server", url.as_str(), "--no-tray", "--no-browser", "--setup-port", "0"].map(String::from), "{first:?}");
+    assert_eq!(first[4], "127.0.0.1", "its setup page on this computer only, as the program");
+    assert_eq!(first[5..], ["--server", url.as_str(), "--no-tray", "--no-browser", "--setup-port", "0"].map(String::from), "{first:?}");
     // The token is a shared station token of this server (only its hash is kept)
     let token = &first[3];
     let db = rusqlite::Connection::open_with_flags(home.join("data/server.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -304,11 +305,11 @@ async fn this_computers_station_runs_beside_the_program() {
     program.kill().unwrap();
     let _ = program.wait();
     wait_for("the station gone with the program", Duration::from_secs(10), || !card_server::program::alive(pid3));
-    // The previous token was revoked
-    let active: i64 = db
-        .query_row("SELECT COUNT(*) FROM station_tokens WHERE label = ?1 AND revoked_at IS NULL", [card_server::program::station::TOKEN_LABEL], |r| r.get(0))
+    // The previous token is gone (no rows pile up)
+    let rows: i64 = db
+        .query_row("SELECT COUNT(*) FROM station_tokens WHERE label = ?1", [card_server::program::station::TOKEN_LABEL], |r| r.get(0))
         .unwrap();
-    assert_eq!(active, 1);
+    assert_eq!(rows, 1);
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&tools);
 }

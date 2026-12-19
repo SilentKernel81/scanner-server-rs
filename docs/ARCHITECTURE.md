@@ -23,7 +23,7 @@ This document defines the architecture for `crates/card-server` in `scanner-serv
 data/
 ├── server.db                  # Accounts, sessions, share links, station tokens, stations, settings,
 │                              # API tokens, the capture registry and the capture queue
-├── server.lock                # One server per data folder
+├── server.lock                # One server per data folder (its pid, then the address it answers on)
 ├── cards_database.db          # Shared Scryfall card catalog + prices (117k+ printings)
 ├── image_index/               # Shared picture index (fingerprints, backs, set-symbol shields)
 ├── image_index_backup.zip     # The index an import replaced
@@ -164,6 +164,16 @@ No changes are required in `crates/card-station` — ownership and routing live 
   backup's snapshot holds it alone. Slow routes take it themselves only for their write.
 - **Other web pages** are refused by an `Origin` / `Sec-Fetch-Site` check outermost
   (`origin.rs`).
+- **One server per data folder** (`server.lock`, an OS lock holding the pid and, once
+  listening, the address: `--quit` and a second desktop start read it).
+- **Two launch modes, one binary:** a server (`card-server`, `--host` / `--port` /
+  `--data-dir`) and the desktop program (`card-server --app`: `~/.mtg-scanner/data`, 127.0.0.1
+  unless Network access is on, this computer's `card-station` as a child with a shared token
+  minted at each start, a tray icon, `/api/program/*`, which answer 404 on a server). See
+  `crates/card-server/src/program/`.
+- **A stop** (SIGTERM, Ctrl+C, Quit, Restart) waits 5 s for open connections (a page's event
+  stream never ends by itself), then for a write or restore under way (the write gate), then
+  stops. Restart re-executes the binary in the same process.
 - **Scanning never calls out:** no AI or recommendation site is asked while reading a capture;
   "Search with AI" is a button on the review screen.
 - **Logs** go to stdout and `data/logs/` (`card-log`); the support file (`support.rs`) is the

@@ -128,7 +128,7 @@ These were spot-checked, not exhaustively compared:
 
 ## 8. Non-code gaps (lower priority)
 
-- **Server desktop mode** (wanted for standalone use, decided 2026-12-17; plan Phase 12): no server AppImage (`build-appimage.sh`, `AppRun`), no quit/restart/network-access. Only the station AppImage exists.
+- ✔ (Phase 12) **Server desktop mode:** `card-server --app` and `scripts/build-appimage.sh` (server + station in one AppImage), Quit / Restart / Network access under Admin > Program and in the tray.
 - **Scripts:** catalog update and cleanup moved to the admin UI. Not ported:
   - ✔ (Phase 11) `backup.sh` → `scripts/backup-data.sh` (online SQLite backups + photos)
   - ✔ (Phase 11) systemd units → `deploy/systemd/`; `deploy.sh` / `start.sh`: not needed (`docker compose`, the binary's flags)
