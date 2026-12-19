@@ -85,7 +85,8 @@ The program has two parts: **camera stations** (find and capture the card) and *
   real one since the change.*
 - **The reading log** `data/logs/reading.jsonl`: what each step said about every capture.
   *Live.* Nothing sums it up yet (legacy `reading_report` not ported).
-- **Card data** from Scryfall: download, safe replacement, automatic updates. After an update
+- **Card data** from Scryfall: download (gzipped JSON Lines, as Scryfall publishes it since
+  late 2026, or the older JSON array), safe replacement, automatic updates. After an update
   every collection takes the new data's prices (*tests, with a stand-in Scryfall*; see Prices), and the
   picture index fetches the new printings' pictures itself when an index exists; the first
   build is only ever the admin's button (*tests*; the extension itself *code only*).
@@ -158,9 +159,16 @@ The program has two parts: **camera stations** (find and capture the card) and *
 ## 7. Running it
 
 - **Docker** images for the server (with an NVIDIA option) and a station (`deploy/`); a station
-  AppImage; systemd units (`deploy/systemd/`, *never run*). A desktop program with server and
-  station in one is Phase 12 (not done). *Both images built and the server image started
-  (2026-12-18).*
+  AppImage; systemd units (`deploy/systemd/`, *never run*). *Both images built and the server
+  image started (2026-12-18).*
+- **The desktop program** (`scripts/build-appimage.sh`, `card-server --app`): server and camera
+  station in one AppImage for one computer: data in `~/.mtg-scanner`, this computer only unless
+  an admin turns Network access on, the station started beside it (restarted when it stops,
+  stopped with it, even when the program dies hard), one tray icon, Restart / Quit / Network
+  access under Admin > Program, a first-start banner for the card data and the picture index.
+  Signing in as on a server. *Tests (the real binary: this computer only, a login asked, a
+  second start, Restart in place, `--quit`, a page left open, a stand-in station); live once
+  (INSTALL.md section 0).*
 - **Logs:** `data/logs/app.log`, `errors.log`, `crash-server.log` (size-capped, rotated); every
   start logs which build it is. *Unit tests; live (a warning in errors.log, the build line).*
 - **Support file** (Admin > Storage & Backups): one zip of plain text to send to whoever helps, with every key,

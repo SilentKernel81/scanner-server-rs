@@ -107,8 +107,41 @@ impl CatalogUpdater {
 
 #[derive(Debug, Deserialize)]
 struct BulkMeta {
-    download_uri: String,
+    /// Gzipped JSON Lines: what Scryfall publishes now
+    #[serde(default)]
+    jsonl_download_uri: Option<String>,
+    /// One JSON array: what it used to publish (still taken, as legacy does)
+    #[serde(default)]
+    download_uri: Option<String>,
     updated_at: Option<String>,
+}
+
+/// The cards of a bulk file as Scryfall publishes it: gzipped or not, JSON Lines (one card per
+/// line, what it publishes now) or one JSON array (what it used to).
+fn parse_bulk(bytes: &[u8]) -> Result<Vec<ScryfallCard>, String> {
+    use std::io::Read;
+    let mut plain = Vec::new();
+    let data: &[u8] = if bytes.starts_with(&[0x1f, 0x8b]) {
+        flate2::read::GzDecoder::new(bytes)
+            .read_to_end(&mut plain)
+            .map_err(|e| format!("unpacking the card data: {e}"))?;
+        &plain
+    } else {
+        bytes
+    };
+    let start = data.iter().position(|b| !b.is_ascii_whitespace());
+    if start.is_some_and(|i| data[i] == b'[') {
+        return serde_json::from_slice(data).map_err(|e| format!("JSON parse error: {e}"));
+    }
+    let mut cards = Vec::new();
+    for (n, line) in data.split(|b| *b == b'\n').enumerate() {
+        if line.iter().all(|b| b.is_ascii_whitespace()) {
+            continue;
+        }
+        let card = serde_json::from_slice(line).map_err(|e| format!("card data line {}: {e}", n + 1))?;
+        cards.push(card);
+    }
+    Ok(cards)
 }
 
 #[derive(Debug, Deserialize)]
@@ -385,9 +418,14 @@ async fn run_scryfall_sync(
         .await
         .map_err(|e| format!("invalid bulk metadata JSON: {e}"))?;
 
-    status.lock().unwrap().phase = "Downloading Scryfall default_cards JSON...".into();
+    let download = meta
+        .jsonl_download_uri
+        .clone()
+        .or_else(|| meta.download_uri.clone())
+        .ok_or("Scryfall's bulk data description names no file to download")?;
+    status.lock().unwrap().phase = "Downloading Scryfall's card data...".into();
     let bytes = client
-        .get(&meta.download_uri)
+        .get(&download)
         .send()
         .await
         .map_err(|e| format!("download failed: {e}"))?
@@ -400,10 +438,40 @@ async fn run_scryfall_sync(
     status.lock().unwrap().phase = "Parsing & building SQLite index...".into();
     let updated_at = meta.updated_at;
     tokio::task::spawn_blocking(move || {
-        let cards: Vec<ScryfallCard> =
-            serde_json::from_slice(&bytes).map_err(|e| format!("JSON parse error: {e}"))?;
+        let cards = parse_bulk(&bytes)?;
         write_cards_db_atomic(&target_db, &cards, updated_at.as_deref())
     })
     .await
     .map_err(|e| format!("sync worker panicked: {e}"))?
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use super::parse_bulk;
+    use std::io::Write;
+
+    const BOLT: &str = r#"{"id":"c-bolt","name":"Lightning Bolt","set":"sta","set_name":"Mystical Archive","collector_number":"42","rarity":"rare","finishes":["nonfoil"],"prices":{"usd":"2.50"}}"#;
+    const SOL: &str = r#"{"id":"c-sol","name":"Sol Ring","set":"cmd","set_name":"Commander","collector_number":"1","rarity":"uncommon","finishes":["nonfoil"],"prices":{}}"#;
+
+    fn gz(text: &str) -> Vec<u8> {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(text.as_bytes()).unwrap();
+        e.finish().unwrap()
+    }
+
+    #[test]
+    fn the_card_data_reads_as_scryfall_publishes_it() {
+        let lines = format!("{BOLT}\n{SOL}\n");
+        let array = format!("[{BOLT},\n{SOL}]");
+        for (what, bytes) in [
+            ("gzipped JSON Lines (now)", gz(&lines)),
+            ("JSON Lines", lines.clone().into_bytes()),
+            ("a JSON array (before)", array.clone().into_bytes()),
+            ("a gzipped JSON array", gz(&array)),
+        ] {
+            let cards = parse_bulk(&bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(cards.len(), 2, "{what}");
+        }
+        assert!(parse_bulk(format!("{BOLT}\nnot a card\n").as_bytes()).unwrap_err().contains("line 2"));
+    }
 }

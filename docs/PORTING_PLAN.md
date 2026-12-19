@@ -26,7 +26,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 9 | Vision AI: on request only ("Search with AI"); management dropped | S | ☑ |
 | 10 | Operations: logs, support bundle, Origin check (compress not needed) | M | ☑ |
 | 11 | Docs, dead code, packaging (+ entry split / merge, build stamp) | M | ☑ |
-| 12 | Standalone desktop program (AppImage: server + station in one) | L | ☐ |
+| 12 | Standalone desktop program (AppImage: server + station in one) | L | ☑ |
 | 13 | Review workspace (legacy 2026-11-26) (the `Secure` cookie done ahead) | M | ☐ |
 | 14 | Photo size setting, storage compress, high-res capture copies, EDHREC average deck | M | ☐ |
 | 15 | Training / detector tools in Rust; made-up test fixtures | L | ☐ |
@@ -359,7 +359,22 @@ The original plan:
 3. Delete `web/templates/` and `web/static/` **after** Phase 6 has lifted the sale picture; check nothing else still references them.
 4. Optional scripts: backup, deploy/start + systemd units.
 
-## Phase 12: Standalone desktop program
+## Phase 12: Standalone desktop program ✔ 2026-12-18
+
+- **`card-server --app`** (`program/`): data in `~/.mtg-scanner/data` (or `MTG_SCANNER_HOME`); 127.0.0.1, or 0.0.0.0 once an admin turns Network access on (saved, from the next start); the first free port of 5000–5010; the browser opened (`--no-browser`); a second start opens the browser on the running one (the lock file now holds the pid and the address); `--quit` (also on a server); `--no-tray`, `--no-station`, `--station-setup-port`.
+- **This computer's station** (`program/station.rs`): `card-station` beside the binary (`CARD_STATION_BIN` for tests), started with `--server http://127.0.0.1:<port> --no-tray --no-browser`, `MTG_SCANNER_HOME` = the program's home (its settings and `station.log` in the same `data/`, so a support file holds its log; its captures in `station_captures/`), and a **shared station token minted at every start** (the previous one revoked; passed in `SCANNER_STATION_TOKEN`, never on the process list). Restarted after 1 s, doubling to a minute (a minute's run resets it); SIGTERM then a kill after 5 s on stop; `PR_SET_PDEATHSIG` so a killed program takes it along; a station left by a program that died hard is stopped first.
+- **Tray** (`program/tray.rs`, ksni): Open, Camera Settings, the station's state (followed every 2 s), Restart, Quit. Without a tray host it runs without one.
+- **Admin > Program** (`GET /api/program`, `POST /api/program/{quit,restart,network-access}`; admin, browser session only; **404 on a server**): the address, on the network or not (with the address a phone uses), the data folder, the station's state, Network access, Restart, Quit.
+- **Restart** re-executes the binary in the same process after a clean stop (an AppImage stays mounted; the lock is released on exec), with `--no-browser` (the open page reconnects).
+- **A stop has a 5 s deadline:** a page's event stream (`/api/events`) is a response that never ends, and a stop waited for it **forever, on a server too** (`docker stop`, Ctrl+C with a page open). Found by the test.
+- **First-start banner** (admins): no card data → *Download card data*, with the failure shown; no picture index → where to build or import it.
+- **Found in the trial: the card data no longer downloaded at all**, on a server too: Scryfall's bulk description now names only `jsonl_download_uri` (gzipped JSON Lines). Read as legacy does (that first, else `download_uri`), gzipped or not, lines or an array (`scryfall::parse_bulk`, a unit test; the stand-in Scryfall serves today's form).
+- **Packaging:** `scripts/build-appimage.sh` → `dist/Card_Scanner-<arch>.AppImage` (52 MB): both binaries, ONNX Runtime with the WebGPU plugin, the OCR models, corner_net, foil_net, `config.yaml`; `packaging/AppRun` (`card-server --app "$@"`), `mtg-scanner.desktop`, `mtg-scanner.svg`. The station-only AppImage stays.
+- **Tests** (`tests/program.rs`, the real binary on a temp home, no browser, no tray): this computer only (not on the machine's network address), a login asked, a second start leaves, Admin > Program, Network access saved, **Restart in the same process with Network access applied**, `--quit` with a page's socket and event stream open (mutation: without the deadline it never stops); the routes 404 on a server; a stand-in station: its options, home and token (a shared token of this server, not on the process list), started again after a kill, stopped (SIGTERM) by Quit, gone when the program is killed, a new token each start with the old revoked.
+- **Tried:** INSTALL.md section 0 (from outside the checkout on a scratch home: models from the AppImage, the webcam opened by the program's station, card data downloaded, two captures read, Restart and Quit from the page, nothing left behind). **Not tried:** the browser opening, the tray's menu, a real card, Network access from another device, the program on a computer with no Rust checkout.
+- An earlier trial run stopped on a signal that reached both programs at once while my shell session was being cleaned up; run detached, the next one ran throughout. The server now logs which signal stopped it.
+
+The original plan:
 
 **Decided (2026-12-17):** keep a desktop / AppImage program for standalone use: one computer with a webcam, no
 separate server. The house setup stays server + stations (Docker). Both are the **same `card-server` binary**: the

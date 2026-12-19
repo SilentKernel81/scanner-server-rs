@@ -34,6 +34,8 @@ pub struct AppState {
     pub recommend: Arc<crate::recommendations::Recommendations>,
     /// "What can I build?" runs, per user and kind
     pub deck_ideas: Arc<crate::deck_ideas::Runs>,
+    /// The desktop program (`--app`), once it runs; unset on a server (its routes answer 404)
+    pub program: Arc<std::sync::OnceLock<crate::program::Program>>,
 }
 
 impl AppState {
@@ -62,6 +64,7 @@ impl AppState {
             maintenance: Arc::new(tokio::sync::RwLock::new(())),
             recommend: Arc::new(crate::recommendations::Recommendations::new(data_dir)),
             deck_ideas: Arc::default(),
+            program: Arc::default(),
         })
     }
 

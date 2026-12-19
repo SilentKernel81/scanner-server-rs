@@ -835,3 +835,7 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .entry-scan { display: flex; gap: 0.75rem; align-items: center; margin-top: 0.75rem; }
 .entry-scan img { width: 72px; border-radius: 6px; border: 1px solid var(--border); }
 .share-scan { width: 100%; margin-top: 0.3rem; border-radius: 8px; border: 1px solid var(--border); }
+
+/* First start: what scanning still needs */
+.setup-banner { border-color: var(--accent); margin-bottom: 1rem; line-height: 1.6; }
+.setup-banner button { margin-left: 0.5rem; }

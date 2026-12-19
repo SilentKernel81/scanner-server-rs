@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Card Scanner
+Comment=Scan your Magic: The Gathering cards into a collection, on this computer
+Exec=mtg-scanner
+Icon=mtg-scanner
+Categories=Utility;
+Terminal=false

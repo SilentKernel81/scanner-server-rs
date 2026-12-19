@@ -3281,6 +3281,78 @@ async function loadAdminAll() {
   loadAdminPrices();
   loadAdminSchedules();
   loadAdminStorage();
+  loadAdminProgram();
+}
+
+// ---- The desktop program (Admin > Program): absent on a server (its routes answer 404) ----
+async function loadAdminProgram() {
+  let res;
+  try { res = await api('/api/program'); } catch { return; }
+  const p = res.program;
+  $('admin-nav-program').hidden = false;
+  const reach = p.on_network
+    ? (p.network_url ? `On this network: <code>${esc(p.network_url)}</code>` : 'On this network')
+    : 'This computer only';
+  $('prog-info').innerHTML = `Address: <code>${esc(p.url)}</code> · ${reach}<br>Data folder: <code>${esc(p.home)}</code><br>Camera station: ${esc(p.station.text)}${p.station_setup_url ? ` · <a href="${esc(p.station_setup_url)}" target="_blank" rel="noopener">Camera settings</a>` : ''}`;
+  $('prog-network').checked = !!p.network_access;
+  $('prog-network-note').textContent = p.network_access !== p.on_network
+    ? 'Takes effect after a restart.'
+    : (p.on_network ? 'Others on this network reach the sign-in page; they still need an account.' : 'Only this computer can reach it.');
+}
+
+if ($('prog-network')) {
+  $('prog-network').onchange = async () => {
+    try {
+      await api('/api/program/network-access', { method: 'POST', body: JSON.stringify({ enabled: $('prog-network').checked }) });
+      loadAdminProgram();
+    } catch (e) { toast(e.message, true); loadAdminProgram(); }
+  };
+  $('prog-restart').onclick = async () => {
+    if (!confirm('Restart Card Scanner? A scan in progress is interrupted.')) return;
+    try { await api('/api/program/restart', { method: 'POST' }); } catch (e) { toast(e.message, true); return; }
+    toast('Restarting…');
+    const started = Date.now();
+    await new Promise((r) => setTimeout(r, 2500));
+    const poll = async () => {
+      try { const r = await fetch('/api/auth/status'); if (r.ok) { location.reload(); return; } } catch {}
+      if (Date.now() - started < 120000) setTimeout(poll, 1000);
+      else toast('Card Scanner did not come back: start it again from the menu', true);
+    };
+    poll();
+  };
+  $('prog-quit').onclick = async () => {
+    if (!confirm('Quit Card Scanner? The server and the camera station stop.')) return;
+    try { await api('/api/program/quit', { method: 'POST' }); } catch (e) { toast(e.message, true); return; }
+    document.querySelector('main').innerHTML = '<div class="panel"><h2>Card Scanner stopped</h2><p class="muted">You can close this tab. Start Card Scanner again from your applications menu.</p></div>';
+  };
+}
+
+// ---- First start: what scanning still needs (admins; the card data, then the picture index) ----
+async function checkSetup() {
+  if (S.user?.role !== 'admin') return;
+  let res;
+  try { res = await api('/api/admin/catalog/status'); } catch { return; }
+  const c = res.catalog || {}, s = res.sync || {}, ix = res.index || {}, is = res.index_sync || {};
+  let html = '';
+  if (!c.available || !c.card_count) {
+    html = s.running
+      ? `<b>Downloading the card data…</b> ${esc(s.phase || '')}`
+      : (s.error ? `<b>The card data download failed:</b> ${esc(s.error)} ` : `<b>First step: the card data.</b> Scanning needs Scryfall's card list (about 270 MB; a few minutes). `)
+        + `<button class="primary" id="setup-catalog">Download card data</button>`;
+  } else if (!ix.image_index_count) {
+    html = is.running
+      ? `<b>Building the picture index…</b> ${is.done || 0} / ${is.total || 0}`
+      : `<b>Next: the picture index</b>, which recognises a card by its picture. Build it (hours: it fetches every printing's picture) or import a file from another Card Scanner, in <a href="#" id="setup-goto">Admin &gt; Card Data &amp; Prices</a>. Until then cards are read by their text alone.`;
+  }
+  const b = $('setup-banner');
+  b.innerHTML = html;
+  b.hidden = !html;
+  if ($('setup-catalog')) $('setup-catalog').onclick = async () => {
+    try { await api('/api/admin/catalog/update', { method: 'POST' }); } catch (e) { toast(e.message, true); }
+    checkSetup();
+  };
+  if ($('setup-goto')) $('setup-goto').onclick = (e) => { e.preventDefault(); switchTab('admin'); switchAdminSection('carddata'); };
+  if (s.running || is.running) setTimeout(checkSetup, 3000);
 }
 
 async function loadAdminUsers() {
@@ -5127,5 +5199,6 @@ if ($('btn-save-schedules')) {
     }
     connectEvents();
     switchTab('collection');
+    checkSetup();
   } catch { location.href = '/login'; }
 })();

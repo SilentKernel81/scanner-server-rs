@@ -82,6 +82,7 @@ const APP_HTML: &str = r#"<!doctype html>
   </header>
 
   <main class="shell">
+    <div id="setup-banner" class="panel setup-banner" hidden></div>
     <!-- ==================== COLLECTION ==================== -->
     <section id="tab-collection">
       <div class="panel filter-panel">
@@ -664,6 +665,7 @@ const APP_HTML: &str = r#"<!doctype html>
           <button type="button" data-admin="carddata">Card Data &amp; Prices</button>
           <button type="button" data-admin="schedules">Auto-Schedules</button>
           <button type="button" data-admin="storage">Storage &amp; Backups</button>
+          <button type="button" data-admin="program" id="admin-nav-program" hidden>Program</button>
         </aside>
 
         <div class="admin-content">
@@ -904,6 +906,28 @@ const APP_HTML: &str = r#"<!doctype html>
                 <a class="btn primary" id="btn-support-bundle" href="/api/admin/support/bundle" download>Download support file</a>
               </div>
               <div id="support-preview" class="muted" style="margin-top:0.5rem"></div>
+            </div>
+          </div>
+
+          <!-- Program (the desktop program only) -->
+          <div class="admin-sec" id="admin-sec-program" hidden>
+            <div class="panel">
+              <h2>Program</h2>
+              <p class="muted" style="margin-top:0">This computer's Card Scanner: the server and its camera station in one program.</p>
+              <div id="prog-info" class="muted"></div>
+            </div>
+            <div class="panel">
+              <h2>Network Access</h2>
+              <label class="row" style="gap:0.5rem"><input type="checkbox" id="prog-network"> Let phones and other computers on this network connect</label>
+              <p class="muted" id="prog-network-note"></p>
+            </div>
+            <div class="panel">
+              <h2>Restart or Quit</h2>
+              <p class="muted" style="margin-top:0">Restart stops the server and the camera station and starts them again (this page reconnects). Quit stops both.</p>
+              <div class="row">
+                <button id="prog-restart">Restart</button>
+                <button class="danger" id="prog-quit">Quit</button>
+              </div>
             </div>
           </div>
         </div>

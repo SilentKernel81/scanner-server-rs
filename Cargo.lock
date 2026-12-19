@@ -370,6 +370,8 @@ dependencies = [
  "futures-util",
  "hex",
  "image",
+ "ksni",
+ "libc",
  "ort",
  "rand 0.8.8",
  "regex",

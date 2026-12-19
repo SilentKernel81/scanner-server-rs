@@ -526,20 +526,26 @@ async fn a_card_data_update_reprices_and_builds_no_first_index() {
     let app = axum::Router::new()
         .route(
             "/bulk",
-            axum::routing::get(move || async move { axum::Json(json!({"download_uri": format!("http://{addr}/cards.json"), "updated_at": "2026-12-18T10:00:00Z"})) }),
+            axum::routing::get(move || async move { axum::Json(json!({"object": "bulk_data", "type": "default_cards", "jsonl_download_uri": format!("http://{addr}/cards.jsonl.gz"), "updated_at": "2026-12-18T10:00:00Z"})) }),
         )
         .route(
-            "/cards.json",
+            "/cards.jsonl.gz",
             axum::routing::get(move || {
                 let count = count.clone();
                 async move {
                     count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    axum::Json(json!([
-                        {"id": "c-bolt", "name": "Lightning Bolt", "set": "sta", "set_name": "Mystical Archive", "collector_number": "42",
-                         "rarity": "rare", "type_line": "Instant", "finishes": ["nonfoil", "foil"], "prices": {"usd": "3.75", "usd_foil": "7.00"}},
-                        {"id": "c-sol", "name": "Sol Ring", "set": "cmd", "set_name": "Commander", "collector_number": "1",
-                         "rarity": "uncommon", "type_line": "Artifact", "finishes": ["nonfoil"], "prices": {"usd": null}}
-                    ]))
+                    // As Scryfall publishes it now: gzipped JSON Lines
+                    let lines = [
+                        json!({"id": "c-bolt", "name": "Lightning Bolt", "set": "sta", "set_name": "Mystical Archive", "collector_number": "42",
+                               "rarity": "rare", "type_line": "Instant", "finishes": ["nonfoil", "foil"], "prices": {"usd": "3.75", "usd_foil": "7.00"}}),
+                        json!({"id": "c-sol", "name": "Sol Ring", "set": "cmd", "set_name": "Commander", "collector_number": "1",
+                               "rarity": "uncommon", "type_line": "Artifact", "finishes": ["nonfoil"], "prices": {"usd": null}}),
+                    ]
+                    .map(|c| c.to_string())
+                    .join("\n");
+                    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                    std::io::Write::write_all(&mut gz, lines.as_bytes()).unwrap();
+                    ([("content-type", "application/gzip")], gz.finish().unwrap())
                 }
             }),
         );

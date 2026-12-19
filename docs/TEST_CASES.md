@@ -93,5 +93,21 @@ compare database rows, quantities, scans and batches before and after, not the p
 | OPS-01 | P0 | Support file with every secret planted in databases and a log | None of them, nor names, ids, addresses, the data folder | Auto `operations`; Live (copy) |
 | OPS-02 | P1 | Log files: rotation, errors.log, a panic | Capped, warnings there, crash written | Unit `card-log`; Live (a warning) |
 | OPS-03 | P1 | Picture index export / import / backup | Checked whole, the previous kept | Auto `index_archive`; Live (copies) |
-| OPS-04 | P2 | Docker images build and start | Server and station run | Not since Phase 10 |
+| OPS-04 | P2 | Docker images build and start | Server and station run | Live 2026-12-18 (both built, the server image started) |
 | OPS-05 | P2 | The systemd units | Start, stop, restart | Never |
+| OPS-06 | P1 | A stop with a page open (its socket and event stream) | Stops within 5 s anyway | Auto `program` (fails without the deadline: the event stream held a stop forever, on a server too) |
+| CAT-01 | P0 | Card data as Scryfall publishes it (gzipped JSON Lines) and as it used to (a JSON array) | Read either way; a bad line named | Unit `scryfall` (`the_card_data_reads_as_scryfall_publishes_it`); Auto `operations` (a stand-in Scryfall); Live 2026-12-18 (120,308 cards) |
+
+## 7. The desktop program
+
+| ID | Pri | Case | Expected | How checked |
+|---|---|---|---|---|
+| APP-01 | P0 | `--app` on a new home folder | Data there; 127.0.0.1 only (not on the machine's network address); a login asked, the first visit creates the admin | Auto `program`; Live (AppImage) |
+| APP-02 | P1 | A second start while it runs | Opens the browser on the running one, leaves | Auto `program` (no browser); the browser itself Never |
+| APP-03 | P0 | Restart from the page | The same process starts again (AppImage stays mounted), the session still valid, Network access applied | Auto `program`; Live (AppImage) |
+| APP-04 | P0 | Quit from the page, `--quit` | Server and station stop, no process or mount left | Auto `program`; Live (AppImage) |
+| APP-05 | P0 | This computer's station | Started with the server's address, the program's home and a shared token (not on the process list); restarted when it stops; stopped with the program, also when the program is killed; a new token each start, the old revoked | Auto `program` (a stand-in station); Live (the real one opened the webcam, captures read) |
+| APP-06 | P1 | Program routes on a server | 404 | Auto `program` |
+| APP-07 | P1 | The tray: Open, Camera Settings, the station's state, Restart, Quit | Each does what it says | The icon shown (log); the menu **Never** clicked |
+| APP-08 | P1 | First-start banner | Card data missing: Download; index missing: where to build or import | Live (headless browser: shown, the download failed visibly before the Scryfall fix) |
+| APP-09 | P1 | A real card scanned through the AppImage | Added | **Never** (no card under the camera in the trial) |

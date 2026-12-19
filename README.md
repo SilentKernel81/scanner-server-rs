@@ -29,6 +29,12 @@ cargo build --release --workspace
 scripts/fetch-ocr-runtime.sh     # models/runtime/ for a native run (needs npm while it runs)
 ```
 
+### Build the desktop program AppImage (server + station, ~52 MB)
+
+```bash
+./scripts/build-appimage.sh
+```
+
 ### Build the Camera Station AppImage (~15 MB)
 
 ```bash

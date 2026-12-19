@@ -14,6 +14,7 @@ pub mod maintenance;
 pub mod others;
 pub mod pending;
 pub mod precons;
+pub mod program;
 pub mod origin;
 pub mod recommendations;
 pub mod support;
@@ -158,6 +159,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/admin/server-backup",
             get(routes::cards::admin_server_backup),
         )
+        .route("/api/program", get(routes::program::status))
+        .route("/api/program/quit", post(routes::program::quit))
+        .route("/api/program/restart", post(routes::program::restart))
+        .route("/api/program/network-access", post(routes::program::network_access))
         .route("/api/admin/support", get(routes::cards::admin_support_preview))
         .route("/api/admin/support/bundle", get(routes::cards::admin_support_bundle))
         .route(

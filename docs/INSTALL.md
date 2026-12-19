@@ -1,9 +1,46 @@
 # Installation
 
-Two parts: **one server** (reads the cards, keeps every person's collection, serves the pages)
-and **one or more camera stations** (a Linux computer with a USB webcam). They can run on the
-same machine. Linux only. The desktop program with both in one is not done yet (Phase 12 of
-[PORTING_PLAN.md](PORTING_PLAN.md)).
+Two ways, Linux only:
+
+- **The desktop program** (section 0): one AppImage on one computer with a webcam, the server
+  and the camera station in one.
+- **A server and camera stations** (sections 1 and 2): **one server** (reads the cards, keeps
+  every person's collection, serves the pages) and **one or more camera stations** (a Linux
+  computer with a USB webcam), on the same machine or not. A house with several cameras or a
+  phone uses this.
+
+## 0. The desktop program (AppImage)
+
+```bash
+scripts/fetch-ocr-runtime.sh        # once: models/runtime/ (needs npm while it runs)
+scripts/build-appimage.sh           # dist/Card_Scanner-<arch>.AppImage (about 52 MB)
+./dist/Card_Scanner-x86_64.AppImage
+```
+
+- It is `card-server --app`. Its data is in `~/.mtg-scanner/` (`MTG_SCANNER_HOME=<folder>` puts it
+  elsewhere): `data/` as a server's, plus `station_captures/` (captures waiting to be read).
+- It opens the browser at `http://127.0.0.1:5000` (the first free port of 5000–5010). The first
+  visit creates the admin account; a banner then offers **Download card data** (about 270 MB)
+  and points at the picture index: build it (hours) or import a file from another Card Scanner
+  (Admin > Card Data & Prices).
+- The camera station runs beside it (its setup page, for the camera and crop: tray > Camera
+  Settings, `http://127.0.0.1:8080`). Signed-in people claim it with **Use station**.
+- **Tray icon:** Open, Camera Settings, the station's state, Restart, Quit. On a desktop without
+  a tray: **Admin > Program** has Restart and Quit, or `Card_Scanner-x86_64.AppImage --quit`.
+- **Network access** (Admin > Program, from the next start): phones and other computers on the
+  network can reach it (they still sign in). Off, only this computer can.
+- Starting it again while it runs opens the browser on the running one.
+- Options: `--no-browser`, `--no-station`, `--no-tray`, `--port`, `--station-setup-port`, `--quit`.
+- The card data and the picture index are not in the AppImage; the OCR models and ONNX Runtime
+  (CPU, and WebGPU when the computer has a GPU) are.
+
+**Tried (2026-12-18), from outside the checkout, on a scratch `MTG_SCANNER_HOME`:** it started
+(port 5001: 5000 was taken), loaded every model from inside the AppImage, showed the tray icon,
+started the station (it signed in with its own token and opened the webcam); the admin created;
+the card data downloaded (120,308 cards); the picture index copied in (not built or imported
+there); two captures from the program's own station read (no card under the camera: to review);
+Restart and Quit from the page (Quit left no process and no mount). **Not tried:** opening the
+browser, the tray's menu, a real card scanned, Network access from another device.
 
 ## 1. The server
 

@@ -1,0 +1,10 @@
+#!/bin/sh
+# What the Card Scanner AppImage runs (built by scripts/build-appimage.sh): the desktop program,
+# `card-server --app` - the server with its data in ~/.mtg-scanner (or $MTG_SCANNER_HOME), this
+# computer's camera station (card-station, beside it) started as a child, one tray icon, the
+# browser opened. Options are passed on: --no-browser, --no-station, --no-tray, --port,
+# --station-setup-port, --quit.
+# Nothing is exported that a browser opened by the program would inherit, apart from APPDIR.
+HERE="$(dirname "$(readlink -f "$0")")"
+export APPDIR="$HERE"
+exec "$HERE/usr/bin/card-server" --app "$@"

@@ -12,7 +12,7 @@ pub const LOCK_NAME: &str = "server.lock";
 /// process however that ends - a stale file never keeps a server from starting.
 #[derive(Debug)]
 pub struct InstanceLock {
-    _file: File,
+    file: File,
 }
 
 /// Take `data_dir/server.lock`, or say who holds it.
@@ -30,8 +30,8 @@ pub fn lock_data_dir(data_dir: &Path) -> Result<InstanceLock, String> {
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            let holder = std::fs::read_to_string(&path).unwrap_or_default();
-            let holder = holder.trim();
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let holder = text.lines().next().unwrap_or("").trim();
             let who = if holder.is_empty() {
                 String::new()
             } else {
@@ -50,5 +50,33 @@ pub fn lock_data_dir(data_dir: &Path) -> Result<InstanceLock, String> {
     let _ = file.set_len(0);
     let _ = writeln!(file, "{}", std::process::id());
     let _ = file.flush();
-    Ok(InstanceLock { _file: file })
+    Ok(InstanceLock { file })
+}
+
+impl InstanceLock {
+    /// Note the address the server answers on (the lock file's second line), for a second start
+    /// of the desktop program to open and for `--quit`.
+    pub fn record_url(&mut self, url: &str) {
+        use std::io::Seek;
+        let _ = self.file.set_len(0);
+        let _ = self.file.seek(std::io::SeekFrom::Start(0));
+        let _ = write!(self.file, "{}\n{url}\n", std::process::id());
+        let _ = self.file.flush();
+    }
+}
+
+/// Who holds a data folder's lock, as its file says: the process id and, once it listens, its
+/// address. `None` when nobody holds it (the file may still be there: the lock is the
+/// operating system's).
+pub fn holder(data_dir: &Path) -> Option<(i32, Option<String>)> {
+    let path = data_dir.join(LOCK_NAME);
+    let file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
+    if file.try_lock().is_ok() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let mut lines = text.lines();
+    let pid = lines.next()?.trim().parse().ok()?;
+    let url = lines.next().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+    Some((pid, url))
 }
