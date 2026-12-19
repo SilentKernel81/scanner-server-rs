@@ -810,7 +810,17 @@ pub async fn approve_review(
 /// review item back with its capture identity, to be reviewed again.
 pub async fn undo_review_approval(auth: AuthUser) -> Result<impl IntoResponse, ApiError> {
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
-    let item = cdb.undo_review_approval()?;
+    let item = match cdb.undo_review_approval() {
+        Ok(item) => item,
+        Err(e) => {
+            // That card was changed since: its Undo can never work, it goes (a trade's hold
+            // can be released, and the Undo tried again)
+            if matches!(&e, crate::db::DbError::Conflict(m) if m.starts_with("Cannot undo")) {
+                cdb.forget_review_approval();
+            }
+            return Err(e.into());
+        }
+    };
     let (tray_count, review_count) = cdb.tray_and_review_counts();
     Ok(Json(json!({
         "success": true,
@@ -868,6 +878,20 @@ pub async fn review_candidates(
     .ok()
     .flatten()
     .unwrap_or_default();
+    // Each as the whole card (prices, finishes, treatments), as the search gives it
+    let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
+    let full = st.cards_db.lookup_many(&ids);
+    let candidates: Vec<Value> = candidates
+        .iter()
+        .map(|c| {
+            let mut v = full
+                .get(&c.id)
+                .and_then(|card| serde_json::to_value(card).ok())
+                .unwrap_or_else(|| serde_json::to_value(c).unwrap_or(Value::Null));
+            v["similarity"] = json!(c.similarity);
+            v
+        })
+        .collect();
     Ok(Json(json!({ "success": true, "candidates": candidates })))
 }
 

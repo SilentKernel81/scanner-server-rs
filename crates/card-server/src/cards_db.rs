@@ -617,7 +617,8 @@ impl CardsDb {
 
     pub fn price_for_finish(card: &CardInfo, finish: &str) -> Option<f64> {
         match finish.to_ascii_lowercase().as_str() {
-            "foil" => card.price_usd_foil.or(card.price_usd),
+            // "surge": the old server's finish for a Surge Foil printing, priced as a foil
+            "foil" | "surge" => card.price_usd_foil.or(card.price_usd),
             "etched" => card
                 .price_usd_etched
                 .or(card.price_usd_foil)
@@ -803,4 +804,25 @@ fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
         finishes: parse_finishes(&raw_finishes),
         legalities,
     })
+}
+
+#[cfg(test)]
+mod finish_price_tests {
+    use super::*;
+
+    #[test]
+    fn a_surge_foil_is_priced_as_a_foil() {
+        let card = CardInfo {
+            id: "x".into(), name: "Castle Ardenvale".into(), set_code: "ltc".into(), set_name: String::new(),
+            collector_number: "391".into(), rarity: String::new(), type_line: String::new(), mana_cost: String::new(),
+            colors: String::new(), color_identity: String::new(), cmc: None, price_usd: Some(1.0),
+            price_usd_foil: Some(27.21), price_usd_etched: None, price_eur: None, price_eur_foil: None,
+            image_uri: String::new(), back_image_uri: String::new(), oracle_text: String::new(),
+            released_at: String::new(), oracle_id: String::new(), flavor_name: String::new(), frame: String::new(),
+            border_color: String::new(), finishes: vec!["foil".into()], legalities: HashMap::new(), treatments: vec![],
+        };
+        assert_eq!(CardsDb::price_for_finish(&card, "surge"), Some(27.21));
+        assert_eq!(CardsDb::price_for_finish(&card, "foil"), Some(27.21));
+        assert_eq!(CardsDb::price_for_finish(&card, "regular"), Some(1.0));
+    }
 }

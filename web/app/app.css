@@ -496,7 +496,7 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .rev-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
 /* The capture's bottom-left corner (collector number, set, ★/• marker), enlarged */
 .rev-corner {
-  height: 74px; border-radius: 6px; border: 1px solid var(--border-strong); cursor: zoom-in;
+  height: 96px; border-radius: 6px; border: 1px solid var(--border-strong); cursor: zoom-in;
   background-color: var(--bg-deep); background-repeat: no-repeat; background-size: 260% auto; background-position: 0% 100%;
 }
 .rev-corner.flipped { transform: rotate(180deg); background-position: 100% 0%; }

@@ -3420,6 +3420,11 @@ impl CollectionDb {
         })
     }
 
+    /// Forget the latest approval's Undo (it can no longer be taken back).
+    pub fn forget_review_approval(&self) {
+        let _ = self.conn.execute("DELETE FROM review_approvals", []);
+    }
+
     /// The latest approval's card name, when it can still be undone.
     pub fn last_review_approval(&self) -> Option<String> {
         self.conn

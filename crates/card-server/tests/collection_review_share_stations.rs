@@ -692,6 +692,8 @@ async fn the_review_workspace_adds_several_finishes_and_undoes_an_approval() {
     assert_eq!(st, StatusCode::CONFLICT, "{v}");
     assert_eq!(s.quantity(mine), Some(2));
     assert_eq!(s.review().await.len(), 1);
+    // It can never work now: the Undo is no longer offered
+    assert!(s.get("/api/scan/state").await.1["review_undo"].is_null());
 
     // To the scanned cards, two copies; once added to the collection the Undo is refused
     let rid2 = s.review().await[0]["id"].as_i64().unwrap();

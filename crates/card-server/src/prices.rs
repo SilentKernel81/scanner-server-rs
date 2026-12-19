@@ -108,12 +108,12 @@ impl ShopPriceRow {
         let fin = finish.to_ascii_lowercase();
         match source_id {
             "cardkingdom_usd" => match fin.as_str() {
-                "foil" => self.cardkingdom_foil,
+                "foil" | "surge" => self.cardkingdom_foil,
                 "etched" => self.cardkingdom_etched,
                 _ => self.cardkingdom,
             },
             "manapool_usd" => match fin.as_str() {
-                "foil" => self.manapool_foil,
+                "foil" | "surge" => self.manapool_foil,
                 "etched" => self.manapool_etched,
                 _ => self.manapool,
             },
@@ -339,7 +339,7 @@ pub fn price_for_source(
     match source_id {
         "scryfall_usd" => CardsDb::price_for_finish(card, finish),
         "scryfall_eur" => match fin.as_str() {
-            "foil" => card.price_eur_foil.or(card.price_eur),
+            "foil" | "surge" => card.price_eur_foil.or(card.price_eur),
             "etched" => None, // Scryfall gives no EUR etched price
             _ => card.price_eur,
         },

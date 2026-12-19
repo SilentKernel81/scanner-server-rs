@@ -2952,6 +2952,9 @@ const REV = {
   card: null,        // the printing picked
   qty: {},           // finish -> quantity
   visual: [],        // the picture's candidates
+  searchTop: null,   // the search's first card
+  searchExact: null, // ... when it was found by set and number as read
+  byHand: false,     // a card was picked by hand: no default replaces it
   treatments: null,  // the Treatment filter's choices (loaded once)
   keys: false,       // the keyboard listener is registered
 };
@@ -3052,6 +3055,8 @@ function openReviewItem(id) {
   REV.card = null;
   REV.qty = {};
   REV.visual = [];
+  REV.searchTop = REV.searchExact = null;
+  REV.byHand = false;
   const ws = $('review-workspace');
   ws.dataset.item = String(id);
   const info = reviewReasonInfo(cur.reason);
@@ -3147,7 +3152,7 @@ function openReviewItem(id) {
     if (REV.id !== id) return;
     REV.visual = vis.slice(0, 5);
     renderCandTiles('rev-visual', REV.visual, true);
-    if (!REV.card && REV.visual.length) pickReviewCard(REV.visual[0]);
+    chooseDefaultPick();
   })();
   if (cur.ocr_name || cur.ocr_set) runReviewSearch();
   else $('rev-cands').innerHTML = '<div class="muted">Nothing was read: search by name, or set and number.</div>';
@@ -3170,12 +3175,21 @@ function renderCandTiles(boxId, cards, numbered, labelPrefix = '') {
     d.innerHTML = `${numbered ? `<span class="rev-cand-n">${idx + 1}</span>` : ''}${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : ''}
       <div class="rc-name" title="${esc(c.name)}">${esc(c.name)}</div>
       <div class="rc-sub">${esc(labelPrefix)}${esc((c.set_code || '').toUpperCase())} #${esc(c.collector_number)}${sim}</div>${tags ? `<div class="rev-tags">${tags}</div>` : ''}`;
-    d.onclick = () => pickReviewCard(c);
+    d.onclick = () => pickReviewCard(c, true);
     box.appendChild(d);
   });
 }
 
-function pickReviewCard(card) {
+// The card picked until one is picked by hand, whichever answer comes first: the printing the
+// set and number as read name, else the picture's closest, else the search's first
+function chooseDefaultPick() {
+  if (REV.byHand) return;
+  const c = REV.searchExact || REV.visual[0] || REV.searchTop;
+  if (c && (!REV.card || REV.card.id !== c.id)) pickReviewCard(c, false);
+}
+
+function pickReviewCard(card, byHand) {
+  if (byHand) REV.byHand = true;
   const cur = reviewCurrent();
   if (!cur) return;
   REV.card = card;
@@ -3249,7 +3263,9 @@ async function runReviewSearch() {
     }
     if (REV.id !== id) return;
     renderCandTiles('rev-cands', cards, false);
-    if (!REV.card && cards.length) pickReviewCard(cards[0]);
+    REV.searchTop = cards[0] || null;
+    REV.searchExact = p.has('number') && cards.length ? cards[0] : null;
+    chooseDefaultPick();
   } catch (e) {
     if (REV.id === id) $('rev-cands').innerHTML = `<div class="muted">${esc(e.message)}</div>`;
   }
@@ -3287,7 +3303,7 @@ async function reviewAskAi(cur) {
     if (g.collector_number) $('rev-num').value = g.collector_number;
     if (res.card) {
       renderCandTiles('rev-cands', [res.card], false, 'AI · ');
-      pickReviewCard(res.card);
+      pickReviewCard(res.card, true);
       if (g.foil && REV.qty.foil !== undefined) pickSingleFinish('foil');
       if (res.disagrees != null) {
         $('rev-cands').insertAdjacentHTML('beforeend', '<div class="muted" style="font-size:0.8rem">The picture index sees a different card: check before adding.</div>');
@@ -3404,7 +3420,7 @@ function ensureReviewKeys() {
       }
     } else if (/^[1-5]$/.test(e.key)) {
       const c = REV.visual[Number(e.key) - 1];
-      if (c) { e.preventDefault(); pickReviewCard(c); }
+      if (c) { e.preventDefault(); pickReviewCard(c, true); }
     }
   });
 }
