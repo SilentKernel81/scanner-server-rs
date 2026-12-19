@@ -1023,8 +1023,10 @@ async function openCardModal(it) {
         finish: $('m-finish').value,
         location: $('m-loc').value.trim(),
         tags: $('m-tags').value.trim(),
-        price_usd: pVal === '' ? null : Number(pVal),
       };
+      // The price only when it was edited: a new finish or printing otherwise takes its own
+      const shownPrice = it.price_usd != null ? String(it.price_usd) : '';
+      if (pVal !== shownPrice) body.price_usd = pVal === '' ? null : Number(pVal);
       const split = $('m-split') ? Number($('m-split').value) : it.quantity;
       if (split < it.quantity) {
         if (body.quantity !== it.quantity) { toast('Change the quantity and move copies in two steps', true); return; }

@@ -340,7 +340,15 @@ The original plan:
 - **Dead code:** `web/templates/` and `web/static/` deleted (nothing referred to them; the sale picture was ported in Phase 6). The favicon moved to `web/app/` and is now served (the pages had none). The server's compose file no longer mounts `scanned_cards/` (unused).
 - **Scripts:** `scripts/fetch-ocr-runtime.sh` (the Dockerfile's model and runtime fetch for a native run; tried: byte-identical to the working `models/runtime/`), `scripts/backup-data.sh` (tried on a copy: three runs, two kept, databases intact with the same counts, photos identical, mode 700), `deploy/systemd/card-server.service` and `card-station.service` (**never run**).
 - **Tests:** `copies_split_and_merge_with_their_scans` (split, merge, out of range, bulk merge keeps scans, trade-held copies), the favicon routes, the foil marker and dash (`identify.rs`). Mutation-checked: scans, batches, history, tags, the split amount, the order of scans, bulk through the helper, the dash (all caught; the trade check is backed by the trigger).
-- **Untested:** the *Copies to change* field in a browser; the systemd units; the Docker build with `CARD_BUILD`.
+- **After the review of the phase:**
+  - A copy moved to another finish or printing kept the old price: the page always sends the price it showed. Now the page sends a price only when it was edited, and the server ignores an unchanged one when the finish or printing changes (test, mutation-checked).
+  - **Prices didn't follow a card data update** (legacy did): the update now reprices every collection under the write gate, from the button and the schedule (`start_catalog_update`). Scryfall's address is a field of the updater, so the test uses a stand-in. After an update the picture index is extended only when one exists: the first build (hours) stays the admin's button. Test, mutation-checked (both).
+  - `FEATURES.md`'s labels say what stands behind each line: a test, live, code only or never.
+  - The compose files pass `CARD_BUILD` to the build.
+- **Tried:** *Copies to change* in headless Chromium on a copy of the real collection: 3 of 24 copies to foil (a new entry at the foil price), then back (one entry of 24, the scans with it); totals (12,920 copies, 9,958 scan links, 6,427 entries) unchanged, no script errors. A server started on a `backup-data.sh` copy: the same collection, a photo byte-identical, the session valid.
+- **Found:** none of the 9,958 scan links in the live collection has its photo in `data/` (33 photos, none linked): the photos seem to have stayed with the legacy server. The pages show no photo for those entries; nothing is broken.
+- **Built:** both Docker images (server and station) from this tree; the server image started and logged the build passed in.
+- **Untested:** the systemd units.
 
 The original plan:
 

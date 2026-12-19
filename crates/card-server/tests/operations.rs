@@ -7,7 +7,9 @@
 //!   or read the API cross-site; stations, API clients and links into share pages are not;
 //! - an entry's copies split and merged (legacy `update_card`): some copies take a new condition /
 //!   finish / location, the rest stay; an entry that becomes another's key is merged into it;
-//!   the copies' scans, batches and add history go with them; trade-held copies stay.
+//!   the copies' scans, batches and add history go with them; trade-held copies stay;
+//! - a card data update reprices every collection (legacy: prices follow the card data) and
+//!   never starts a first picture index build.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -100,7 +102,7 @@ impl Server {
         let catalog: Vec<ScryfallCard> = serde_json::from_str(
             r#"[{"id": "c-bolt", "name": "Lightning Bolt", "set": "sta", "set_name": "Mystical Archive",
                  "collector_number": "42", "rarity": "rare", "type_line": "Instant", "finishes": ["nonfoil", "foil"],
-                 "prices": {"usd": "2.50"}},
+                 "prices": {"usd": "2.50", "usd_foil": "6.00"}},
                 {"id": "c-sol", "name": "Sol Ring", "set": "cmd", "set_name": "Commander",
                  "collector_number": "1", "rarity": "uncommon", "type_line": "Artifact", "finishes": ["nonfoil"],
                  "prices": {"usd": "1.00"}}]"#,
@@ -450,6 +452,19 @@ async fn copies_split_and_merge_with_their_scans() {
     assert_eq!(one(&db, "SELECT quantity FROM inventory_batches WHERE inventory_id = ?1", b), 3);
     assert_eq!(v["item"]["tags"], "deck box, binder");
 
+    // A copy changed to foil takes the foil price, also when the page sends back the price it showed
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{b}"), json!({"finish": "foil", "split_quantity": 1, "price_usd": 2.5})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!((v["item"]["finish"].as_str(), v["item"]["price_usd"].as_f64()), (Some("foil"), Some(6.0)), "{v}");
+    let foil = v["item"]["id"].as_i64().unwrap();
+    assert_eq!(one(&db, "SELECT CAST(price_usd * 100 AS INTEGER) FROM inventory WHERE id = ?1", b), 250, "the regular copies keep theirs");
+    // A price the person typed is kept
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{foil}"), json!({"price_usd": 9.99})).await;
+    assert_eq!((st, v["item"]["price_usd"].as_f64()), (StatusCode::OK, Some(9.99)), "{v}");
+    // Back with the others
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{foil}"), json!({"finish": "regular"})).await;
+    assert_eq!((st, v["item"]["id"].as_i64()), (StatusCode::OK, Some(b)), "{v}");
+
     // Out of range
     let (st, _) = s.send(Method::PATCH, &format!("/api/collection/{b}"), json!({"finish": "foil", "split_quantity": 4})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -482,4 +497,55 @@ async fn copies_split_and_merge_with_their_scans() {
     let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{d}"), json!({"location": "Shelf"})).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!((v["item"]["id"].as_i64(), v["item"]["held_quantity"].as_i64()), (Some(d), Some(2)));
+}
+
+#[tokio::test]
+async fn a_card_data_update_reprices_and_builds_no_first_index() {
+    let s = Server::start("p11-catalog").await;
+    let db = collection(&s);
+    let a = plant(&db, "Near Mint", "regular", 2, "", "p");
+    assert_eq!(one(&db, "SELECT CAST(price_usd * 100 AS INTEGER) FROM inventory WHERE id = ?1", a), 250);
+
+    // A stand-in Scryfall: the bulk description, then the cards with Bolt at a new price
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let count = asked.clone();
+    let app = axum::Router::new()
+        .route(
+            "/bulk",
+            axum::routing::get(move || async move { axum::Json(json!({"download_uri": format!("http://{addr}/cards.json"), "updated_at": "2026-12-18T10:00:00Z"})) }),
+        )
+        .route(
+            "/cards.json",
+            axum::routing::get(move || {
+                let count = count.clone();
+                async move {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::Json(json!([
+                        {"id": "c-bolt", "name": "Lightning Bolt", "set": "sta", "set_name": "Mystical Archive", "collector_number": "42",
+                         "rarity": "rare", "type_line": "Instant", "finishes": ["nonfoil", "foil"], "prices": {"usd": "3.75", "usd_foil": "7.00"}},
+                        {"id": "c-sol", "name": "Sol Ring", "set": "cmd", "set_name": "Commander", "collector_number": "1",
+                         "rarity": "uncommon", "type_line": "Artifact", "finishes": ["nonfoil"], "prices": {"usd": "1.00"}}
+                    ]))
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    s.state.catalog_updater.set_bulk_url(&format!("http://{addr}/bulk"));
+
+    let (st, v) = s.send(Method::POST, "/api/admin/catalog/update", json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let mut price = 0;
+    for _ in 0..100 {
+        price = one(&db, "SELECT CAST(price_usd * 100 AS INTEGER) FROM inventory WHERE id = ?1", a);
+        if price == 375 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "the stand-in was asked");
+    assert_eq!(price, 375, "the entry takes the new card data's price");
+    let sync = s.state.index_updater.status();
+    assert!(!sync.running && sync.phase.is_empty(), "no first index build: {sync:?}");
 }

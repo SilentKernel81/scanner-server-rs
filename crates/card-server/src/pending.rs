@@ -107,15 +107,7 @@ fn run_due_schedules(state: &AppState) {
     }
     let now_ts = chrono::Utc::now().timestamp();
     if due_for_schedule(state, "schedule_last_catalog_ts", cfg.catalog_every_hours, now_ts) {
-        if let Ok(true) = state.catalog_updater.trigger_with_index(
-            state.cards_db.path().to_path_buf(),
-            Some((
-                state.data_dir.clone(),
-                state.cards_db.clone(),
-                state.reading.clone(),
-                state.index_updater.clone(),
-            )),
-        ) {
+        if let Ok(true) = crate::routes::cards::start_catalog_update(state) {
             let _ = state.db.set_server_setting("schedule_last_catalog_ts", &json!(now_ts));
             tracing::info!("Auto-schedule triggered Scryfall catalog + index sync");
         }

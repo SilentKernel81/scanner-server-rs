@@ -88,22 +88,55 @@ pub async fn admin_catalog_status(
     }))
 }
 
+/// Every person's collection priced again from the card data and the chosen source (legacy:
+/// prices follow the card data). Returns the entries repriced.
+pub fn reprice_everyone(st: &AppState, source: &str) -> usize {
+    let mut updated_total = 0usize;
+    if let Ok(users) = st.db.list_users() {
+        for u in users {
+            if let Ok(store) = st.user_store(&u.id) {
+                if let Ok(cdb) = CollectionDb::open(&store.collection_db()) {
+                    match cdb.reprice_all(&st.cards_db, &st.shop_prices, source) {
+                        Ok(n) => updated_total += n,
+                        Err(e) => tracing::warn!("Repricing a collection failed: {e}"),
+                    }
+                }
+            }
+        }
+    }
+    updated_total
+}
+
+/// Download the card data again (the button, or the schedule). When it succeeded: the picture
+/// index fetches the new printings, and every collection takes the new data's prices (under
+/// the write gate).
+pub fn start_catalog_update(st: &AppState) -> Result<bool, String> {
+    let after = st.clone();
+    st.catalog_updater.trigger_with_index(
+        st.cards_db.path().to_path_buf(),
+        Some((
+            st.data_dir.clone(),
+            st.cards_db.clone(),
+            st.reading.clone(),
+            st.index_updater.clone(),
+        )),
+        Some(Box::pin(async move {
+            let _writing = crate::maintenance::writing(&after).await;
+            let source = prices::active_price_source(&after.db).id;
+            let st = after.clone();
+            match tokio::task::spawn_blocking(move || reprice_everyone(&st, source)).await {
+                Ok(n) => tracing::info!("Card data updated: {n} collection entries repriced"),
+                Err(e) => tracing::warn!("Repricing after the card data update failed: {e}"),
+            }
+        })),
+    )
+}
+
 pub async fn admin_catalog_update(
     State(st): State<AppState>,
     _admin: AdminUser,
 ) -> Result<impl IntoResponse, ApiError> {
-    let started = st
-        .catalog_updater
-        .trigger_with_index(
-            st.cards_db.path().to_path_buf(),
-            Some((
-                st.data_dir.clone(),
-                st.cards_db.clone(),
-                st.reading.clone(),
-                st.index_updater.clone(),
-            )),
-        )
-        .map_err(ApiError::internal)?;
+    let started = start_catalog_update(&st).map_err(ApiError::internal)?;
     Ok(Json(json!({
         "success": true,
         "started": started,
@@ -164,18 +197,7 @@ pub async fn admin_set_price_source(
 ) -> Result<impl IntoResponse, ApiError> {
     let active = prices::save_price_source(&st.db, &req.source).map_err(ApiError::bad_request)?;
     // Reprice every user's collection immediately using the new active source
-    let mut updated_total = 0usize;
-    if let Ok(users) = st.db.list_users() {
-        for u in users {
-            if let Ok(store) = st.user_store(&u.id) {
-                if let Ok(cdb) = CollectionDb::open(&store.collection_db()) {
-                    if let Ok(n) = cdb.reprice_all(&st.cards_db, &st.shop_prices, active.id) {
-                        updated_total += n;
-                    }
-                }
-            }
-        }
-    }
+    let updated_total = reprice_everyone(&st, active.id);
     Ok(Json(json!({
         "success": true,
         "source": active,

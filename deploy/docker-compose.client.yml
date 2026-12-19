@@ -6,6 +6,9 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
       target: client
+      args:
+        # Which build this is (no .git inside the build): CARD_BUILD=$(git rev-parse --short=12 HEAD)
+        CARD_BUILD: ${CARD_BUILD:-}
     image: mtg-scanner-station-rs
     container_name: mtg-scanner-station
     init: true

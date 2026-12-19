@@ -19,9 +19,9 @@ docker compose up -d --build        # http://<this machine>:5000
 - `SCANNER_PORT` (default 5000) and `SCANNER_BIND` (e.g. `127.0.0.1` to keep it to this machine)
   in `deploy/.env` or the environment; `SCANNER_UID` / `SCANNER_GID` for the owner of `data/`.
 - **NVIDIA GPU:** `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d`.
-  Without a GPU, OCR runs on the CPU (about 0.7 s a card).
-- To stamp the build into the logs and the support file:
-  `docker compose build --build-arg CARD_BUILD=$(git rev-parse --short=12 HEAD)`.
+  Without a GPU, OCR runs on the CPU (reading takes about 1.4 s a card).
+- To stamp the build into the logs and the support file (else "unknown build"):
+  `CARD_BUILD=$(git rev-parse --short=12 HEAD) docker compose up -d --build`.
 
 ### Without Docker
 
@@ -68,7 +68,7 @@ scripts/build-station-appimage.sh   # dist/Card_Scanner_Station-<arch>.AppImage
 
 The setup page opens (http://localhost:8080): the server's address, the token, the camera. The
 tray icon has Open Setup Page, Open Server, Restart and Quit. Its data is in
-`~/.mtg-scanner-station` (settings, captures waiting to be sent, `station.log`).
+`~/.mtg-scanner-station/data/` (settings, captures waiting to be sent, `logs/station.log`).
 
 ### With Docker
 
@@ -89,11 +89,13 @@ cargo build --release -p card-station
 
 Options: `--id`, `--name`, `--setup-port` (8080; 0 = no setup page), `--no-tray`,
 `--no-browser`, `--quit`. As a user service: `deploy/systemd/card-station.service`. Your user
-must be in the `video` group.
+must be in the `video` group. A station built from a checkout keeps its data in the checkout's
+`data/` (beside a server's, when both run from there); `MTG_SCANNER_HOME=<folder>` puts it
+elsewhere.
 
 ## 3. Updating
 
-- **Docker:** `git pull && cd deploy && docker compose up -d --build`.
+- **Docker:** `git pull && cd deploy && CARD_BUILD=$(git rev-parse --short=12 HEAD) docker compose up -d --build`.
 - **Native:** stop the server, `git pull && cargo build --release`, start it.
 - A new version migrates its databases when it opens them. Before updating a server with data
   you care about, take a backup (below).

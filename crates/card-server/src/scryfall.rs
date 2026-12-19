@@ -17,15 +17,23 @@ pub struct CatalogSyncStatus {
 #[derive(Clone, Default)]
 pub struct CatalogUpdater {
     status: Arc<Mutex<CatalogSyncStatus>>,
+    /// Where the bulk-data description is asked for: Scryfall's own address unless set (tests
+    /// point it at a stand-in).
+    bulk_url: Arc<Mutex<Option<String>>>,
 }
 
 impl CatalogUpdater {
+    /// Ask `url` for the bulk-data description instead of Scryfall (a stand-in or a mirror).
+    pub fn set_bulk_url(&self, url: &str) {
+        *self.bulk_url.lock().unwrap() = Some(url.to_string());
+    }
+
     pub fn status(&self) -> CatalogSyncStatus {
         self.status.lock().unwrap().clone()
     }
 
     pub fn trigger(&self, target_db: PathBuf) -> Result<bool, String> {
-        self.trigger_with_index(target_db, None)
+        self.trigger_with_index(target_db, None, None)
     }
 
     pub fn trigger_with_index(
@@ -37,6 +45,7 @@ impl CatalogUpdater {
             Arc<crate::reading::ReadingEngine>,
             crate::reading::IndexUpdater,
         )>,
+        then: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
     ) -> Result<bool, String> {
         {
             let mut st = self.status.lock().unwrap();
@@ -49,8 +58,9 @@ impl CatalogUpdater {
             st.error = None;
         }
         let status_arc = self.status.clone();
+        let bulk_url = self.bulk_url.lock().unwrap().clone().unwrap_or_else(|| SCRYFALL_BULK_URL.to_string());
         tokio::spawn(async move {
-            let res = run_scryfall_sync(target_db, status_arc.clone()).await;
+            let res = run_scryfall_sync(target_db, status_arc.clone(), &bulk_url).await;
             {
                 let mut st = status_arc.lock().unwrap();
                 st.running = false;
@@ -78,7 +88,16 @@ impl CatalogUpdater {
                     let c = cards_db.clone();
                     let r = reading.clone();
                     let _ = tokio::task::spawn_blocking(move || r.reload(&d, &c)).await;
-                    let _ = idx_updater.trigger(data_dir, cards_db, reading);
+                    // Only an index that exists is extended: the first build (hours, every
+                    // printing's picture) is the admin's button, never a side effect (legacy rule)
+                    if reading.health().image_index_count > 0 {
+                        let _ = idx_updater.trigger(data_dir, cards_db, reading);
+                    } else {
+                        tracing::info!("Card data updated; no picture index yet, so none is built (Admin > Card Data & Prices)");
+                    }
+                }
+                if let Some(then) = then {
+                    then.await;
                 }
             }
         });
@@ -347,6 +366,7 @@ pub fn write_cards_db_atomic(
 async fn run_scryfall_sync(
     target_db: PathBuf,
     status: Arc<Mutex<CatalogSyncStatus>>,
+    bulk_url: &str,
 ) -> Result<usize, String> {
     let client = reqwest::Client::builder()
         .user_agent("card-scanner-rs/0.1")
@@ -354,7 +374,7 @@ async fn run_scryfall_sync(
         .map_err(|e| e.to_string())?;
 
     let meta: BulkMeta = client
-        .get(SCRYFALL_BULK_URL)
+        .get(bulk_url)
         .header("Accept", "application/json")
         .send()
         .await

@@ -1,8 +1,10 @@
 # Features
 
 Everything the Rust version does, section by section, as found in the code on 2026-12-18. Each
-item says how it was checked: **tests** (the automated suite, on temporary data), **live** (the
-real program, a real camera or a copy of real data), or **never tried**. [INSTALL.md](INSTALL.md)
+item says how it was checked: **tests** (the automated suite, on temporary data; the test
+names are in [TEST_CASES.md](TEST_CASES.md)), **live** (the real program, a real camera or a
+copy of real data, as recorded in PORTING_PLAN.md), **code only** (written, read, not tested),
+or **never tried**. [INSTALL.md](INSTALL.md)
 says how to run it, [TEST_CASES.md](TEST_CASES.md) is the list to check by hand, and
 [PORTING_PLAN.md](PORTING_PLAN.md) has the details of each change.
 
@@ -15,12 +17,12 @@ The program has two parts: **camera stations** (find and capture the card) and *
   passwords; nobody signs up alone and nobody is signed in automatically, on a home server or
   the desktop program. Each person has a workspace of their own (`data/users/<id>/`): collection,
   scanned cards, review queue, decks, trades, Arena collection, other people's collections,
-  photos and backups. *Tests.*
+  photos and backups. *Tests (`auth_users_shares_stations`, `collection_decks_shares`).*
 - **Share links (view only):** the collection, the decks or both, with or without prices,
   locations and scans; they can expire and be revoked. Nothing can be changed through one.
   *Tests; the page in a headless browser.*
-- **API tokens** for tools such as the MCP server: read-only unless writes are allowed; never
-  admin actions. *Tests.*
+- **API tokens** for tools such as the MCP server: read-only unless writes are allowed (*tests*);
+  never admin actions (*code only*).
 - **Requests from other web pages are refused:** a change sent by another site, or another
   program on the same machine, gets a 403; so does reading the API cross-site. Stations, the
   phone and API tokens send no `Origin` and pass. *Tests; live with curl.*
@@ -32,33 +34,42 @@ The program has two parts: **camera stations** (find and capture the card) and *
   GPIO droppers were dropped (2026-12-17).
 - **Finds the card by its outline** with the corner network (`models/corner_net.onnx`), on a
   half-size live picture; captures the full-size frame once the card lies still and sharp, and
-  beeps. Manual capture and a fixed-area mode are there too. *Live (Anker PowerConf C200).*
+  beeps. Manual capture and a fixed-area mode are there too. *Live (Anker PowerConf C200);
+  the corner network on a real frame in a unit test.*
 - **Focus:** a sweep finds the sharpest lens position and locks it; a focus check every N cards,
   a check before the first card of a run, a sweep when cards get blurrier and when a still card
   stays blurry. *Unit tests; live on the C200.*
 - **A card back stops the camera** (per station, on by default): a card face down at the end of
   a stack ends the run; the back is not added. *Tests; never with a real card back on camera.*
 - **A Wi-Fi card feeder** (the card-dropper project): found on the network, paired once, one
-  numbered request per card, waiting for focus checks. *Tests with a stand-in feeder; never with
-  the real feeder.*
+  numbered request per card, waiting for focus checks. *Its settings' validation is tested; the
+  pairing and the requests are code only (no stand-in feeder test); never with the real
+  feeder.*
 - **Nothing is lost on the way:** captures wait on disk while the server is away and are sent
-  later; a capture sent twice is one card (the server keeps a record per capture). *Tests.*
+  later (*live; the station's outbox has no test*); a capture sent twice is one card (the server
+  keeps a record per capture; *tests*).
 - **Setup page** (port 8080, password-protected): the server's address, name, token, camera,
   crop, a test picture. **System tray** (Open Setup Page, Open Server, Restart, Quit),
-  single-instance lock, `--quit`. *Live on Omarchy/Hyprland.*
+  single-instance lock, `--quit`. *Live on Omarchy/Hyprland (used throughout the port); the
+  setup login has a unit test.*
 - **Debug trace:** the frames before and after a doubtful moment, kept on disk. *Unit tests.*
-- **Log file** `station.log` and `crash-station.log` in the station's data folder. *Tests.*
+- **Log file** `station.log` and `crash-station.log` in the station's data folder
+  (`~/.mtg-scanner-station/data/logs/` for the AppImage). *The log writer and crash hook are
+  unit-tested; the station's own log never looked at.*
 - **Runs as** a Docker container or the station AppImage (`scripts/build-station-appimage.sh`).
 
 ## 3. Reading and matching (the server)
 
 - **The picture first:** a fingerprint of the capture against every printing of the card data
   (the picture index), with the set symbol's shield for old frames; then **OCR** (PP-OCRv6 in
-  process, WebGPU or CPU) for the name, set code and collector number. *Tests on real
-  captures; live scans since the port.*
+  process, WebGPU or CPU) for the name, set code and collector number; about 1.4 s a card on the
+  CPU. *Tests on real captures and the legacy decision cases; live (the reading log holds real
+  scans).*
 - **Foil or regular** from the ★ / • next to the set code (a dash counts as a dot), the foil
-  network on the set line, and which finishes the printing exists in. *Tests.*
-- **Tokens** are matched by the `T 0001` collector line. *Tests.*
+  network on the set line, and which finishes the printing exists in. *Tests (the legacy finish
+  cases; the dash in a unit test).*
+- **Tokens** are matched by the `T 0001` collector line (filed under the token set, `t` + the
+  code). *Code only.*
 - **Options per station:** cards all the same way up, stop at a card back, fast scan.
   **Double-scan guard:** the same card twice within 1,000 ms (by the station's clock) goes to
   review. *Tests; live.*
@@ -73,8 +84,11 @@ The program has two parts: **camera stations** (find and capture the card) and *
   Scanning never sends a picture to an AI. *Tests with a stand-in provider; never against a
   real one since the change.*
 - **The reading log** `data/logs/reading.jsonl`: what each step said about every capture.
-- **Card data** from Scryfall: download, safe replacement, automatic updates; after an update
-  the picture index fetches the new printings' pictures itself. *Live.*
+  *Live.* Nothing sums it up yet (legacy `reading_report` not ported).
+- **Card data** from Scryfall: download, safe replacement, automatic updates. After an update
+  every collection takes the new data's prices (*tests, with a stand-in Scryfall*), and the
+  picture index fetches the new printings' pictures itself when an index exists; the first
+  build is only ever the admin's button (*tests*; the extension itself *code only*).
 - **The picture index as one file:** export, import (checked whole, the previous one kept as a
   backup), so a second server or the desktop program needn't build its own. *Tests; live on
   copies of real data (117,466 printings).*
@@ -91,12 +105,17 @@ The program has two parts: **camera stations** (find and capture the card) and *
   the days chosen. *Tests.*
 - **Send back to review:** one copy, with its scan, goes back to the review queue. *Tests;
   headless browser.*
-- **Statistics:** totals, value, breakdowns, the most valuable cards.
+- **Statistics:** totals, value, breakdowns, the most valuable cards. *Code only.*
 - **Prices:** TCGplayer (USD) or Cardmarket (EUR) from Scryfall, or Card Kingdom / Mana Pool
-  from MTGJSON; Card Kingdom's buylist offer beside each card.
-- **Import and export:** this program's CSV, Moxfield, Archidekt and ManaBox. *Tests; never a
-  real ManaBox or Archidekt file.*
+  from MTGJSON; Card Kingdom's buylist offer beside each card. A copy moved to another finish or
+  printing takes that one's price. *Tests (shop prices, the buylist, the finish price); a
+  change of source repricing everything: code only.*
+- **Import and export:** the collection imports a CSV by its column names (this program's,
+  and files with Moxfield's or ManaBox's usual names) and exports this program's CSV, Moxfield
+  and Archidekt; other people's collections import each format by name. *Tests (round trips,
+  every format for other collections); never a real ManaBox or Archidekt file.*
 - **MTG Arena collection** from an exporter's files, kept beside the paper one, with wildcards.
+  *Tests.*
 - **Backups:** each person's (automatic only when something changed, on demand, downloaded,
   uploaded, restored; a restore first backs up what is there), and the admin's **server
   backup** (every account, collection, photo and the picture index in one zip, restored with
@@ -109,32 +128,37 @@ The program has two parts: **camera stations** (find and capture the card) and *
 - **A deck builder** for Commander, Standard, Pioneer, Modern, Legacy, Vintage, Pauper,
   Historic, Timeless, Alchemy, Brawl and Standard Brawl, paper or Arena: size, copy limits, side
   board, banned cards, colour identity. A commander deck's side board is "being considered".
+  *Tests (some formats; all twelve are in `legality.rs`).*
 - **Ownership:** copies owned, copies used by another deck, *exact set* for rebuilding a printed
   deck. **Decklists:** paste, a Moxfield or Archidekt URL, export as text, a buy list or Arena's
-  Import format with the wildcards needed.
+  Import format with the wildcards needed. *Tests.*
 - **Ideas from other sites** (kept apart from scanning, cached): EDHREC suggestions for a
   commander, popular decks (Archidekt, Moxfield), *What can I build?* (commanders, decks with a
   card, precons), MTGJSON's printed precons and *I own this precon*, spare cards. *Tests against
   stand-ins; live against the real sites once.*
 - **An MCP server** (`card-mcp`) lets an AI assistant read decks and collections, check a deck,
   suggest cards and, with `--allow-deck-writes`, create and change decks (never delete).
+  *Tests (`card-mcp`, a stand-in server).*
 
 ## 6. Trades and other people's collections
 
 - **Trades:** set copies aside, change them, confirm (they leave) or cancel; history; export.
-- **What a trade receives** from someone else's imported collection (a record only).
+  *Tests; headless browser.*
+- **What a trade receives** from someone else's imported collection (a record only). *Tests.*
 - **Other people's collections** imported under their name, browsed, searched, deleted.
-- **A buy list** grouped by seller, capped at what each has, exported.
+  *Tests; headless browser.*
+- **A buy list** grouped by seller, capped at what each has, exported. *Tests.*
 - **A sale picture:** a 3 × 3 grid of your own scans of a trade's cards. *Headless browser;
   never posted anywhere.*
 
 ## 7. Running it
 
 - **Docker** images for the server (with an NVIDIA option) and a station (`deploy/`); a station
-  AppImage; systemd units (`deploy/systemd/`). A desktop program with server and station in one
-  is Phase 12 (not done).
+  AppImage; systemd units (`deploy/systemd/`, *never run*). A desktop program with server and
+  station in one is Phase 12 (not done). *Both images built and the server image started
+  (2026-12-18).*
 - **Logs:** `data/logs/app.log`, `errors.log`, `crash-server.log` (size-capped, rotated); every
-  start logs which build it is.
+  start logs which build it is. *Unit tests; live (a warning in errors.log, the build line).*
 - **Support file** (Admin > Storage & Backups): one zip of plain text to send to whoever helps, with every key,
   password hash, token, share link, person's name, address and this computer's name removed.
   *Tests with every secret planted; live on a copy of real data.*

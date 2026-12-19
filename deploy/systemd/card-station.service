@@ -3,7 +3,8 @@
 #
 # Assumes a checkout at /opt/card-scanner built with `cargo build --release -p card-station`
 # (or point ExecStart at the station AppImage). Its settings come from its setup page
-# (http://localhost:8080) and live in ~/.mtg-scanner-station.
+# (http://localhost:8080) and live in ~/.mtg-scanner-station/data (MTG_SCANNER_HOME below; a
+# checkout build would otherwise use the checkout's data/).
 #
 #   mkdir -p ~/.config/systemd/user && cp deploy/systemd/card-station.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload && systemctl --user enable --now card-station
@@ -15,6 +16,7 @@ After=graphical-session.target
 
 [Service]
 Type=simple
+Environment=MTG_SCANNER_HOME=%h/.mtg-scanner-station
 ExecStart=/opt/card-scanner/target/release/card-station --no-browser
 ExecStop=/opt/card-scanner/target/release/card-station --quit
 Restart=on-failure

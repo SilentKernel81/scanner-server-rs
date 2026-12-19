@@ -1189,7 +1189,11 @@ impl CollectionDb {
                 .as_deref()
                 .filter(|cid| Some(*cid) != cur.card_id.as_deref())
                 .and_then(|cid| cards_db.get_by_id(cid));
-            let price = input.price_usd.or_else(|| {
+            // A price sent back unchanged is no override: with another finish or printing the
+            // copies take that one's price (the entry window sends the price it showed)
+            let finish_or_printing = switched.is_some() || finish != cur.finish;
+            let override_price = input.price_usd.filter(|p| !(finish_or_printing && Some(*p) == cur.price_usd));
+            let price = override_price.or_else(|| {
                 switched
                     .as_ref()
                     .and_then(|c| CardsDb::price_for_finish(c, &finish))

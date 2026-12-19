@@ -117,7 +117,7 @@ CREATE TABLE server_settings (
 ## 4. Auth, Roles & Axum Extractors
 
 - **Bootstrap:** When `users` is empty, the server shows a one-time setup screen to create the initial `admin` account and adopts any legacy single-user DBs in `data/` into `data/users/<admin_id>/`.
-- **Account management:** Admins create/disable/reset accounts in **Settings → Users** (no open self-signup by default).
+- **Account management:** Admins create/disable/reset accounts in **Admin → Users & Stations** (no self-signup).
 - **Session cookies:** `HttpOnly; SameSite=Lax; Path=/`; wrong-password backoff slows brute force. `Secure` is **not** set yet, also behind an HTTPS proxy (a gap in PORTING_PLAN.md).
 - **Compile-time enforcement via Axum extractors:**
   - `AuthUser`: validates session cookie, loads user record + scoped `UserStore` (`data/users/<id>/`).
@@ -128,7 +128,7 @@ CREATE TABLE server_settings (
 
 ## 5. Shareable View-Only Links
 
-- Any logged-in user can create, label, configure, and revoke share links from **Settings → Sharing** (or a **Share** button on Collection / Decks).
+- Any logged-in user can create, label, configure, and revoke share links from **Sharing & Stations**.
 - Routes:
   - `GET /share/:token` — renders the read-only Collection/Decks page (hides all add/edit/delete/scan/trade/settings controls).
   - `GET /api/share/:token/collection` — allowed when `scope` includes `collection`.
@@ -145,7 +145,7 @@ CREATE TABLE server_settings (
 No changes are required in `crates/card-station` — ownership and routing live entirely on the server:
 
 - **Personal station (`owner_user_id = Some(uid)`):**
-  - Any user can generate a personal station token in Settings and paste it into their own `card-station` setup page (or an admin can assign an existing station to a user).
+  - Any user can generate a personal station token in Sharing & Stations and paste it into their own `card-station` setup page (or an admin can assign an existing station to a user).
   - Visible and controllable only by its owner (and admins).
   - Captures, live preview, and review items always route directly to `owner_user_id` with no claiming step.
 - **Shared station (`owner_user_id = None`):**
