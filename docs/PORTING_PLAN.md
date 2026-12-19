@@ -27,7 +27,7 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 10 | Operations: logs, support bundle, Origin check (compress not needed) | M | ☑ |
 | 11 | Docs, dead code, packaging (+ entry split / merge, build stamp) | M | ☑ |
 | 12 | Standalone desktop program (AppImage: server + station in one) | L | ☐ |
-| 13 | Review workspace (legacy 2026-11-26) + `Secure` cookie over HTTPS | M | ☐ |
+| 13 | Review workspace (legacy 2026-11-26) (the `Secure` cookie done ahead) | M | ☐ |
 | 14 | Photo size setting, storage compress, high-res capture copies, EDHREC average deck | M | ☐ |
 | 15 | Training / detector tools in Rust; made-up test fixtures | L | ☐ |
 
@@ -451,9 +451,9 @@ The app is to be refactored (user, 2026-12-17). Until then, server work doesn't 
 10. ~~The standalone's own camera~~. **Decided: shared** (any signed-in user claims it; Phase 12.4).
 11. ~~The Host name check~~. **Decided: no** (local network only, no proxy).
 12. ~~A station's own support file~~. **Decided: no.**
-13. ~~`Secure` on the session cookie~~. **Decided: yes, only for a request that came over HTTPS** (directly or `X-Forwarded-Proto: https`); plain HTTP keeps working (Phase 13).
+13. ~~`Secure` on the session cookie~~. **Done 2026-12-18:** added only for a request that came over HTTPS (`X-Forwarded-Proto: https` or `Forwarded: proto=https`); plain HTTP keeps working (`auth::secure_cookie_over_https`, a test, mutation-checked).
 14. ~~Photo sizes~~. **Decided: one picture per scan, its size a setting** (Phase 14).
 15. ~~EDHREC's average deck~~. **Decided: port it** (Phase 14).
 16. ~~Real third-party data in the test fixtures~~. **Decided: replace it with made-up data** (Phase 15).
 17. ~~Reverse proxy~~. **Decided: none**; the server stays on the local network.
-18. ~~The scan photos left with the legacy checkout~~. **Done 2026-12-18:** the 1,226 linked photos in `~/Projects/scanner-server/data/captures/` copied into the live workspace (after a `backup-data.sh` copy in `~/card-scanner-backups/`); the other 8,732 are not on this machine.
+18. ~~The scan photos left with the legacy checkout~~. **Done 2026-12-18:** the 1,226 linked photos in `~/Projects/scanner-server/data/captures/` copied into the live workspace (after a `backup-data.sh` copy in `~/card-scanner-backups/`); the rest, and the 7,620 high-res copies (`captures_full/`), from the legacy server's `~/scanner-server/data/` (rsync, read-only there, nothing overwritten). All 9,958 links have their file.

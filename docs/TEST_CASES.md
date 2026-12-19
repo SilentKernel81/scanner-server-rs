@@ -18,6 +18,7 @@ compare database rows, quantities, scans and batches before and after, not the p
 | AUTH-02 | P0 | A member reads or writes another person's collection, captures, decks | 404 / 403, nothing leaks | Auto `auth_users_shares_stations` |
 | AUTH-03 | P1 | Wrong passwords in a row | Back-off | **No test** (code only) |
 | AUTH-04 | P0 | A share link: each scope, prices / locations / scans off and on, expired, revoked | Only what was chosen; no write route | Auto `collection_decks_shares`, `collection_review_share_stations`; Live (headless) |
+| AUTH-06 | P1 | Sign in over plain HTTP, then through an HTTPS proxy (`X-Forwarded-Proto`, `Forwarded`); sign out | `Secure` only over HTTPS, the clearing cookie too | Auto `operations` (`the_session_cookie_is_secure_only_over_https`) |
 | AUTH-05 | P1 | API token read-only, then with writes; an admin route with a token | Writes refused, then allowed; admin always refused | Auto `trades_prices_decks_api` (read-only / writes); the admin refusal: code only |
 | SEC-01 | P0 | A POST from another origin, another port, `Origin: null`; a cross-site API GET | 403, nothing written | Auto `operations`; Live (curl) |
 | SEC-02 | P1 | Stations, API clients, a link into a share page from another site | Pass | Auto `operations` |

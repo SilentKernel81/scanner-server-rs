@@ -111,6 +111,53 @@ pub fn clear_session_cookie_header() -> String {
     format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
 }
 
+/// Whether the browser reached this server over HTTPS. The server speaks plain HTTP itself, so
+/// only a proxy in front can say so (`X-Forwarded-Proto` or `Forwarded: proto=https`). A client
+/// that lies gets nothing but a cookie its own browser won't send over HTTP.
+pub fn came_over_https(headers: &HeaderMap) -> bool {
+    let forwarded_proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"));
+    let forwarded = headers
+        .get(axum::http::header::FORWARDED)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .is_some_and(|first| {
+            first.split(';').any(|kv| kv.trim().eq_ignore_ascii_case("proto=https"))
+        });
+    forwarded_proto || forwarded
+}
+
+/// Middleware: the session cookie gets `Secure` when the request came over HTTPS, so the
+/// browser never sends it back over plain HTTP; over plain HTTP it stays as it is (a cookie
+/// with `Secure` would not be stored at all).
+pub async fn secure_cookie_over_https(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let https = came_over_https(req.headers());
+    let mut res = next.run(req).await;
+    if https {
+        let headers = res.headers_mut();
+        let cookies: Vec<_> = headers.get_all(axum::http::header::SET_COOKIE).iter().cloned().collect();
+        if !cookies.is_empty() {
+            headers.remove(axum::http::header::SET_COOKIE);
+            for c in cookies {
+                let text = c.to_str().unwrap_or_default();
+                let value = if text.starts_with(&format!("{SESSION_COOKIE}=")) && !text.contains("; Secure") {
+                    axum::http::HeaderValue::from_str(&format!("{text}; Secure")).unwrap_or(c)
+                } else {
+                    c
+                };
+                headers.append(axum::http::header::SET_COOKIE, value);
+            }
+        }
+    }
+    res
+}
+
 /// Axum extractor for any authenticated user (validates session cookie OR `Authorization: Bearer` API token).
 pub struct AuthUser {
     pub user: User,

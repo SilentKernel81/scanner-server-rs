@@ -118,7 +118,7 @@ CREATE TABLE server_settings (
 
 - **Bootstrap:** When `users` is empty, the server shows a one-time setup screen to create the initial `admin` account and adopts any legacy single-user DBs in `data/` into `data/users/<admin_id>/`.
 - **Account management:** Admins create/disable/reset accounts in **Admin → Users & Stations** (no self-signup).
-- **Session cookies:** `HttpOnly; SameSite=Lax; Path=/`; wrong-password backoff slows brute force. `Secure` is **not** set yet, also behind an HTTPS proxy (a gap in PORTING_PLAN.md).
+- **Session cookies:** `HttpOnly; SameSite=Lax; Path=/`; wrong-password backoff slows brute force. `Secure` is added when the request came over HTTPS (a proxy's `X-Forwarded-Proto: https` or `Forwarded: proto=https`; the server itself speaks HTTP), so plain HTTP on the home network keeps working.
 - **Compile-time enforcement via Axum extractors:**
   - `AuthUser`: validates session cookie, loads user record + scoped `UserStore` (`data/users/<id>/`).
   - `AdminUser`: wraps `AuthUser` and requires `role == Role::Admin`.

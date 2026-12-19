@@ -449,6 +449,7 @@ pub fn build_router(state: AppState) -> Router {
             maintenance::write_gate,
         ))
         // Outermost: a page of another origin is refused before anything else runs
+        .layer(axum::middleware::from_fn(auth::secure_cookie_over_https))
         .layer(axum::middleware::from_fn(origin::reject_other_sites))
         .with_state(state)
 }

@@ -8,6 +8,7 @@
 //! - an entry's copies split and merged (legacy `update_card`): some copies take a new condition /
 //!   finish / location, the rest stay; an entry that becomes another's key is merged into it;
 //!   the copies' scans, batches and add history go with them; trade-held copies stay;
+//! - the session cookie gets `Secure` only for a request that came over HTTPS (a proxy says so);
 //! - a card data update reprices every collection (legacy: prices follow the card data) and
 //!   never starts a first picture index build.
 
@@ -560,4 +561,42 @@ async fn a_card_data_update_reprices_and_builds_no_first_index() {
     assert_eq!(one(&db, "SELECT CAST(price_usd * 100 AS INTEGER) FROM inventory WHERE id = ?1", sol), 80, "no price in the new data: the old one stays");
     let sync = s.state.index_updater.status();
     assert!(!sync.running && sync.phase.is_empty(), "no first index build: {sync:?}");
+}
+
+#[tokio::test]
+async fn the_session_cookie_is_secure_only_over_https() {
+    let s = Server::start("p13-secure").await;
+    let sign_in = |extra: Option<(&'static str, &'static str)>| {
+        let s = &s;
+        async move {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header("content-type", "application/json");
+            if let Some((k, v)) = extra {
+                req = req.header(k, v);
+            }
+            let res = s.app.clone().oneshot(req.body(Body::from(json!({"username": "admin", "password": "secretpassword123"}).to_string())).unwrap()).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            res.headers().get("set-cookie").unwrap().to_str().unwrap().to_string()
+        }
+    };
+    // Plain HTTP (the home network): as before, or the browser would not keep it
+    let plain = sign_in(None).await;
+    assert!(plain.starts_with("card_scanner_session=") && plain.contains("HttpOnly") && !plain.contains("Secure"), "{plain}");
+    // Through an HTTPS proxy, either header
+    for h in [("x-forwarded-proto", "https"), ("forwarded", "for=10.0.0.2;proto=https")] {
+        let c = sign_in(Some(h)).await;
+        assert!(c.starts_with("card_scanner_session=") && c.ends_with("; Secure") && c.matches("Secure").count() == 1, "{h:?}: {c}");
+    }
+    assert!(!sign_in(Some(("x-forwarded-proto", "http"))).await.contains("Secure"));
+    // Signing out over HTTPS clears the same (Secure) cookie
+    let res = s
+        .app
+        .clone()
+        .oneshot(Request::builder().method("POST").uri("/api/auth/logout").header("cookie", &s.cookie).header("x-forwarded-proto", "https").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let out = res.headers().get("set-cookie").unwrap().to_str().unwrap();
+    assert!(out.contains("Max-Age=0") && out.ends_with("; Secure"), "{out}");
 }
