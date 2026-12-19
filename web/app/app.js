@@ -3196,7 +3196,13 @@ function renderReviewStrip() {
   }).join('') + (SCAN.review.length > start + max ? `<span class="muted rev-more">+${SCAN.review.length - start - max} more</span>` : '');
   strip.querySelectorAll('[data-rev]').forEach((b) => { b.onclick = () => openReviewItem(Number(b.dataset.rev)); });
   const cur = strip.querySelector('.rev-thumb.current');
-  if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (cur) {
+    // Keep the current thumbnail in the strip's view (scrolling the strip only, never the page)
+    const box = strip.getBoundingClientRect();
+    const at = cur.getBoundingClientRect();
+    if (at.top < box.top) strip.scrollTop -= box.top - at.top + 2;
+    else if (at.bottom > box.bottom) strip.scrollTop += at.bottom - box.bottom + 2;
+  }
   $('rev-pos').textContent = `${REV.index + 1} of ${SCAN.review.length}`;
   $('rev-prev').disabled = $('rev-next').disabled = SCAN.review.length < 2;
   const undo = $('rev-undo');

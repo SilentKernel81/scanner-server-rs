@@ -59,6 +59,7 @@ compare database rows, quantities, scans and batches before and after, not the p
 | RD-10 | P2 | Search by treatment and collector number (leading zeros); an unknown treatment; card data without the columns | The printings with it; 400; "update the card data", never every card | Auto `collection_review_share_stations` |
 | RD-11 | P0 | The full-card OCR reads a name with no number, a set but no number, a misread set, the year as the number, another card's set + number, a number two printings share | Added only when the name and the collector number name one printing (set misread: by name + number); otherwise review, never a wrong printing | Auto `engine::ocr_read_tests`; measured on 400 collection photos (11 wrong printings before, 0 after) |
 | RD-12 | P1 | The reading log: a capture added, one left to review (a blank picture, an unread finish), a duplicate skipped; the review approved | Each a line with outcome, station, capture id, reason, candidates, collector line, path, guard, OCR, ms; the approval a `review_pick` with the same capture id and the rank, its Undo a `review_pick_undone`; neither counted as a reading; the Scan page's last reading shows no station, capture or evidence | Auto `station_hub_and_ocr` |
+| RD-13 | P1 | A long review queue (60 items) on a wide and a narrow window | The page never wider than the window; thumbnails on two lines, the rest scrolled to; the current one kept in view (the strip scrolls, not the page); Add & Next on screen | Headless browser |
 
 ## 4. Collection
 

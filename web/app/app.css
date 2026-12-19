@@ -85,9 +85,11 @@ main.shell { max-width: 1460px; margin: 1rem auto 4rem; padding: 0 1.15rem; }
 }
 .panel h2 { margin: 0 0 0.7rem; font-size: 1.05rem; color: var(--text-strong); display: flex; align-items: center; gap: 0.5rem; }
 .panel h3 { margin: 0 0 0.55rem; font-size: 0.96rem; color: var(--text-strong); }
-.grid2 { display: grid; grid-template-columns: 1.4fr 1fr; gap: 1rem; }
-.grid2-even { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
-@media (max-width: 920px) { .grid2, .grid2-even { grid-template-columns: 1fr; } }
+/* minmax(0, …): a column never grows past the screen for a wide child (a row of thumbnails) */
+.grid2 { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 1rem; }
+.grid2-even { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+.grid2 > *, .grid2-even > * { min-width: 0; }
+@media (max-width: 920px) { .grid2, .grid2-even { grid-template-columns: minmax(0, 1fr); } }
 
 .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .row-between { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; justify-content: space-between; }
@@ -450,7 +452,7 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .hw-details summary { cursor: pointer; font-weight: 700; font-size: 0.86rem; color: var(--text-strong); user-select: none; }
 .hw-section { margin-top: 0.7rem; padding-top: 0.65rem; border-top: 1px solid rgba(51, 65, 85, 0.6); }
 .hw-section h4 { margin: 0 0 0.45rem; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-.review-workspace { display: flex; flex-direction: column; gap: 0.75rem; }
+.review-workspace { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
 .review-photo-box {
   background: var(--bg-deep); border: 1px solid var(--border); border-radius: 10px;
   padding: 0.5rem; display: flex; flex-direction: column; align-items: center; gap: 0.4rem;
@@ -469,7 +471,11 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .review-cand .rc-name { font-size: 0.74rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .review-cand .rc-sub { font-size: 0.7rem; color: var(--muted); }
 /* Review workspace (Phase 13) */
-.rev-strip { display: flex; gap: 0.3rem; overflow-x: auto; padding-bottom: 0.25rem; min-height: 0; }
+/* The queue's thumbnails: as many lines as fit two (each 61px + its 2px borders), the rest scrolled to */
+.rev-strip {
+  display: flex; flex-wrap: wrap; gap: 0.3rem; overflow-x: hidden; overflow-y: auto; min-width: 0;
+  max-height: calc(2 * 65px + 0.3rem + 2px); padding: 1px 2px 1px 1px; align-content: flex-start;
+}
 .rev-strip:empty { display: none; }
 .rev-thumb {
   position: relative; flex: 0 0 auto; width: 44px; height: 61px; padding: 0; border: 2px solid var(--border);
