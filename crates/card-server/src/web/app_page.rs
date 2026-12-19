@@ -8,6 +8,18 @@ const APP_CSS: &str = include_str!("../../../../web/app/app.css");
 const APP_JS: &str = include_str!("../../../../web/app/app.js");
 const SHARE_JS: &str = include_str!("../../../../web/app/share.js");
 
+const FAVICON_SVG: &str = include_str!("../../../../web/app/favicon.svg");
+const FAVICON_ICO: &[u8] = include_bytes!("../../../../web/app/favicon.ico");
+
+/// The tab icon: every page links the SVG; browsers that ask for `/favicon.ico` get the ICO.
+pub async fn favicon_svg() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "public, max-age=86400")], FAVICON_SVG)
+}
+
+pub async fn favicon_ico() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/x-icon"), (header::CACHE_CONTROL, "public, max-age=86400")], FAVICON_ICO)
+}
+
 pub async fn app_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
 }
@@ -48,6 +60,7 @@ const APP_HTML: &str = r#"<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Card Scanner</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>

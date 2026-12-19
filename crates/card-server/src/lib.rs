@@ -59,6 +59,8 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(web::app_page::index_page))
         .route("/assets/app.css", get(web::app_page::app_css))
+        .route("/assets/favicon.svg", get(web::app_page::favicon_svg))
+        .route("/favicon.ico", get(web::app_page::favicon_ico))
         .route("/assets/app.js", get(web::app_page::app_js))
         .route("/assets/share.js", get(web::app_page::share_js))
         .route("/api/health", get(health))

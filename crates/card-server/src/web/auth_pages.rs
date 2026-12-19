@@ -33,6 +33,7 @@ pub fn render_share_page(owner_name: &str, share: &ShareLink) -> String {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{owner} — {label} (View Only)</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
@@ -134,6 +135,7 @@ const LOGIN_HTML: &str = r#"<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Card Scanner — Sign In</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; min-height: 100vh; display: grid; place-items: center; }
     .box { width: 100%; max-width: 380px; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 2rem; box-sizing: border-box; }

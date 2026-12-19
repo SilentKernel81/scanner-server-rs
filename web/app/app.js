@@ -975,6 +975,7 @@ async function openCardModal(it) {
               <div class="field"><label>Location</label><input id="m-loc" value="${esc(it.location || '')}" placeholder="Binder, box..."></div>
               <div class="field"><label>Tags</label><input id="m-tags" value="${esc(it.tags || '')}" placeholder="trade, staple..."></div>
               <div class="field"><label>Price Override ($)</label><input type="number" step="0.01" id="m-price" value="${it.price_usd != null ? it.price_usd : ''}"></div>
+              ${S.area === 'paper' && it.quantity > 1 ? `<div class="field"><label>Copies to change</label><input type="number" id="m-split" min="1" max="${it.quantity}" value="${it.quantity}" title="A new condition, finish, location or printing applies to this many copies; the rest stay as they are"></div>` : ''}
             </div>
 
             <div id="m-scan" class="entry-scan" hidden></div>
@@ -1024,11 +1025,21 @@ async function openCardModal(it) {
         tags: $('m-tags').value.trim(),
         price_usd: pVal === '' ? null : Number(pVal),
       };
+      const split = $('m-split') ? Number($('m-split').value) : it.quantity;
+      if (split < it.quantity) {
+        if (body.quantity !== it.quantity) { toast('Change the quantity and move copies in two steps', true); return; }
+        body.split_quantity = split;
+      }
       const res = await api('/api/collection/' + it.id, { method: 'PATCH', body: JSON.stringify(body) });
-      Object.assign(it, res.item);
-      rebuildFilterDropdowns();
-      applyFiltersAndRender();
-      toast('Saved changes');
+      if (res.item && res.item.id === it.id && !body.split_quantity) {
+        Object.assign(it, res.item);
+        rebuildFilterDropdowns();
+        applyFiltersAndRender();
+      } else {
+        // Copies moved to another entry (split or merged): the list changed shape
+        await loadCollection(true);
+      }
+      toast(body.split_quantity ? `${split} of ${it.quantity} copies changed` : (res.item && res.item.id !== it.id ? 'Merged with the matching entry' : 'Saved changes'));
       close();
     } catch (e) { toast(e.message, true); }
   };

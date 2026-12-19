@@ -90,6 +90,22 @@ pub struct UpdateInventoryInput {
     pub location: Option<String>,
     pub tags: Option<String>,
     pub price_usd: Option<f64>,
+    /// How many of the entry's copies take the new condition / finish / location / printing
+    /// (the rest stay as they are); none: all of them.
+    pub split_quantity: Option<i64>,
+}
+
+/// Where copies of an entry go: the key columns they take.
+pub struct CopyTarget<'a> {
+    pub card_id: Option<String>,
+    pub set_name: String,
+    pub set_code: Option<String>,
+    pub card_number: String,
+    pub rarity: Option<String>,
+    pub condition: &'a str,
+    pub finish: &'a str,
+    pub location: &'a str,
+    pub price_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1138,91 +1154,228 @@ impl CollectionDb {
         }))
     }
 
+    /// Change an entry (legacy `update_card`). A new condition, finish, location or printing
+    /// applies to `split_quantity` of its copies (all when none): they move to the entry with that
+    /// key - an entry that already has it takes them (merged), otherwise this one changes or a new
+    /// one is made - with their scans, batches and add history ([`Self::move_copies`]). Quantity,
+    /// tags and price change this entry itself. All of it at once or nothing.
     pub fn update_inventory(
         &self,
         id: i64,
         input: &UpdateInventoryInput,
         cards_db: &CardsDb,
     ) -> Result<InventoryItem, DbError> {
-        let Some(cur) = self.get_inventory_item(id, cards_db)? else {
-            return Err(DbError::NotFound);
-        };
-        let qty = input.quantity.unwrap_or(cur.quantity);
-        if qty <= 0 {
-            return Err(DbError::BadRequest("quantity must be positive".into()));
+        self.atomically(|| {
+            let Some(cur) = self.get_inventory_item(id, cards_db)? else {
+                return Err(DbError::NotFound);
+            };
+            let qty = input.quantity.unwrap_or(cur.quantity);
+            if qty <= 0 {
+                return Err(DbError::BadRequest("quantity must be positive".into()));
+            }
+            let held = self.open_trade_held_qty(id);
+            if qty < held {
+                return Err(DbError::Conflict(format!(
+                    "Cannot reduce quantity below {held} (copies set aside for an open trade)"
+                )));
+            }
+            let cond = input.condition.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or(&cur.condition).to_string();
+            let finish = input.finish.as_deref().unwrap_or(&cur.finish).trim().to_ascii_lowercase();
+            let loc = input.location.as_deref().unwrap_or(&cur.location).trim().to_string();
+            let tags = input.tags.as_deref().unwrap_or(&cur.tags).trim().to_string();
+            // Optional printing switch via card_id (another printing of the same card)
+            let switched = input
+                .card_id
+                .as_deref()
+                .filter(|cid| Some(*cid) != cur.card_id.as_deref())
+                .and_then(|cid| cards_db.get_by_id(cid));
+            let price = input.price_usd.or_else(|| {
+                switched
+                    .as_ref()
+                    .and_then(|c| CardsDb::price_for_finish(c, &finish))
+                    .or_else(|| {
+                        if finish != cur.finish {
+                            cur.card_id.as_deref().and_then(|cid| cards_db.get_by_id(cid)).and_then(|c| CardsDb::price_for_finish(&c, &finish))
+                        } else {
+                            None
+                        }
+                    })
+                    .or(cur.price_usd)
+            });
+            let key_changes = switched.is_some() || cond != cur.condition || finish != cur.finish || loc != cur.location;
+
+            // Quantity, tags and price: this entry itself
+            if qty != cur.quantity || tags != cur.tags || (input.price_usd.is_some() && !key_changes) {
+                if key_changes && input.split_quantity.is_some() && qty != cur.quantity {
+                    return Err(DbError::BadRequest("Change the quantity and move copies in two steps".into()));
+                }
+                let res = self.conn.execute(
+                    "UPDATE inventory SET quantity = ?1, tags = ?2, price_usd = CASE WHEN ?4 THEN ?3 ELSE price_usd END WHERE id = ?5",
+                    params![qty, tags, input.price_usd, input.price_usd.is_some() && !key_changes, id],
+                );
+                match res {
+                    Ok(_) => {}
+                    Err(e) if is_trade_held_violation(&e) => return Err(DbError::Conflict(TRADE_HELD_MESSAGE.into())),
+                    Err(e) => return Err(DbError::Sql(e)),
+                }
+            }
+            if !key_changes {
+                return self.get_inventory_item(id, cards_db)?.ok_or(DbError::NotFound);
+            }
+            let moving = input.split_quantity.unwrap_or(qty);
+            if !(1..=qty).contains(&moving) {
+                return Err(DbError::BadRequest(format!("The copies to change must be 1 to {qty}")));
+            }
+            let target = CopyTarget {
+                card_id: switched.as_ref().map(|c| Some(c.id.clone())).unwrap_or(cur.card_id.clone()),
+                set_name: switched.as_ref().map(|c| c.set_name.clone()).unwrap_or(cur.set_name.clone()),
+                set_code: switched.as_ref().map(|c| Some(c.set_code.clone())).unwrap_or(cur.set_code.clone()),
+                card_number: switched.as_ref().map(|c| c.collector_number.clone()).unwrap_or(cur.card_number.clone()),
+                rarity: switched.as_ref().map(|c| Some(c.rarity.clone())).unwrap_or(cur.rarity.clone()),
+                condition: &cond,
+                finish: &finish,
+                location: &loc,
+                price_usd: price,
+            };
+            let dest = self.move_copies(id, moving, &target)?;
+            // The page goes on showing the entry it edited: the one the copies went to
+            self.get_inventory_item(dest, cards_db)?.ok_or(DbError::NotFound)
+        })
+    }
+
+    /// Move `n` copies of entry `from` to the entry with `target`'s key, inside the caller's
+    /// transaction. The entry that already has that key takes them (its tags gain this one's);
+    /// otherwise, when all copies move, this entry takes the new key, and when some do, a new
+    /// entry is made for them. What belongs to the copies goes with them: their scans (the
+    /// newest `n`), their batches (an undo of that batch takes them from where they are now),
+    /// and the "added" history of those scans is dropped (its Undo would take a copy from the
+    /// wrong entry). Copies set aside in an open trade stay: moving them is refused.
+    /// Returns the id of the entry the copies are in.
+    pub fn move_copies(&self, from: i64, n: i64, target: &CopyTarget) -> Result<i64, DbError> {
+        let (game, card_name, quantity, tags): (String, String, i64, String) = self
+            .conn
+            .query_row(
+                "SELECT game, card_name, quantity, tags FROM inventory WHERE id = ?1",
+                params![from],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or(DbError::NotFound)?;
+        if !(1..=quantity).contains(&n) {
+            return Err(DbError::BadRequest(format!("The copies to change must be 1 to {quantity}")));
         }
-        let held = self.open_trade_held_qty(id);
-        if qty < held {
+        let held = self.open_trade_held_qty(from);
+        let twin: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM inventory
+                 WHERE id != ?1 AND game = ?2 AND card_name = ?3 AND set_name = ?4
+                   AND card_number = ?5 AND condition = ?6 AND finish = ?7 AND location = ?8",
+                params![from, game, card_name, target.set_name, target.card_number, target.condition, target.finish, target.location],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let whole = n == quantity;
+        if held > 0 && (twin.is_some() || !whole) && n > quantity - held {
             return Err(DbError::Conflict(format!(
-                "Cannot reduce quantity below {held} (copies set aside for an open trade)"
+                "{card_name}: {held} of its copies are set aside in an open trade - remove them from the trade first"
             )));
         }
-        let cond = input.condition.as_deref().unwrap_or(&cur.condition).trim();
-        let finish = input
-            .finish
-            .as_deref()
-            .unwrap_or(&cur.finish)
-            .trim()
-            .to_ascii_lowercase();
-        let loc = input.location.as_deref().unwrap_or(&cur.location).trim();
-        let tags = input.tags.as_deref().unwrap_or(&cur.tags).trim();
-
-        // Optional printing switch via card_id
-        let switched = input
-            .card_id
-            .as_deref()
-            .filter(|cid| Some(*cid) != cur.card_id.as_deref())
-            .and_then(|cid| cards_db.get_by_id(cid));
-
-        let card_id = switched
-            .as_ref()
-            .map(|c| Some(c.id.clone()))
-            .unwrap_or(cur.card_id.clone());
-        let set_name = switched
-            .as_ref()
-            .map(|c| c.set_name.clone())
-            .unwrap_or(cur.set_name.clone());
-        let set_code = switched
-            .as_ref()
-            .map(|c| Some(c.set_code.clone()))
-            .unwrap_or(cur.set_code.clone());
-        let card_number = switched
-            .as_ref()
-            .map(|c| c.collector_number.clone())
-            .unwrap_or(cur.card_number.clone());
-        let rarity = switched
-            .as_ref()
-            .map(|c| Some(c.rarity.clone()))
-            .unwrap_or(cur.rarity.clone());
-        let price = input.price_usd.or_else(|| {
-            switched
-                .as_ref()
-                .and_then(|c| CardsDb::price_for_finish(c, &finish))
-                .or(cur.price_usd)
-        });
-
-        let res = self.conn.execute(
-            "UPDATE inventory
-             SET card_id = ?1, set_name = ?2, set_code = ?3, card_number = ?4, rarity = ?5,
-                 quantity = ?6, condition = ?7, finish = ?8, location = ?9, tags = ?10, price_usd = ?11
-             WHERE id = ?12",
-            params![
-                card_id, set_name, set_code, card_number, rarity,
-                qty, cond, finish, loc, tags, price, id
-            ],
-        );
-        match res {
-            Ok(_) => self.get_inventory_item(id, cards_db)?.ok_or(DbError::NotFound),
-            Err(e) if is_trade_held_violation(&e) => Err(DbError::Conflict(TRADE_HELD_MESSAGE.into())),
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
-            {
-                Err(DbError::Conflict(
-                    "another entry with the same card, condition, finish, and location already exists".into(),
-                ))
+        let dest = match twin {
+            Some(twin) => {
+                self.conn.execute("UPDATE inventory SET quantity = quantity + ?1 WHERE id = ?2", params![n, twin])?;
+                let twin_tags: String = self.conn.query_row("SELECT tags FROM inventory WHERE id = ?1", params![twin], |r| r.get(0))?;
+                let mut all: Vec<String> = twin_tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                for t in tags.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                    if !all.iter().any(|a| a.eq_ignore_ascii_case(t)) {
+                        all.push(t.to_string());
+                    }
+                }
+                self.conn.execute("UPDATE inventory SET tags = ?1 WHERE id = ?2", params![all.join(", "), twin])?;
+                twin
             }
-            Err(e) => Err(DbError::Sql(e)),
+            None if whole => {
+                let res = self.conn.execute(
+                    "UPDATE inventory SET card_id = ?1, set_name = ?2, set_code = ?3, card_number = ?4, rarity = ?5,
+                         condition = ?6, finish = ?7, location = ?8, price_usd = ?9
+                     WHERE id = ?10",
+                    params![target.card_id, target.set_name, target.set_code, target.card_number, target.rarity,
+                            target.condition, target.finish, target.location, target.price_usd, from],
+                );
+                match res {
+                    Ok(_) => return Ok(from),
+                    Err(e) if is_trade_held_violation(&e) => return Err(DbError::Conflict(TRADE_HELD_MESSAGE.into())),
+                    Err(e) => return Err(DbError::Sql(e)),
+                }
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO inventory (game, card_id, card_name, set_name, set_code, card_number, rarity, type_line,
+                         mana_cost, colors, color_identity, price_usd, quantity, condition, finish, timestamp, location,
+                         tags, added_at, added_quantity)
+                     SELECT game, ?1, card_name, ?2, ?3, ?4, ?5, type_line, mana_cost, colors, color_identity, ?6, ?7,
+                         ?8, ?9, timestamp, ?10, tags, added_at, NULL
+                     FROM inventory WHERE id = ?11",
+                    params![target.card_id, target.set_name, target.set_code, target.card_number, target.rarity,
+                            target.price_usd, n, target.condition, target.finish, target.location, from],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        // Their scans: the newest n (all, when the whole entry goes)
+        let moved_files: Vec<String> = {
+            let mut st = self.conn.prepare(
+                "SELECT file FROM inventory_captures WHERE inventory_id = ?1 ORDER BY id DESC LIMIT ?2",
+            )?;
+            let rows = st.query_map(params![from, n], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        self.conn.execute(
+            "UPDATE inventory_captures SET inventory_id = ?1
+             WHERE id IN (SELECT id FROM inventory_captures WHERE inventory_id = ?2 ORDER BY id DESC LIMIT ?3)",
+            params![dest, from, n],
+        )?;
+        // Their batches, newest first
+        let mut left = n;
+        let batches: Vec<(i64, String, String, i64)> = {
+            let mut st = self.conn.prepare(
+                "SELECT rowid, batch, added_at, quantity FROM inventory_batches WHERE inventory_id = ?1
+                 ORDER BY added_at DESC, rowid DESC",
+            )?;
+            let rows = st.query_map(params![from], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for (rowid, batch, added_at, q) in batches {
+            if left == 0 {
+                break;
+            }
+            let take = q.min(left);
+            left -= take;
+            if take == q {
+                self.conn.execute("DELETE FROM inventory_batches WHERE rowid = ?1", params![rowid])?;
+            } else {
+                self.conn.execute("UPDATE inventory_batches SET quantity = quantity - ?1 WHERE rowid = ?2", params![take, rowid])?;
+            }
+            self.conn.execute(
+                "INSERT INTO inventory_batches (batch, inventory_id, added_at, quantity) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(batch, inventory_id) DO UPDATE SET quantity = quantity + excluded.quantity",
+                params![batch, dest, added_at, take],
+            )?;
         }
+        // Their "added" history: its Undo would take a copy from the entry they left
+        for file in &moved_files {
+            self.conn.execute(
+                "DELETE FROM scan_tray WHERE committed_inventory_id = ?1 AND capture_file = ?2",
+                params![from, file],
+            )?;
+        }
+        if whole {
+            self.conn.execute("DELETE FROM scan_tray WHERE committed_inventory_id = ?1", params![from])?;
+            self.conn.execute("DELETE FROM inventory WHERE id = ?1", params![from])?;
+        } else {
+            self.conn.execute("UPDATE inventory SET quantity = quantity - ?1 WHERE id = ?2", params![n, from])?;
+        }
+        Ok(dest)
     }
 
     pub fn delete_inventory(&self, id: i64) -> Result<(), DbError> {
@@ -1291,47 +1444,23 @@ impl CollectionDb {
                     } else {
                         cur.finish.clone()
                     };
-                    // Check if target UNIQUE key already exists on a different row; if so, merge quantities
-                    let existing: Option<i64> = self
-                        .conn
-                        .query_row(
-                            "SELECT id FROM inventory
-                             WHERE id != ?1 AND game = ?2 AND card_name = ?3 AND set_name = ?4
-                               AND card_number = ?5 AND condition = ?6 AND finish = ?7 AND location = ?8",
-                            params![
-                                id,
-                                &cur.game,
-                                &cur.card_name,
-                                &cur.set_name,
-                                &cur.card_number,
-                                new_cond,
-                                &new_fin,
-                                new_loc
-                            ],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if let Some(target_id) = existing {
-                        // Merging deletes this entry: refuse when a trade holds copies of it
-                        // (the whole bulk change rolls back, so nothing was half-applied).
-                        if self.open_trade_held_qty(id) > 0 {
-                            return Err(DbError::Conflict(format!(
-                                "{} would merge into another entry, but it is set aside in an open trade — remove it from the trade first",
-                                cur.card_name
-                            )));
-                        }
-                        self.conn.execute(
-                            "UPDATE inventory SET quantity = quantity + ?1 WHERE id = ?2",
-                            params![cur.quantity, target_id],
-                        )?;
-                        self.conn
-                            .execute("DELETE FROM inventory WHERE id = ?1", params![id])?;
-                    } else {
-                        self.conn.execute(
-                            "UPDATE inventory SET location = ?1, condition = ?2, finish = ?3 WHERE id = ?4",
-                            params![new_loc, new_cond, &new_fin, id],
-                        )?;
+                    if new_loc == cur.location && new_cond == cur.condition && new_fin == cur.finish {
+                        continue;
                     }
+                    // All its copies move: into the entry that already has the new key (merged,
+                    // with their scans and batches), or this entry takes it
+                    let target = CopyTarget {
+                        card_id: cur.card_id.clone(),
+                        set_name: cur.set_name.clone(),
+                        set_code: cur.set_code.clone(),
+                        card_number: cur.card_number.clone(),
+                        rarity: cur.rarity.clone(),
+                        condition: new_cond,
+                        finish: &new_fin,
+                        location: new_loc,
+                        price_usd: cur.price_usd,
+                    };
+                    self.move_copies(id, cur.quantity, &target)?;
                     affected += 1;
                 }
             }

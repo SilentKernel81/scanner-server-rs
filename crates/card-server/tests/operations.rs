@@ -4,7 +4,10 @@
 //!   every file of it, also when a log line carries one; people appear as aliases; the
 //!   databases are counted, never read out;
 //! - requests from another web page: refused when they would change something (another Origin)
-//!   or read the API cross-site; stations, API clients and links into share pages are not.
+//!   or read the API cross-site; stations, API clients and links into share pages are not;
+//! - an entry's copies split and merged (legacy `update_card`): some copies take a new condition /
+//!   finish / location, the rest stay; an entry that becomes another's key is merged into it;
+//!   the copies' scans, batches and add history go with them; trade-held copies stay.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -368,7 +371,115 @@ async fn requests_from_other_web_pages_are_refused() {
         .unwrap();
     let (st, _, _) = raw(&s.app, Method::GET, &format!("/share/{token}"), &[("host", host), ("sec-fetch-site", "cross-site")], Body::empty()).await;
     assert_eq!(st, StatusCode::OK);
+    // The tab icon, before anyone signs in
+    for (uri, mime) in [("/assets/favicon.svg", "image/svg+xml"), ("/favicon.ico", "image/x-icon")] {
+        let (st, bytes, got) = raw(&s.app, Method::GET, uri, &[], Body::empty()).await;
+        assert_eq!((st, got.as_str()), (StatusCode::OK, mime), "{uri}");
+        assert!(!bytes.is_empty());
+    }
     // A station (no Origin) still sends its cards
     let a = s.upload("desk-1", "cap-o", "Desk").await;
     assert_eq!(a["status"], "review");
+}
+
+/// The admin's collection, opened directly (to plant entries with scans and batches).
+fn collection(s: &Server) -> rusqlite::Connection {
+    let admin = s.state.db.find_user_by_username("admin").unwrap().unwrap().user;
+    rusqlite::Connection::open(s.state.user_store(&admin.id).unwrap().collection_db()).unwrap()
+}
+
+/// An entry of Lightning Bolt with one scan, one tray history row and one batch row per copy.
+fn plant(db: &rusqlite::Connection, condition: &str, finish: &str, qty: i64, tags: &str, prefix: &str) -> i64 {
+    db.execute(
+        "INSERT INTO inventory (game, card_id, card_name, set_name, set_code, card_number, rarity, price_usd, quantity, condition, finish, timestamp, location, tags)
+         VALUES ('mtg', 'c-bolt', 'Lightning Bolt', 'Mystical Archive', 'sta', '42', 'rare', 2.5, ?1, ?2, ?3, '2026-12-01', '', ?4)",
+        rusqlite::params![qty, condition, finish, tags],
+    )
+    .unwrap();
+    let id = db.last_insert_rowid();
+    for n in 1..=qty {
+        let file = format!("{prefix}{n}.jpg");
+        db.execute("INSERT INTO inventory_captures (inventory_id, file, captured_at, station) VALUES (?1, ?2, '2026-12-01', 'desk-1')", rusqlite::params![id, file]).unwrap();
+        db.execute(
+            "INSERT INTO scan_tray (capture_id, station_id, capture_file, card_name, committed_inventory_id, scanned_at) VALUES (?1, 'desk-1', ?2, 'Lightning Bolt', ?3, '2026-12-01')",
+            rusqlite::params![format!("{prefix}{n}"), file, id],
+        )
+        .unwrap();
+    }
+    db.execute("INSERT INTO inventory_batches (batch, inventory_id, added_at, quantity) VALUES (?1, ?2, '2026-12-01', ?3)", rusqlite::params![format!("batch-{prefix}"), id, qty]).unwrap();
+    id
+}
+
+fn files_of(db: &rusqlite::Connection, id: i64) -> Vec<String> {
+    let mut st = db.prepare("SELECT file FROM inventory_captures WHERE inventory_id = ?1 ORDER BY id").unwrap();
+    st.query_map([id], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+}
+
+fn one(db: &rusqlite::Connection, sql: &str, id: i64) -> i64 {
+    db.query_row(sql, [id], |r| r.get(0)).unwrap_or(-1)
+}
+
+#[tokio::test]
+async fn copies_split_and_merge_with_their_scans() {
+    let s = Server::start("p11-split").await;
+    let db = collection(&s);
+    let a = plant(&db, "Near Mint", "regular", 3, "binder", "a");
+
+    // One of three copies is graded lower: a new entry with it, the newest scan going along
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{a}"), json!({"condition": "Lightly Played", "split_quantity": 1})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let b = v["item"]["id"].as_i64().unwrap();
+    assert_ne!(a, b);
+    assert_eq!((v["item"]["quantity"].as_i64(), v["item"]["condition"].as_str()), (Some(1), Some("Lightly Played")));
+    assert_eq!(one(&db, "SELECT quantity FROM inventory WHERE id = ?1", a), 2);
+    assert_eq!(files_of(&db, a), ["a1.jpg", "a2.jpg"]);
+    assert_eq!(files_of(&db, b), ["a3.jpg"]);
+    assert_eq!(one(&db, "SELECT quantity FROM inventory_batches WHERE inventory_id = ?1", a), 2);
+    assert_eq!(one(&db, "SELECT quantity FROM inventory_batches WHERE inventory_id = ?1", b), 1, "an undo of the batch finds it");
+    assert_eq!(one(&db, "SELECT COUNT(*) FROM scan_tray WHERE committed_inventory_id = ?1", a), 2, "the copies that stayed keep their Undo");
+    assert_eq!(one(&db, "SELECT tags = 'binder' FROM inventory WHERE id = ?1", b), 1);
+
+    // The other two become the same: merged into it, with their scans and batch
+    db.execute("UPDATE inventory SET tags = 'deck box' WHERE id = ?1", [b]).unwrap();
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{a}"), json!({"condition": "Lightly Played"})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["item"]["id"].as_i64(), Some(b));
+    assert_eq!(one(&db, "SELECT COUNT(*) FROM inventory WHERE id = ?1", a), 0);
+    assert_eq!(one(&db, "SELECT quantity FROM inventory WHERE id = ?1", b), 3);
+    assert_eq!(files_of(&db, b).len(), 3, "no scan lost in the merge");
+    assert_eq!(one(&db, "SELECT quantity FROM inventory_batches WHERE inventory_id = ?1", b), 3);
+    assert_eq!(v["item"]["tags"], "deck box, binder");
+
+    // Out of range
+    let (st, _) = s.send(Method::PATCH, &format!("/api/collection/{b}"), json!({"finish": "foil", "split_quantity": 4})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = s.send(Method::PATCH, &format!("/api/collection/{b}"), json!({"finish": "foil", "split_quantity": 0})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(one(&db, "SELECT quantity FROM inventory WHERE id = ?1", b), 3, "nothing changed");
+
+    // A bulk edit that merges keeps the scans too (it used to drop them with the entry)
+    let c = plant(&db, "Near Mint", "foil", 1, "", "c");
+    let (st, v) = s.send(Method::POST, "/api/collection/bulk", json!({"ids": [c], "action": "condition", "value": "Lightly Played"})).await;
+    assert!(st.is_success(), "{v}");
+    let (st, v) = s.send(Method::POST, "/api/collection/bulk", json!({"ids": [c], "action": "finish", "value": "regular"})).await;
+    assert!(st.is_success(), "{v}");
+    assert_eq!(one(&db, "SELECT COUNT(*) FROM inventory WHERE id = ?1", c), 0);
+    assert_eq!(one(&db, "SELECT quantity FROM inventory WHERE id = ?1", b), 4);
+    assert!(files_of(&db, b).contains(&"c1.jpg".to_string()), "{:?}", files_of(&db, b));
+
+    // Copies set aside in an open trade stay where they are: 2 of 3 held, 1 can move
+    let d = plant(&db, "Near Mint", "regular", 3, "", "d");
+    let (st, v) = s.send(Method::POST, "/api/trades", json!({"name": "Sam", "ids": [d], "quantities": {d.to_string(): 2}})).await;
+    assert!(st.is_success(), "{v}");
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{d}"), json!({"location": "Box", "split_quantity": 2})).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(one(&db, "SELECT quantity FROM inventory WHERE id = ?1", d), 3, "nothing changed");
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{d}"), json!({"location": "Box", "split_quantity": 1})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["item"]["location"], "Box");
+    assert_eq!(one(&db, "SELECT quantity FROM inventory WHERE id = ?1", d), 2, "the held copies stay");
+    // The whole entry moving (in place) takes the trade's copies along: the trade still has them
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{d}"), json!({"location": "Shelf"})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!((v["item"]["id"].as_i64(), v["item"]["held_quantity"].as_i64()), (Some(d), Some(2)));
 }
