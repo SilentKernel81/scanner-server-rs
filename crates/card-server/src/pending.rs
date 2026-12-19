@@ -113,10 +113,7 @@ fn run_due_schedules(state: &AppState) {
         }
     }
     if due_for_schedule(state, "schedule_last_prices_ts", cfg.prices_every_hours, now_ts) {
-        if let Ok(true) = state
-            .price_updater
-            .trigger(state.shop_prices.clone(), state.cards_db.clone())
-        {
+        if let Ok(true) = crate::routes::cards::start_price_update(state) {
             let _ = state.db.set_server_setting("schedule_last_prices_ts", &json!(now_ts));
             tracing::info!("Auto-schedule triggered MTGJSON shop/buylist price sync");
         }

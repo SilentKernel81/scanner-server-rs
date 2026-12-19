@@ -148,7 +148,9 @@ These were spot-checked, not exhaustively compared:
 - **Login back-off:** in the code, no test. **[read]**
 - **`reading_report` / `printing_check_report`:** not ported (the reading log is written; nothing sums it up).
 - Superseded, not ported: the settings password (admin accounts), network access (`--host`), restart / quit from the page (a service or the Phase 12 tray), per-area logs (`ai.log`, `ocr.log`, `database.log`: one `app.log`).
-- Checked and present (the audit had not named them): the picture index extending itself after a card data update, prices following the card data, Mana Pool, Card Kingdom's buylist, exact set, all 12 formats, tokens, a dash read as a dot, the double-scan guard, fixed area, sounds, spares, no CDN.
+- ✔ (Phase 11) **Prices following the card data:** a card data or shop price update didn't reprice the collections (only a change of source did, and it also wiped the price of an entry the new source couldn't price). Both updates now reprice; an entry the new data can't price keeps its price (legacy `reprice_collections`).
+- **Scan photos left behind by the move to Rust:** the live collection links 9,958 scans, and none of the files is in `data/users/<id>/captures/` (the links are intact; nothing drops a link whose file is missing). 1,226 of them are in the legacy checkout's `data/captures/` on this machine; the rest are presumably on the legacy server (not looked at). **[read]** Copying them in is the person's call.
+- Checked and present (the audit had not named them): the picture index extending itself after a card data update (only an index that exists, as legacy), Mana Pool, Card Kingdom's buylist, exact set, all 12 formats, tokens, a dash read as a dot, the double-scan guard, fixed area, sounds, spares, no CDN.
 
 ## Plan
 

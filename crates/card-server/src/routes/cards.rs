@@ -89,14 +89,15 @@ pub async fn admin_catalog_status(
 }
 
 /// Every person's collection priced again from the card data and the chosen source (legacy:
-/// prices follow the card data). Returns the entries repriced.
-pub fn reprice_everyone(st: &AppState, source: &str) -> usize {
+/// prices follow the card data; `reprice_all` says what `clear_unpriced` does). Returns the
+/// entries whose price changed.
+pub fn reprice_everyone(st: &AppState, source: &str, clear_unpriced: bool) -> usize {
     let mut updated_total = 0usize;
     if let Ok(users) = st.db.list_users() {
         for u in users {
             if let Ok(store) = st.user_store(&u.id) {
                 if let Ok(cdb) = CollectionDb::open(&store.collection_db()) {
-                    match cdb.reprice_all(&st.cards_db, &st.shop_prices, source) {
+                    match cdb.reprice_all(&st.cards_db, &st.shop_prices, source, clear_unpriced) {
                         Ok(n) => updated_total += n,
                         Err(e) => tracing::warn!("Repricing a collection failed: {e}"),
                     }
@@ -111,7 +112,6 @@ pub fn reprice_everyone(st: &AppState, source: &str) -> usize {
 /// index fetches the new printings, and every collection takes the new data's prices (under
 /// the write gate).
 pub fn start_catalog_update(st: &AppState) -> Result<bool, String> {
-    let after = st.clone();
     st.catalog_updater.trigger_with_index(
         st.cards_db.path().to_path_buf(),
         Some((
@@ -120,15 +120,33 @@ pub fn start_catalog_update(st: &AppState) -> Result<bool, String> {
             st.reading.clone(),
             st.index_updater.clone(),
         )),
-        Some(Box::pin(async move {
-            let _writing = crate::maintenance::writing(&after).await;
-            let source = prices::active_price_source(&after.db).id;
-            let st = after.clone();
-            match tokio::task::spawn_blocking(move || reprice_everyone(&st, source)).await {
-                Ok(n) => tracing::info!("Card data updated: {n} collection entries repriced"),
-                Err(e) => tracing::warn!("Repricing after the card data update failed: {e}"),
-            }
-        })),
+        Some(reprice_after_update(st, "card data")),
+    )
+}
+
+/// After new prices (card data or shops): every collection takes them, under the write gate.
+fn reprice_after_update(
+    st: &AppState,
+    what: &'static str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    let after = st.clone();
+    Box::pin(async move {
+        let _writing = crate::maintenance::writing(&after).await;
+        let source = prices::active_price_source(&after.db).id;
+        let st = after.clone();
+        match tokio::task::spawn_blocking(move || reprice_everyone(&st, source, false)).await {
+            Ok(n) => tracing::info!("After the {what} update {n} collection entries took a new price"),
+            Err(e) => tracing::warn!("Repricing after the {what} update failed: {e}"),
+        }
+    })
+}
+
+/// Download the shops' prices again (the button, or the schedule), then reprice every collection.
+pub fn start_price_update(st: &AppState) -> Result<bool, String> {
+    st.price_updater.trigger(
+        st.shop_prices.clone(),
+        st.cards_db.clone(),
+        Some(reprice_after_update(st, "shop price")),
     )
 }
 
@@ -197,7 +215,7 @@ pub async fn admin_set_price_source(
 ) -> Result<impl IntoResponse, ApiError> {
     let active = prices::save_price_source(&st.db, &req.source).map_err(ApiError::bad_request)?;
     // Reprice every user's collection immediately using the new active source
-    let updated_total = reprice_everyone(&st, active.id);
+    let updated_total = reprice_everyone(&st, active.id, true);
     Ok(Json(json!({
         "success": true,
         "source": active,
@@ -209,10 +227,7 @@ pub async fn admin_update_prices(
     State(st): State<AppState>,
     _admin: AdminUser,
 ) -> Result<impl IntoResponse, ApiError> {
-    let started = st
-        .price_updater
-        .trigger(st.shop_prices.clone(), st.cards_db.clone())
-        .map_err(ApiError::internal)?;
+    let started = start_price_update(&st).map_err(ApiError::internal)?;
     Ok(Json(json!({
         "success": true,
         "started": started,

@@ -86,7 +86,7 @@ The program has two parts: **camera stations** (find and capture the card) and *
 - **The reading log** `data/logs/reading.jsonl`: what each step said about every capture.
   *Live.* Nothing sums it up yet (legacy `reading_report` not ported).
 - **Card data** from Scryfall: download, safe replacement, automatic updates. After an update
-  every collection takes the new data's prices (*tests, with a stand-in Scryfall*), and the
+  every collection takes the new data's prices (*tests, with a stand-in Scryfall*; see Prices), and the
   picture index fetches the new printings' pictures itself when an index exists; the first
   build is only ever the admin's button (*tests*; the extension itself *code only*).
 - **The picture index as one file:** export, import (checked whole, the previous one kept as a
@@ -107,9 +107,13 @@ The program has two parts: **camera stations** (find and capture the card) and *
   headless browser.*
 - **Statistics:** totals, value, breakdowns, the most valuable cards. *Code only.*
 - **Prices:** TCGplayer (USD) or Cardmarket (EUR) from Scryfall, or Card Kingdom / Mana Pool
-  from MTGJSON; Card Kingdom's buylist offer beside each card. A copy moved to another finish or
-  printing takes that one's price. *Tests (shop prices, the buylist, the finish price); a
-  change of source repricing everything: code only.*
+  from MTGJSON; Card Kingdom's buylist offer beside each card. Prices follow the card data: a
+  card data or shop price update reprices every collection (an entry the new data can't price
+  keeps its price); a change of source reprices too, and clears what the new source can't
+  price. A price typed in the entry window lasts until the next update. A copy moved to another
+  finish or printing takes that one's price. *Tests (shop prices, the buylist, the finish
+  price, a card data update); a change of source and a shop price update repricing: code
+  only.*
 - **Import and export:** the collection imports a CSV by its column names (this program's,
   and files with Moxfield's or ManaBox's usual names) and exports this program's CSV, Moxfield
   and Archidekt; other people's collections import each format by name. *Tests (round trips,

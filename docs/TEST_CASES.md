@@ -61,12 +61,12 @@ compare database rows, quantities, scans and batches before and after, not the p
 | COL-03 | P0 | Some copies to a new condition / finish / location / printing | A new or matching entry takes them with their scans, batch and history, at the new finish's price; the rest stay | Auto `operations` (`copies_split_and_merge_with_their_scans`); Live (headless browser on a copy of real data: 3 of 24 to foil and back, totals and scans unchanged) |
 | COL-04 | P0 | An edit that makes an entry the same as another (single and bulk) | Merged, scans and batches kept | Auto `operations` |
 | COL-05 | P1 | Send a copy back to review | That copy, its scan; a repeat 409 | Auto `collection_review_share_stations`; Live (headless) |
-| COL-06 | P1 | Import Moxfield / ManaBox / Archidekt / own CSV; export each | Rows found, the same bytes back | Auto `others_buylist_receives`; real ManaBox / Archidekt files Never |
+| COL-06 | P1 | Import Moxfield / ManaBox / Archidekt / own CSV; export each | Rows found, the same bytes back | Other people's collections: Auto `others_buylist_receives` (each format). The collection's own CSV import (by column names): Auto `backups_and_ui` (round trip); a Moxfield / ManaBox file into the collection: **no test**. Real ManaBox / Archidekt files Never |
 | COL-07 | P1 | Arena import and wildcards | As the exporter's files say | Auto `backups_and_ui` (import), `deck_ideas` (wildcards) |
 | COL-08 | P1 | Photo pruning | Only photos no entry, tray or review row uses | Auto `reading_engine`, `others_buylist_receives` |
 | COL-09 | P1 | Price source change; Card Kingdom / Mana Pool import | Every card repriced; buylist beside | Auto `trades_prices_decks_api` (shop prices, buylist); a source change repricing: **no test** |
-| COL-10 | P1 | A card data update | Every collection takes the new prices; no first picture index build starts | Auto `operations` (`a_card_data_update_reprices_and_builds_no_first_index`, a stand-in Scryfall) |
-| COL-11 | P1 | `scripts/backup-data.sh`, then a server on the copy | Same entries, copies and photos; sessions still valid | Live (a copy of real data, 2026-12-18) |
+| COL-10 | P1 | A card data update | Every collection takes the new prices; an entry the new data can't price keeps its own; no first picture index build starts | Auto `operations` (`a_card_data_update_reprices_and_builds_no_first_index`, a stand-in Scryfall). A shop price update repricing: **no test** |
+| COL-11 | P1 | `scripts/backup-data.sh`, then a server on the copy | Same entries, copies and photos; sessions still valid | Live (a copy of real data, 2026-12-18; the card data was copied in before the start, so a start without it, which downloads it, was not tried) |
 
 ## 5. Decks, trades, others
 

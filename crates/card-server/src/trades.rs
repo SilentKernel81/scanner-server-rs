@@ -964,35 +964,42 @@ impl CollectionDb {
         Ok(out)
     }
 
-    /// Reprice all inventory rows from the currently selected price source.
+    /// Every entry takes its printing's price in its finish from the card data as it is now and
+    /// the chosen source (legacy `reprice_collections`). An entry with no price there keeps the
+    /// one it has after a card data or price update (`clear_unpriced` false); after a change of
+    /// source it loses it (`clear_unpriced` true: it may be the old source's number, maybe in
+    /// another currency). One transaction. Returns how many entries got a different price.
     pub fn reprice_all(
         &self,
         cards_db: &CardsDb,
         shop_db: &ShopPricesDb,
         source_id: &str,
+        clear_unpriced: bool,
     ) -> Result<usize, DbError> {
-        let rows: Vec<(i64, Option<String>, String)> = {
-            let mut st = self
-                .conn()
-                .prepare("SELECT id, card_id, finish FROM inventory")?;
-            let mapped = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            mapped.flatten().collect()
-        };
-        let ids: Vec<String> = rows.iter().filter_map(|(_, cid, _)| cid.clone()).collect();
-        let catalog = cards_db.lookup_many(&ids);
-        let shops = shop_db.lookup_many(&ids);
-        let mut updated = 0usize;
-        for (id, cid_opt, finish) in rows {
-            let new_price = cid_opt.as_ref().and_then(|cid| {
-                let card = catalog.get(cid)?;
-                price_for_source(card, shops.get(cid), source_id, &finish)
-            });
-            self.conn().execute(
-                "UPDATE inventory SET price_usd = ?1 WHERE id = ?2",
-                params![new_price, id],
-            )?;
-            updated += 1;
-        }
-        Ok(updated)
+        self.atomically(|| {
+            let rows: Vec<(i64, Option<String>, String)> = {
+                let mut st = self.conn().prepare("SELECT id, card_id, finish FROM inventory")?;
+                let mapped = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                mapped.flatten().collect()
+            };
+            let ids: Vec<String> = rows.iter().filter_map(|(_, cid, _)| cid.clone()).collect();
+            let catalog = cards_db.lookup_many(&ids);
+            let shops = shop_db.lookup_many(&ids);
+            let mut updated = 0usize;
+            for (id, cid_opt, finish) in rows {
+                let new_price = cid_opt.as_ref().and_then(|cid| {
+                    let card = catalog.get(cid)?;
+                    price_for_source(card, shops.get(cid), source_id, &finish)
+                });
+                if new_price.is_none() && !clear_unpriced {
+                    continue;
+                }
+                updated += self.conn().execute(
+                    "UPDATE inventory SET price_usd = ?1 WHERE id = ?2 AND price_usd IS NOT ?1",
+                    params![new_price, id],
+                )?;
+            }
+            Ok(updated)
+        })
     }
 }

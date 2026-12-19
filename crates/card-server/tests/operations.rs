@@ -461,6 +461,9 @@ async fn copies_split_and_merge_with_their_scans() {
     // A price the person typed is kept
     let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{foil}"), json!({"price_usd": 9.99})).await;
     assert_eq!((st, v["item"]["price_usd"].as_f64()), (StatusCode::OK, Some(9.99)), "{v}");
+    // ... and an ordinary edit that sends no price (as the page does now) keeps it
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{foil}"), json!({"condition": "Lightly Played", "tags": "x"})).await;
+    assert_eq!((st, v["item"]["price_usd"].as_f64()), (StatusCode::OK, Some(9.99)), "{v}");
     // Back with the others
     let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{foil}"), json!({"finish": "regular"})).await;
     assert_eq!((st, v["item"]["id"].as_i64()), (StatusCode::OK, Some(b)), "{v}");
@@ -505,6 +508,14 @@ async fn a_card_data_update_reprices_and_builds_no_first_index() {
     let db = collection(&s);
     let a = plant(&db, "Near Mint", "regular", 2, "", "p");
     assert_eq!(one(&db, "SELECT CAST(price_usd * 100 AS INTEGER) FROM inventory WHERE id = ?1", a), 250);
+    // Sol Ring, which the new card data gives no price
+    db.execute(
+        "INSERT INTO inventory (game, card_id, card_name, set_name, set_code, card_number, rarity, price_usd, quantity, condition, finish, timestamp, location, tags)
+         VALUES ('mtg', 'c-sol', 'Sol Ring', 'Commander', 'cmd', '1', 'uncommon', 0.8, 1, 'Near Mint', 'regular', '2026-12-01', '', '')",
+        [],
+    )
+    .unwrap();
+    let sol = db.last_insert_rowid();
 
     // A stand-in Scryfall: the bulk description, then the cards with Bolt at a new price
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -526,7 +537,7 @@ async fn a_card_data_update_reprices_and_builds_no_first_index() {
                         {"id": "c-bolt", "name": "Lightning Bolt", "set": "sta", "set_name": "Mystical Archive", "collector_number": "42",
                          "rarity": "rare", "type_line": "Instant", "finishes": ["nonfoil", "foil"], "prices": {"usd": "3.75", "usd_foil": "7.00"}},
                         {"id": "c-sol", "name": "Sol Ring", "set": "cmd", "set_name": "Commander", "collector_number": "1",
-                         "rarity": "uncommon", "type_line": "Artifact", "finishes": ["nonfoil"], "prices": {"usd": "1.00"}}
+                         "rarity": "uncommon", "type_line": "Artifact", "finishes": ["nonfoil"], "prices": {"usd": null}}
                     ]))
                 }
             }),
@@ -546,6 +557,7 @@ async fn a_card_data_update_reprices_and_builds_no_first_index() {
     }
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "the stand-in was asked");
     assert_eq!(price, 375, "the entry takes the new card data's price");
+    assert_eq!(one(&db, "SELECT CAST(price_usd * 100 AS INTEGER) FROM inventory WHERE id = ?1", sol), 80, "no price in the new data: the old one stays");
     let sync = s.state.index_updater.status();
     assert!(!sync.running && sync.phase.is_empty(), "no first index build: {sync:?}");
 }

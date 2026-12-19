@@ -369,7 +369,13 @@ impl ShopPriceUpdater {
 
     /// Download MTGJSON `AllIdentifiers.json` UUID->ScryfallId mapping + `AllPricesToday.json`
     /// in the background and populate `data/shop_prices.db`.
-    pub fn trigger(&self, shop_db: ShopPricesDb, cards_db: CardsDb) -> Result<bool, String> {
+    /// Download MTGJSON's prices in the background; `then` runs after a download that succeeded.
+    pub fn trigger(
+        &self,
+        shop_db: ShopPricesDb,
+        cards_db: CardsDb,
+        then: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+    ) -> Result<bool, String> {
         {
             let mut st = self.status.lock().unwrap();
             if st.running {
@@ -384,23 +390,29 @@ impl ShopPriceUpdater {
         let status_arc = self.status.clone();
         tokio::spawn(async move {
             let res = run_mtgjson_price_sync(shop_db, cards_db, status_arc.clone()).await;
-            let mut st = status_arc.lock().unwrap();
-            st.running = false;
-            match res {
-                Ok(n) => {
-                    st.phase = format!("Complete ({n} printings priced)");
-                    st.imported = n;
-                    st.last_updated = Some(
-                        chrono::Utc::now()
-                            .format("%Y-%m-%d %H:%M:%S UTC")
-                            .to_string(),
-                    );
-                    st.error = None;
+            let ok = res.is_ok();
+            {
+                let mut st = status_arc.lock().unwrap();
+                st.running = false;
+                match res {
+                    Ok(n) => {
+                        st.phase = format!("Complete ({n} printings priced)");
+                        st.imported = n;
+                        st.last_updated = Some(
+                            chrono::Utc::now()
+                                .format("%Y-%m-%d %H:%M:%S UTC")
+                                .to_string(),
+                        );
+                        st.error = None;
+                    }
+                    Err(e) => {
+                        st.phase = "Failed".into();
+                        st.error = Some(e);
+                    }
                 }
-                Err(e) => {
-                    st.phase = "Failed".into();
-                    st.error = Some(e);
-                }
+            }
+            if let (true, Some(then)) = (ok, then) {
+                then.await;
             }
         });
         Ok(true)
