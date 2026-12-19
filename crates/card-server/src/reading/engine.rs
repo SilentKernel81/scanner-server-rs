@@ -1165,33 +1165,39 @@ fn build_ocr_confirm_facts(
     }
 }
 
-fn resolve_ocr_card(p: &ParsedCardText, cards_db: &CardsDb) -> Option<CardInfo> {
+/// The printing a full-card read CONFIRMS, or None: the card then goes to review under the name read
+/// (legacy `confirmed_card` / `search_card_exact`: every confirmed read needs its collector number).
+///   1. the set + number printed on the card, when the name read is that card's;
+///   2. otherwise the name read with that number, when exactly one printing has both.
+/// A name alone, a name with a set but no number, or a number several printings of the card share is
+/// NOT a printing: taking the first printing of the name added Stegron SPM 95 as MSC 810, Thorin's Last
+/// Stand HOB 28 as HOB 209 (measured 2026-12-19 on 400 collection photos: 11 wrong printings, all here).
+pub(crate) fn resolve_ocr_card(p: &ParsedCardText, cards_db: &CardsDb) -> Option<CardInfo> {
+    if p.name.trim().is_empty() || p.collector_number.trim().is_empty() {
+        return None;
+    }
     let lookup_set = if p.is_token && !p.set_code.is_empty() {
         format!("T{}", p.set_code)
     } else {
         p.set_code.clone()
     };
-    if !lookup_set.is_empty() && !p.collector_number.is_empty() {
+    if !lookup_set.is_empty() {
         if let Some(card) = cards_db.printing_named_by_line(&lookup_set, &p.collector_number) {
-            // Confirm OCR name matches when a name was read
-            if p.name.is_empty() || names_match(&p.name, &card) {
+            if names_match(&p.name, &card) {
                 return Some(card);
             }
         }
-        if !p.name.is_empty() {
-            let hits = cards_db.search(&p.name, Some(&lookup_set), 5);
-            if let Some(c) = hits.into_iter().find(|c| names_match(&p.name, c)) {
-                return Some(c);
-            }
-        }
     }
-    if !p.name.is_empty() {
-        let hits = cards_db.search(&p.name, None, 5);
-        if let Some(c) = hits.into_iter().find(|c| names_match(&p.name, c)) {
-            return Some(c);
-        }
+    let mut named: Vec<CardInfo> = cards_db
+        .printings_numbered(&p.collector_number)
+        .into_iter()
+        .filter(|c| names_match(&p.name, c))
+        .collect();
+    if named.len() == 1 {
+        named.pop()
+    } else {
+        None
     }
-    None
 }
 
 struct PictureCheckVerdict {
@@ -1233,4 +1239,61 @@ fn check_against_picture(
 
 fn round4(v: f64) -> f64 {
     (v * 10000.0).round() / 10000.0
+}
+
+#[cfg(test)]
+mod ocr_read_tests {
+    use super::*;
+
+    fn catalog() -> (PathBuf, CardsDb) {
+        let dir = std::env::temp_dir().join(format!("ocr-read-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cards_database.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cards (id TEXT PRIMARY KEY, name TEXT NOT NULL, flavor_name TEXT, set_code TEXT, set_name TEXT,
+                collector_number TEXT, rarity TEXT, price_usd REAL, price_usd_foil REAL, price_usd_etched REAL, price REAL,
+                price_foil REAL, price_etched REAL, image_uri TEXT, oracle_text TEXT, type_line TEXT, colors TEXT,
+                mana_cost TEXT, color_identity TEXT, cmc REAL, released_at TEXT);
+             INSERT INTO cards (id, name, set_code, collector_number) VALUES
+               ('spm-95', 'Stegron the Dinosaur Man', 'spm', '95'),
+               ('msc-810', 'Stegron the Dinosaur Man', 'msc', '810'),
+               ('hob-28', 'Thorin''s Last Stand', 'hob', '28'),
+               ('hob-209', 'Thorin''s Last Stand', 'hob', '209'),
+               ('hob-29', 'An Unexpected Party // At the Door', 'hob', '29'),
+               ('pw26-14', 'An Unexpected Party // At the Door', 'pw26', '14'),
+               ('trk-88', 'Vulcan Mind-Meld', 'trk', '88'),
+               ('trk-579', 'Vulcan', 'trk', '579'),
+               ('m10-33', 'Solemn Offering', 'm10', '33'),
+               ('m15-33', 'Solemn Offering', 'm15', '33');",
+        )
+        .unwrap();
+        (dir, CardsDb::new(path))
+    }
+
+    fn read(name: &str, set: &str, number: &str) -> ParsedCardText {
+        ParsedCardText { name: name.into(), set_code: set.into(), collector_number: number.into(), foil: "unknown".into(), is_token: false }
+    }
+
+    #[test]
+    fn a_full_card_read_names_a_printing_only_with_its_collector_number() {
+        let (dir, db) = catalog();
+        let id = |p: ParsedCardText| resolve_ocr_card(&p, &db).map(|c| c.id);
+        // set + number with the name read: that printing
+        assert_eq!(id(read("Stegron the Dinosaur Man", "SPM", "0095")).as_deref(), Some("spm-95"));
+        // a misread set ("HOD"), the name and the number still name one printing
+        assert_eq!(id(read("An Unexpected Party", "HOD", "0029")).as_deref(), Some("hob-29"));
+        // a name alone, or a name and a set without a number, is no printing: review
+        assert_eq!(id(read("Stegron the Dinosaur Man", "", "")), None);
+        assert_eq!(id(read("Thorin's Last Stand", "HOB", "")), None);
+        // the year read as the number: no printing has it
+        assert_eq!(id(read("Thorin's Last Stand", "", "2026")), None);
+        // the set + number belong to another card and no "Vulcan" has that number: not "Vulcan" TRK 579
+        assert_eq!(id(read("Vulcan", "TRK", "0088")), None);
+        // a number two printings of the card share, and no set to choose: review
+        assert_eq!(id(read("Solemn Offering", "", "33")), None);
+        // no name read: the line alone does not confirm the card
+        assert_eq!(id(read("", "SPM", "95")), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

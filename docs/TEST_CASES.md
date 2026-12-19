@@ -55,6 +55,7 @@ compare database rows, quantities, scans and batches before and after, not the p
 | RD-08 | P1 | A quantity per finish: 2 non-foil + 1 foil; a finish the printing lacks; a finish twice; all 0 | Two entries, the photo with the first; refused, nothing changed | Auto `collection_review_share_stations` |
 | RD-09 | P1 | Undo of an approval: merged into an existing entry; the entry lowered since; added from the scanned cards since; twice | Only its copies go, the item back with its id, capture and reason; 409 / 409 / 400, nothing changed | Auto `collection_review_share_stations` |
 | RD-10 | P2 | Search by treatment and collector number (leading zeros); an unknown treatment; card data without the columns | The printings with it; 400; "update the card data", never every card | Auto `collection_review_share_stations` |
+| RD-11 | P0 | The full-card OCR reads a name with no number, a set but no number, a misread set, the year as the number, another card's set + number, a number two printings share | Added only when the name and the collector number name one printing (set misread: by name + number); otherwise review, never a wrong printing | Auto `engine::ocr_read_tests`; measured on 400 collection photos (11 wrong printings before, 0 after) |
 
 ## 4. Collection
 

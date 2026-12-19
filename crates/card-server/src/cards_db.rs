@@ -340,6 +340,29 @@ impl CardsDb {
         self.get_by_set_number(set_code, num)
     }
 
+    /// Every printing with this collector number, leading zeros and letter case ignored ("0029" is 29):
+    /// what a name read with a number is looked up in when the set code read names no printing.
+    pub fn printings_numbered(&self, number: &str) -> Vec<CardInfo> {
+        let plain = number.trim().trim_start_matches('0').to_ascii_lowercase();
+        if plain.is_empty() {
+            return Vec::new();
+        }
+        let Some(conn) = self.open_ro() else {
+            return Vec::new();
+        };
+        let cols = Self::select_cols(&conn);
+        let mut stmt = match conn.prepare(&format!(
+            "SELECT {cols} FROM cards WHERE LOWER(LTRIM(COALESCE(collector_number,''), '0')) = ?1"
+        )) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        stmt.query_map(params![plain], row_to_card)
+            .ok()
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
     pub fn get_printings_by_name(&self, name: &str, limit: usize) -> Vec<CardInfo> {
         let Some(conn) = self.open_ro() else {
             return Vec::new();
