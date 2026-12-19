@@ -27,7 +27,9 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 10 | Operations: logs, support bundle, Origin check (compress not needed) | M | ☑ |
 | 11 | Docs, dead code, packaging (+ entry split / merge, build stamp) | M | ☑ |
 | 12 | Standalone desktop program (AppImage: server + station in one) | L | ☐ |
-| 13 | Review workspace (legacy 2026-11-26), found in Phase 11 | M | ☐ |
+| 13 | Review workspace (legacy 2026-11-26) + `Secure` cookie over HTTPS | M | ☐ |
+| 14 | Photo size setting, storage compress, high-res capture copies, EDHREC average deck | M | ☐ |
+| 15 | Training / detector tools in Rust; made-up test fixtures | L | ☐ |
 
 ---
 
@@ -435,21 +437,23 @@ The app is to be refactored (user, 2026-12-17). Until then, server work doesn't 
   - Why: the server's double-scan guard measures between capture times. Without the field it uses the upload's arrival time. The phone waits for each answer and a read takes about 1.4 s, so phone doubles arrive more than a second apart and get through.
   - Test: two uploads of the same card 300 ms apart by `captured_at_ms` → the second is `review` with "photographed twice" in its reason.
 
-## Open decisions (yes/no each; the default assumed in the plan is in brackets)
+## Open decisions (answered 2026-12-18)
 
 1. ~~Server desktop / AppImage mode~~. **Decided: yes**, for standalone use (Phase 12).
-2. **Other people's collections and the buy list** (Phase 6). [yes]
-3. **EDHREC / external deck ideas** (Phase 7; needs internet, third-party sites). [yes]
-4. **Support bundle + log files** (Phase 10). [yes]
-5. **Storage compress** and **high-res capture copies**. [no, unless asked]
-6. **The training / detector tools** (`label_frames`, `train_corner_net`, `score_detector`). [no; keep them in the legacy repo]
-7. **Bulk merge of an entry a trade holds** (Phase 1.2): refuse, or move the hold to the merged entry? [refuse]
-8. **`duplicate_skipped` on the phone** (Phase 2): implemented as review + its reason, because an unknown status makes the phone resend forever. A new phone status would need an app release. [review + reason; open to change]
+2. ~~Other people's collections and the buy list~~. **Done** (Phase 6).
+3. ~~EDHREC / external deck ideas~~. **Done** (Phase 7).
+4. ~~Support bundle + log files~~. **Done** (Phase 10).
+5. ~~Storage compress and high-res capture copies~~. **Decided: port both** (Phase 14).
+6. ~~The training / detector tools~~. **Decided: port them to Rust, and improve where it pays** (Phase 15).
+7. ~~Bulk merge of an entry a trade holds~~. **Decided: refuse** (as now).
+8. **`duplicate_skipped` on the phone:** deferred to the Android refactor. The server needs no change: a duplicate goes to review with its reason, which the current app understands; a new status would only change what the phone shows.
 9. ~~Login in the standalone program~~. **Decided: normal user workspaces and login**, no automatic sign-in (Phase 12.3).
 10. ~~The standalone's own camera~~. **Decided: shared** (any signed-in user claims it; Phase 12.4).
-11. **The Host name check** (legacy `access.py`, against DNS rebinding; Phase 10): a rebinding page gets no session, but reaches login and, before the first admin exists, bootstrap. [no, unless asked]
-12. **A station's own support file** (its `station.log` is in the server's file only when both share a data folder; Phase 10). [no, unless asked]
-13. **`Secure` on the session cookie** behind an HTTPS proxy (`X-Forwarded-Proto: https`; Phase 11). [yes, small]
-14. **Photo sizes** (Phase 8.5): a thumbnail for lists, a large copy, or as now. [as now]
-15. **EDHREC's average deck** (Phase 7). [open]
-16. **Real third-party data in the test fixtures** (Archidekt, MTGJSON answers, usernames replaced) if the repository goes public. [open]
+11. ~~The Host name check~~. **Decided: no** (local network only, no proxy).
+12. ~~A station's own support file~~. **Decided: no.**
+13. ~~`Secure` on the session cookie~~. **Decided: yes, only for a request that came over HTTPS** (directly or `X-Forwarded-Proto: https`); plain HTTP keeps working (Phase 13).
+14. ~~Photo sizes~~. **Decided: one picture per scan, its size a setting** (Phase 14).
+15. ~~EDHREC's average deck~~. **Decided: port it** (Phase 14).
+16. ~~Real third-party data in the test fixtures~~. **Decided: replace it with made-up data** (Phase 15).
+17. ~~Reverse proxy~~. **Decided: none**; the server stays on the local network.
+18. ~~The scan photos left with the legacy checkout~~. **Done 2026-12-18:** the 1,226 linked photos in `~/Projects/scanner-server/data/captures/` copied into the live workspace (after a `backup-data.sh` copy in `~/card-scanner-backups/`); the other 8,732 are not on this machine.
