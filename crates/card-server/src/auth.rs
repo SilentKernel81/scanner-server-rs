@@ -313,7 +313,11 @@ where
                 parts.method,
                 axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
             );
-            if !is_read_method && !allow_writes {
+            // Starting or stopping a "What can I build?" search writes nothing of the user's: a
+            // read-only token (an assistant's) may run it
+            let searches_only = parts.method == axum::http::Method::POST
+                && matches!(parts.uri.path(), "/api/decks/ideas/commanders" | "/api/decks/ideas/card");
+            if !is_read_method && !allow_writes && !searches_only {
                 return Err(ApiError::forbidden(
                     "Read-only API token cannot modify data — create a token with deck edits enabled",
                 ));

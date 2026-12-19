@@ -178,7 +178,7 @@ async fn mcp_stdio_end_to_end_readonly_and_writes() {
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_decks","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"collection_summary","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"propose_deck_changes","arguments":{"deck":"Red Burn","add":[{"name":"Lightning Bolt","quantity":1}]}}}),
-            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"what_can_i_build","arguments":{"format":"pauper"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"what_can_i_build","arguments":{"kind":"precons","format":"pauper"}}}),
         ],
     )
     .await;
@@ -352,6 +352,7 @@ async fn mcp_suggest_for_deck() {
         &[
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"suggest_for_deck","arguments":{"deck":"Krenko"}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suggest_for_deck","arguments":{"deck":"Krenko","owned_only":true}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"suggest_for_deck","arguments":{"deck":"Krenko","only_owned":true}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"suggest_for_deck","arguments":{"deck":"Red Burn"}}}),
         ],
     )
@@ -371,7 +372,154 @@ async fn mcp_suggest_for_deck() {
     assert!(cards[1].get("also_in_decks").is_none());
     let owned = r[1]["result"]["structuredContent"]["categories"][0]["cards"].as_array().unwrap();
     assert_eq!(owned.len(), 1, "owned_only");
-    assert_eq!(r[2]["result"]["structuredContent"]["message"], "Choose a commander to get suggestions");
+    let legacy = r[2]["result"]["structuredContent"]["categories"][0]["cards"].as_array().unwrap();
+    assert_eq!(legacy.len(), 1, "only_owned, the legacy tool's name");
+    assert_eq!(r[3]["result"]["structuredContent"]["message"], "Choose a commander to get suggestions");
+
+    srv.abort();
+    site_srv.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The tools that ask the server's searches, through the real server on card data written by the
+/// catalog update, with a read-only token (an assistant's), against a stand-in EDHREC:
+/// - search_cards: the decks page's search (every card, one per name; mana value, mana made,
+///   popularity, pages and `more`; owned_only, the default, the user's copies; Arena), with
+///   the card's facts (power_toughness, loyalty, produces, game_changer);
+/// - suggest_for_deck's `only_owned` (the legacy name) beside `owned_only`;
+/// - what_can_i_build kind='commanders': the server's run, started by a read-only token, waited for.
+#[tokio::test]
+async fn mcp_card_search_and_commanders() {
+    let tmp = std::env::temp_dir().join(format!("card-mcp-search-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let card = |id: &str, name: &str, extra: Value| -> Value {
+        let mut c = json!({"id": id, "name": name, "set": "tst", "set_name": "Test", "collector_number": id, "rarity": "common",
+            "type_line": "Creature — Goblin", "mana_cost": "{R}", "cmc": 1.0, "colors": ["R"], "color_identity": ["R"],
+            "legalities": {"commander": "legal", "modern": "legal"}, "games": ["paper", "arena"], "finishes": ["nonfoil"],
+            "released_at": "2020-01-01", "prices": {"usd": "1.00"}});
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        c
+    };
+    let cards: Vec<card_server::scryfall::ScryfallCard> = serde_json::from_value(json!([
+        card("krenko", "Krenko, Mob Boss", json!({"type_line": "Legendary Creature — Goblin Warrior", "cmc": 4.0, "power": "3", "toughness": "3", "rarity": "rare", "edhrec_rank": 300})),
+        card("chief", "Goblin Chieftain", json!({"cmc": 3.0, "power": "2", "toughness": "2", "edhrec_rank": 900, "prices": {"usd": "0.50"}})),
+        card("elves", "Llanowar Elves", json!({"colors": ["G"], "color_identity": ["G"], "type_line": "Creature — Elf Druid", "produced_mana": ["G"], "edhrec_rank": 50, "power": "1", "toughness": "1"})),
+        card("ring", "Sol Ring", json!({"type_line": "Artifact", "colors": [], "color_identity": [], "produced_mana": ["C"], "edhrec_rank": 1, "game_changer": true, "games": ["paper"], "legalities": {"commander": "legal"}})),
+        card("chandra", "Chandra, Torch of Defiance", json!({"type_line": "Legendary Planeswalker — Chandra", "cmc": 4.0, "loyalty": "4", "rarity": "mythic"})),
+        card("hoof", "Craterhoof Behemoth", json!({"colors": ["G"], "color_identity": ["G"], "cmc": 8.0, "rarity": "mythic", "type_line": "Creature — Beast",
+            "legalities": {"commander": "legal", "historic": "legal"}})),
+    ]))
+    .unwrap();
+    card_server::scryfall::write_cards_db_atomic(&tmp.join("cards_database.db"), &cards, None).unwrap();
+
+    let page = json!({"container": {"json_dict": {"cardlists": [{"header": "Top Cards", "cardviews": [
+        {"name": "Goblin Chieftain", "num_decks": 80, "potential_decks": 100, "synergy": 0.3},
+        {"name": "Sol Ring", "num_decks": 20, "potential_decks": 100, "synergy": 0.0}
+    ]}]}}});
+    let edhrec = axum::Router::new().route(
+        "/commanders/krenko-mob-boss.json",
+        axum::routing::get(move || {
+            let page = page.clone();
+            async move { axum::Json(page) }
+        }),
+    );
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site_addr = site.local_addr().unwrap();
+    let site_srv = tokio::spawn(async move { axum::serve(site, edhrec).await.unwrap() });
+
+    let mut state = AppState::open(&tmp).unwrap();
+    state.recommend = std::sync::Arc::new(card_server::recommendations::Recommendations::with_sites(
+        &tmp,
+        card_server::recommendations::Sites {
+            edhrec: format!("http://{site_addr}"),
+            archidekt: format!("http://{site_addr}/a"),
+            moxfield: format!("http://{site_addr}/m"),
+            mtgjson: format!("http://{site_addr}/j"),
+        },
+        std::time::Duration::ZERO,
+    ));
+    let pw = hash_password("password123").unwrap();
+    let user = state.db.bootstrap_first_admin("alice", "Alice", &pw).unwrap();
+    let store = state.user_store(&user.id).unwrap();
+    let cdb = CollectionDb::open(&store.collection_db()).unwrap();
+    drop(cdb);
+    let conn = Connection::open(store.collection_db()).unwrap();
+    for (id, name, qty) in [("krenko", "Krenko, Mob Boss", 1), ("chief", "Goblin Chieftain", 2), ("elves", "Llanowar Elves", 3), ("chandra", "Chandra, Torch of Defiance", 1)] {
+        conn.execute(
+            "INSERT INTO inventory (game, card_id, card_name, set_name, quantity, timestamp) VALUES ('mtg', ?1, ?2, 'Test', ?3, '2026-12-19 10:00:00')",
+            params![id, name, qty],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let arena = Connection::open(store.root.join("arena_inventory.db")).unwrap();
+    arena.execute_batch("CREATE TABLE inventory (id INTEGER PRIMARY KEY, card_name TEXT, quantity INTEGER); INSERT INTO inventory (card_name, quantity) VALUES ('Craterhoof Behemoth', 1);").unwrap();
+    drop(arena);
+    let raw = format!("csapi_{}", generate_token());
+    state.db.create_api_token(&hash_token(&raw), &user.id, "RO", false).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = build_router(state);
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let api = ScannerApi::new(&format!("http://{addr}"), Some(raw)).unwrap();
+    let call = |id: i64, name: &str, args: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let r = run_mcp_session(
+        api,
+        false,
+        &[
+            call(1, "search_cards", json!({})),
+            call(2, "search_cards", json!({"owned_only": false, "produces": "G"})),
+            call(3, "search_cards", json!({"owned_only": false, "cmc": 7})),
+            call(4, "search_cards", json!({"owned_only": false, "sort": "popularity", "limit": 2})),
+            call(5, "search_cards", json!({"owned_only": false, "sort": "popularity", "limit": 2, "offset": 4})),
+            call(6, "search_cards", json!({"collection": "arena"})),
+            call(7, "search_cards", json!({"owned_only": false, "identity": "", "with_card_text": true})),
+            call(8, "what_can_i_build", json!({"kind": "commanders", "wait_seconds": 20})),
+            call(9, "what_can_i_build", json!({"kind": "lands"})),
+        ],
+    )
+    .await;
+    let out = |i: usize| -> &Value {
+        assert_eq!(r[i]["result"]["isError"], false, "{}", r[i]);
+        &r[i]["result"]["structuredContent"]
+    };
+    let names = |i: usize| -> Vec<String> { out(i)["cards"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect() };
+
+    // Owned only by default, with the facts of each card
+    let owned = out(0);
+    assert_eq!((owned["collection"].as_str(), owned["format"].as_str(), owned["owned_only"].as_bool()), (Some("paper"), Some("any"), Some(true)));
+    assert_eq!(names(0), ["Chandra, Torch of Defiance", "Goblin Chieftain", "Krenko, Mob Boss", "Llanowar Elves"]);
+    let chief = &owned["cards"][1];
+    assert_eq!((chief["owned"].as_i64(), chief["power_toughness"].as_str(), chief["price"].as_f64()), (Some(2), Some("2/2"), Some(0.5)));
+    assert_eq!((chief["cost"].as_str(), chief["identity"].as_str(), chief["type"].as_str()), (Some("{R}"), Some("R"), Some("Creature — Goblin")));
+    assert!(chief.get("text").is_none() && chief.get("produces").is_none() && chief.get("loyalty").is_none());
+    assert_eq!(owned["cards"][0]["loyalty"], "4");
+    assert_eq!(owned["cards"][3]["produces"], "G");
+    // Mana made, mana value (7: seven or more), popularity, pages
+    assert_eq!(names(1), ["Llanowar Elves"]);
+    assert_eq!(names(2), ["Craterhoof Behemoth"]);
+    assert_eq!((names(3), out(3)["more"].as_bool()), (vec!["Sol Ring".to_string(), "Llanowar Elves".to_string()], Some(true)));
+    assert_eq!(out(3)["cards"][0]["game_changer"], true);
+    assert_eq!(out(3)["cards"][0]["produces"], "C");
+    assert_eq!((names(4), out(4)["more"].as_bool(), out(4)["offset"].as_u64()), (vec!["Chandra, Torch of Defiance".to_string(), "Craterhoof Behemoth".to_string()], Some(false), Some(4)));
+    // Arena: the Arena collection, no prices
+    assert_eq!(names(5), ["Craterhoof Behemoth"]);
+    assert!(out(5)["cards"][0].get("price").is_none());
+    // Colourless only, with the rules text
+    assert_eq!(names(6), ["Sol Ring"]);
+    assert_eq!(out(6)["cards"][0]["text"], "");
+
+    // The commanders run: Krenko (owned, legendary) ranked by its EDHREC deck; Chandra is no creature
+    let built = out(7);
+    assert_eq!((built["kind"].as_str(), built["running"].as_bool(), built["checked"].as_u64(), built["of"].as_u64()), (Some("commanders"), Some(false), Some(1), Some(1)), "{built}");
+    assert_eq!(built["best"][0]["name"], "Krenko, Mob Boss");
+    assert_eq!((built["best"][0]["owned"].as_i64(), built["best"][0]["total"].as_i64(), built["best"][0]["fit"].as_i64()), (Some(1), Some(2), Some(80)));
+    assert_eq!(r[8]["result"]["isError"], true, "an unknown kind: {}", r[8]);
 
     srv.abort();
     site_srv.abort();

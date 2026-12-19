@@ -22,7 +22,8 @@ The program has two parts: **camera stations** (find and capture the card) and *
   locations and scans; they can expire and be revoked. Nothing can be changed through one.
   *Tests; the page in a headless browser.*
 - **API tokens** for tools such as the MCP server: read-only unless writes are allowed (*tests*);
-  never admin actions (*code only*).
+  a read-only one may start a *What can I build?* search, which changes nothing of the user's
+  (*tests*); never admin actions (*code only*).
 - **Requests from other web pages are refused:** a change sent by another site, or another
   program on the same machine, gets a 403; so does reading the API cross-site. Stations, the
   phone and API tokens send no `Origin` and pass. *Tests; live with curl.*
@@ -163,9 +164,16 @@ The program has two parts: **camera stations** (find and capture the card) and *
   commander, popular decks (Archidekt, Moxfield), *What can I build?* (commanders, decks with a
   card, precons), MTGJSON's printed precons and *I own this precon*, spare cards. *Tests against
   stand-ins; live against the real sites once.*
+- **The card search for decks** (`/api/cards/deck-search`, legacy's deck search): every card,
+  one per name, by name, rules text, type, colour identity, colours, mana value, rarity, legal
+  in a format, mana made, a commander, popularity; the copies owned (paper or Arena) and the
+  owned printing's picture; cards on Arena only for an Arena deck; not used by another deck;
+  pages. Same names as legacy's on the real card data (19 queries compared). *Tests
+  (`deck_search`, two users).*
 - **An MCP server** (`card-mcp`) lets an AI assistant read decks and collections, check a deck,
-  suggest cards and, with `--allow-deck-writes`, create and change decks (never delete).
-  *Tests (`card-mcp`, a stand-in server).*
+  search cards (the deck search above), suggest cards, rank commanders or precons by what is
+  owned and, with `--allow-deck-writes`, create and change decks (never delete). Every legacy
+  tool input is taken. *Tests (`card-mcp`, a stand-in server and stand-in EDHREC).*
 
 ## 6. Trades and other people's collections
 

@@ -121,13 +121,13 @@ pub fn tool_definitions(allow_deck_writes: bool) -> Vec<Value> {
         }),
         json!({
             "name": "suggest_for_deck",
-            "description": "Popular cards for a commander deck (EDHREC): by category, each with how many of the commander's decks play it (inclusion %), synergy, the copies the user owns, its price (paper) or rarity (Arena), and the user's other decks that play it. The deck's own cards are left out. Commander decks only.",
+            "description": "Cards other players put in a deck with the same commander (EDHREC): how often (inclusion_percent), how specific (synergy), the copies the user owns, and whether another of their decks uses it. only_owned=true leaves out what the user does not own. Needs the internet on the server; the first call can take several seconds.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "deck": { "type": "string", "description": "Deck id, name, or commander" },
-                    "owned_only": { "type": "boolean", "description": "Only cards the user owns (default false)" },
-                    "per_category": { "type": "integer", "description": "Most cards per category (default 10)" }
+                    "only_owned": { "type": "boolean", "description": "true: leave out what the user does not own (default false; owned_only is taken too)" },
+                    "per_category": { "type": "integer", "description": "Most cards per category (default 8)" }
                 },
                 "required": ["deck"]
             },
@@ -159,17 +159,19 @@ pub fn tool_definitions(allow_deck_writes: bool) -> Vec<Value> {
         }),
         json!({
             "name": "what_can_i_build",
-            "description": "Rank preconstructed decks and popular archetypes by how much of them the user already owns in their Paper or Arena collection.",
+            "description": "Decks the user's collection could make. kind='commanders': legendary creatures they own, by how much of their popular deck they own. kind='precons': preconstructed decks by the share they own (format and query narrow them). collection='arena': counted in the MTG Arena collection. The commanders search asks other sites and can take minutes: it waits up to wait_seconds, then returns what it has (running=true means ask again for more).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["paper", "arena"], "description": "Collection to match against (default 'paper')" },
-                    "format": { "type": "string", "description": "Optional format filter (commander, standard, modern, pauper, or all)" },
-                    "query": { "type": "string", "description": "Optional text filter" },
+                    "kind": { "type": "string", "enum": ["commanders", "precons"], "description": "What to rank (default 'commanders')" },
+                    "collection": { "type": "string", "enum": ["paper", "arena"], "description": "The collection counted (default 'paper')" },
+                    "wait_seconds": { "type": "integer", "description": "Commanders: how long to wait for the search (default 40)" },
+                    "format": { "type": "string", "description": "Precons: a format (commander, standard, modern, pauper, or all)" },
+                    "query": { "type": "string", "description": "Precons: part of a name" },
                     "limit": { "type": "integer", "description": "Max results to return (default 10)" }
                 }
             },
-            "annotations": ro
+            "annotations": json!({ "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true })
         }),
         json!({
             "name": "propose_deck_changes",
@@ -228,7 +230,7 @@ pub fn tool_definitions(allow_deck_writes: bool) -> Vec<Value> {
         }),
         json!({
             "name": "search_cards",
-            "description": "Search cards in the local Scryfall catalog (or only owned cards with owned_only=true) by name, rules text, type, color identity, colors, rarity, and format legality.",
+            "description": "Search every card of the card database, like the decks page: by part of the name, rules text (text='lifelink'), type line (card_type='Creature'), colour identity within letters (identity='GW'), colours it must include (colors='R'; 'C' = colourless), mana value (cmc; 7 = seven or more), rarity, legal in a format (deck_format='standard'), mana it can make (produces='G': mana creatures, rocks, lands), sort='popularity' (EDHREC's rank, the most played first); owned_only=true (the default) keeps the cards the user owns - in the paper collection or, collection='arena', in MTG Arena. 'owned' is the copies; when the card has them: 'power_toughness' (\"4/3\"), 'loyalty', 'produces' (mana letters), 'game_changer'. Only cards that can be played are offered, and only where the collection is: collection='arena' finds no paper-only card (Black Lotus), the paper one no Alchemy-only card. Pages of results: offset, and 'more' when there is another page. The tool to find candidates for a deck.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -238,9 +240,13 @@ pub fn tool_definitions(allow_deck_writes: bool) -> Vec<Value> {
                     "name": { "type": "string" },
                     "text": { "type": "string" },
                     "card_type": { "type": "string" },
-                    "identity": { "type": "string", "description": "Max color identity letters, e.g. 'GW'" },
-                    "colors": { "type": "string", "description": "Required color letters, e.g. 'R' or 'C'" },
+                    "identity": { "type": "string", "description": "Colour identity within these letters, e.g. 'GW'" },
+                    "colors": { "type": "string", "description": "Colours it must include, e.g. 'R'; 'C' colourless" },
+                    "cmc": { "type": "number", "description": "Mana value (7 = seven or more)" },
                     "rarity": { "type": "string" },
+                    "produces": { "type": "string", "description": "Mana letters it must make, e.g. 'G'" },
+                    "sort": { "type": "string", "enum": ["name", "popularity"] },
+                    "offset": { "type": "integer" },
                     "limit": { "type": "integer" },
                     "with_card_text": { "type": "boolean" }
                 }
@@ -392,8 +398,13 @@ pub async fn dispatch_tool(
         }
         "suggest_for_deck" => {
             let deck = req_str(args, "deck")?;
-            let owned_only = args.get("owned_only").and_then(Value::as_bool).unwrap_or(false);
-            let per = args.get("per_category").and_then(Value::as_u64).unwrap_or(10).clamp(1, 100) as usize;
+            // only_owned: the legacy tool's name; owned_only taken too
+            let owned_only = args
+                .get("only_owned")
+                .or_else(|| args.get("owned_only"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let per = args.get("per_category").and_then(Value::as_u64).unwrap_or(8).clamp(1, 100) as usize;
             suggest_for_deck(api, &deck, owned_only, per).await?
         }
         "missing_cards" => {
@@ -401,11 +412,24 @@ pub async fn dispatch_tool(
             missing_cards(api, &deck).await?
         }
         "what_can_i_build" => {
-            let kind = args.get("kind").and_then(Value::as_str).unwrap_or("paper");
+            let kind = args.get("kind").and_then(Value::as_str).unwrap_or("commanders");
+            // The collection: `collection`; an older client's kind='paper' / 'arena' meant it
+            let collection = args
+                .get("collection")
+                .and_then(Value::as_str)
+                .or(if matches!(kind, "paper" | "arena") { Some(kind) } else { None })
+                .unwrap_or("paper");
             let fmt = args.get("format").and_then(Value::as_str).unwrap_or("all");
             let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
-            what_can_i_build(api, kind, fmt, q, limit).await?
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10).clamp(1, 50) as usize;
+            let wait = args.get("wait_seconds").and_then(Value::as_u64).unwrap_or(40).clamp(1, 600);
+            match kind {
+                "commanders" => what_commanders(api, collection, wait, limit).await?,
+                "precons" | "paper" | "arena" => what_can_i_build(api, collection, fmt, q, limit).await?,
+                other => {
+                    return Err(ApiError { status: None, message: format!("kind must be 'commanders' or 'precons', not '{other}'") })
+                }
+            }
         }
         "propose_deck_changes" => {
             let deck = req_str(args, "deck")?;
@@ -821,7 +845,8 @@ async fn what_can_i_build(
         })
         .collect();
     Ok(json!({
-        "kind": kind,
+        "kind": "precons",
+        "collection": kind,
         "count": compact.len(),
         "ideas": compact,
     }))
@@ -1071,135 +1096,150 @@ async fn search_collection(api: &ScannerApi, args: &Map<String, Value>) -> Resul
     }))
 }
 
+/// What a card's line says of it beside type and cost, each only when it has it (legacy
+/// `card_facts`): power_toughness ("4/3"), loyalty, defense, produces (mana letters), game_changer
+fn card_facts(card: &Value, line: &mut Value) {
+    let text = |k: &str| card.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    if let (Some(p), Some(t)) = (text("power"), text("toughness")) {
+        line["power_toughness"] = json!(format!("{p}/{t}"));
+    }
+    for key in ["loyalty", "defense"] {
+        if let Some(v) = text(key) {
+            line[key] = json!(v);
+        }
+    }
+    let mana: String = card
+        .get("produced_mana")
+        .and_then(Value::as_array)
+        .map(|m| m.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if !mana.is_empty() {
+        line["produces"] = json!(mana);
+    }
+    if card.get("game_changer").and_then(Value::as_bool) == Some(true) {
+        line["game_changer"] = json!(true);
+    }
+}
+
+/// The decks page's card search (`GET /api/cards/deck-search`): every card of the card data,
+/// one per name, with the copies owned - in the paper collection or the Arena one.
 async fn search_cards(api: &ScannerApi, args: &Map<String, Value>) -> Result<Value, ApiError> {
-    let col = args.get("collection").and_then(Value::as_str).unwrap_or("paper");
-    let area = if col == "arena" { "arena" } else { "paper" };
+    let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    let arena = text("collection") == "arena";
     let owned_only = args.get("owned_only").and_then(Value::as_bool).unwrap_or(true);
-    let name = args.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-    let text = args.get("text").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-    let card_type = args.get("card_type").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-    let identity = args.get("identity").and_then(Value::as_str).unwrap_or("");
-    let colors = args.get("colors").and_then(Value::as_str).unwrap_or("");
-    let rarity = args.get("rarity").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-    let deck_format = args.get("deck_format").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
     let with_text = args.get("with_card_text").and_then(Value::as_bool).unwrap_or(false);
-    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(30).clamp(1, 100) as usize;
-
-    let max_ci = extract_ci_letters(identity);
-    let req_cols = extract_ci_letters(colors);
-    let want_colorless = colors.eq_ignore_ascii_case("c");
-
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 200);
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let deck_format = text("deck_format").to_ascii_lowercase();
+    let mut params: Vec<(&str, String)> = vec![
+        ("q", text("name")),
+        ("text", text("text")),
+        ("type", text("card_type")),
+        ("colors", text("colors").to_ascii_uppercase()),
+        ("rarity", text("rarity").to_ascii_lowercase()),
+        ("format", deck_format.clone()),
+        ("produces", text("produces").to_ascii_uppercase()),
+        ("sort", text("sort").to_ascii_lowercase()),
+        ("offset", offset.to_string()),
+        ("limit", limit.to_string()),
+    ];
+    // identity: present (even empty: colourless only) only when given
+    if let Some(identity) = args.get("identity").and_then(Value::as_str) {
+        params.push(("identity", identity.trim().to_ascii_uppercase()));
+    }
+    if let Some(cmc) = args.get("cmc").and_then(Value::as_f64) {
+        params.push(("cmc", cmc.to_string()));
+    }
     if owned_only {
-        let resp = api
-            .get_query("/api/collection", &[("area", area.to_string()), ("limit", "0".into())])
-            .await?;
-        let items = resp.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut by_name: HashMap<String, Value> = HashMap::new();
-        for it in items {
-            let nm = it.get("card_name").and_then(Value::as_str).unwrap_or("");
-            let tl = it.get("type_line").and_then(Value::as_str).unwrap_or("");
-            let or = it.get("oracle_text").and_then(Value::as_str).unwrap_or("");
-            let rr = it.get("rarity").and_then(Value::as_str).unwrap_or("");
-            let ci = extract_ci_letters(it.get("color_identity").and_then(Value::as_str).unwrap_or(""));
-            let cs = extract_ci_letters(it.get("colors").and_then(Value::as_str).unwrap_or(""));
-            if !name.is_empty() && !nm.to_ascii_lowercase().contains(&name) { continue; }
-            if !text.is_empty() && !or.to_ascii_lowercase().contains(&text) { continue; }
-            if !card_type.is_empty() && !tl.to_ascii_lowercase().contains(&card_type) { continue; }
-            if !rarity.is_empty() && !rr.eq_ignore_ascii_case(&rarity) { continue; }
-            if !identity.is_empty() && !ci.is_subset(&max_ci) { continue; }
-            if want_colorless && !cs.is_empty() { continue; }
-            if !want_colorless && !req_cols.is_empty() && !req_cols.is_subset(&cs) { continue; }
-
-            let key = nm.to_ascii_lowercase();
-            let qty = it.get("quantity").and_then(Value::as_i64).unwrap_or(0);
-            by_name
-                .entry(key)
-                .and_modify(|e| {
-                    let prev = e.get("owned").and_then(Value::as_i64).unwrap_or(0);
-                    e["owned"] = json!(prev + qty);
-                })
-                .or_insert_with(|| {
-                    let mut row = json!({
-                        "name": nm,
-                        "owned": qty,
-                        "type": tl,
-                        "cost": it["mana_cost"],
-                        "cmc": it["cmc"],
-                        "rarity": rr,
-                        "color_identity": it["color_identity"],
-                        "price": if area == "arena" { Value::Null } else { it["price_usd"].clone() },
-                    });
-                    if with_text {
-                        row["text"] = json!(or);
-                    }
-                    row
-                });
-        }
-        let mut results: Vec<Value> = by_name.into_values().collect();
-        results.sort_by(|a, b| {
-            a.get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .cmp(b.get("name").and_then(Value::as_str).unwrap_or(""))
-        });
-        let total = results.len();
-        results.truncate(limit);
-        return Ok(json!({
-            "collection": area,
-            "owned_only": true,
-            "matched": total,
-            "cards": results,
-        }));
+        params.push(("owned", "1".into()));
     }
-
-    // Catalog search
-    let q = if !name.is_empty() { name.clone() } else { text.clone() };
-    let resp = api
-        .get_query("/api/cards/search", &[("q", q), ("limit", (limit * 3).min(200).to_string())])
-        .await?;
-    let cards = resp.get("cards").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for c in cards {
-        let nm = c.get("name").and_then(Value::as_str).unwrap_or("");
-        if !seen.insert(nm.to_ascii_lowercase()) { continue; }
-        let tl = c.get("type_line").and_then(Value::as_str).unwrap_or("");
-        let or = c.get("oracle_text").and_then(Value::as_str).unwrap_or("");
-        let rr = c.get("rarity").and_then(Value::as_str).unwrap_or("");
-        let ci = extract_ci_letters(c.get("color_identity").and_then(Value::as_str).unwrap_or(""));
-        if !text.is_empty() && !or.to_ascii_lowercase().contains(&text) { continue; }
-        if !card_type.is_empty() && !tl.to_ascii_lowercase().contains(&card_type) { continue; }
-        if !rarity.is_empty() && !rr.eq_ignore_ascii_case(&rarity) { continue; }
-        if !identity.is_empty() && !ci.is_subset(&max_ci) { continue; }
-        if !deck_format.is_empty() {
-            let leg = c
-                .get("legalities")
-                .and_then(Value::as_object)
-                .and_then(|m| m.get(&deck_format))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if leg != "legal" && leg != "restricted" { continue; }
-        }
-        let mut row = json!({
-            "name": nm,
-            "type": tl,
-            "cost": c["mana_cost"],
-            "cmc": c["cmc"],
-            "rarity": rr,
-            "color_identity": c["color_identity"],
-            "price": if area == "arena" { Value::Null } else { c["price_usd"].clone() },
-        });
-        if with_text {
-            row["text"] = json!(or);
-        }
-        out.push(row);
-        if out.len() >= limit { break; }
+    if arena {
+        params.push(("kind", "arena".into()));
     }
+    params.retain(|(k, v)| !v.is_empty() || *k == "identity");
+    let answer = api.get_query("/api/cards/deck-search", &params).await?;
+    let cards: Vec<Value> = answer
+        .get("cards")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|c| {
+            let mut line = json!({
+                "name": c["name"],
+                "owned": c.get("owned").cloned().unwrap_or(json!(0)),
+                "type": c["type_line"],
+                "cost": c.get("mana_cost").and_then(Value::as_str).unwrap_or(""),
+                "cmc": c["cmc"],
+            });
+            card_facts(c, &mut line);
+            let identity: String = c
+                .get("identity")
+                .and_then(Value::as_array)
+                .map(|i| i.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            line["identity"] = json!(identity);
+            line["rarity"] = c["rarity"].clone();
+            if !arena {
+                line["price"] = c["price"].clone();
+            }
+            if with_text {
+                line["text"] = json!(c.get("oracle_text").and_then(Value::as_str).unwrap_or(""));
+            }
+            line
+        })
+        .collect();
     Ok(json!({
-        "collection": area,
-        "owned_only": false,
-        "matched": out.len(),
-        "cards": out,
+        "collection": if arena { "arena" } else { "paper" },
+        "format": if deck_format.is_empty() { "any".to_string() } else { deck_format },
+        "owned_only": owned_only,
+        "offset": offset,
+        "shown": cards.len(),
+        "more": answer.get("more").and_then(Value::as_bool).unwrap_or(false),
+        "cards": cards,
+    }))
+}
+
+/// "What can I build?" by commander: the user's legendary creatures, by how much of their
+/// popular (EDHREC) deck the user owns. A search on the server that asks EDHREC card by card:
+/// started, then looked at every 2 seconds for up to `wait` seconds; what it found by then, and
+/// `running` while it goes on (ask again: the answers are cached there, so it is quicker).
+async fn what_commanders(api: &ScannerApi, collection: &str, wait: u64, limit: usize) -> Result<Value, ApiError> {
+    let arena = collection == "arena";
+    let start = api
+        .post_json("/api/decks/ideas/commanders", &json!({ "collection": if arena { "arena" } else { "paper" } }))
+        .await?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+    let mut state = start;
+    while state.get("running").and_then(Value::as_bool).unwrap_or(false) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_secs(2).min(deadline.saturating_duration_since(std::time::Instant::now()))).await;
+        state = api.get("/api/decks/ideas/commanders").await?;
+    }
+    let best: Vec<Value> = state
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .take(limit)
+        .map(|item| {
+            let mut line = Map::new();
+            for key in ["name", "commander", "type", "identity", "owned", "total", "percent", "fit", "decks", "url"] {
+                if let Some(v) = item.get(key) {
+                    line.insert(key.into(), v.clone());
+                }
+            }
+            Value::Object(line)
+        })
+        .collect();
+    Ok(json!({
+        "kind": "commanders",
+        "collection": if arena { "arena" } else { "paper" },
+        "running": state.get("running").and_then(Value::as_bool).unwrap_or(false),
+        "checked": state.get("done"),
+        "of": state.get("total"),
+        "error": state.get("error"),
+        "best": best,
     }))
 }
 

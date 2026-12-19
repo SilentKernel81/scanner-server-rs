@@ -154,6 +154,12 @@ These were spot-checked, not exhaustively compared:
 
 ## 10. Card search and the MCP (found 2026-12-19, comparing the two MCP servers' tools)
 
+**Done 2026-12-19, except the deck builder's card panel and Build around a card (the page):**
+the server's `/api/cards/deck-search` is legacy's search (same names on 19 queries over the real
+card data); `search_cards` asks it; `only_owned` taken; `what_can_i_build kind='commanders'`
+runs the server's search, which a read-only token may start. Every legacy tool input is taken
+(the `tools/list` diff). Found then:
+
 All 14 legacy MCP tools exist in `card-mcp` (plus `find_spare_cards`), but:
 - **The card search** (`GET /api/cards/search`). Legacy: one result per name with the copies owned,
   filtered by rules text (`text`), type line (`type`), colour identity within (`identity`),

@@ -42,7 +42,7 @@ fn now_iso() -> String {
     chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-fn open_arena_db(path: &Path) -> Result<Connection, DbError> {
+pub(crate) fn open_arena_db(path: &Path) -> Result<Connection, DbError> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

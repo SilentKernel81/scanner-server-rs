@@ -3,6 +3,7 @@ pub mod auth;
 pub mod backups;
 pub mod capture_answer;
 pub mod card_csv;
+pub mod card_search;
 pub mod cards_db;
 pub mod collection_db;
 pub mod db;
@@ -175,6 +176,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Shared Scryfall card catalog
         .route("/api/cards/search", get(routes::cards::search_cards))
+        .route("/api/cards/deck-search", get(routes::cards::deck_search))
         .route("/api/cards/treatments", get(routes::cards::card_treatments))
         .route("/api/cards/printings", get(routes::cards::card_printings))
         .route("/api/cards/stats", get(routes::cards::catalog_stats))

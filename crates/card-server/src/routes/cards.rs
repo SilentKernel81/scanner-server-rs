@@ -45,6 +45,158 @@ pub async fn search_cards(
     }
 }
 
+/// `GET /api/cards/deck-search`: the deck builder's card search (legacy `GET /api/cards/search`),
+/// one card per name with the copies the caller owns. Its inputs (all optional):
+///   q / text / type        part of the name / of the rules text / words of the type line
+///   identity / colors      colour identity within these letters / including these ('C' colourless)
+///   cmc / rarity / format  mana value (7: seven or more) / the card's rarity / legal in a format
+///   owned=1                only cards the caller owns
+///   kind=arena             the Arena collection's copies, and only cards on Arena (else on paper)
+///   free=1 (+ deck_id)     leave out the cards the caller's other decks use
+///   commander=1            only cards that can be a commander
+///   produces / sort        mana letters it makes / 'popularity' (EDHREC's rank)
+///   offset / limit         the page (60 cards; 'more' says another page is there)
+#[derive(Debug, Default, Deserialize)]
+pub struct DeckSearchQuery {
+    pub q: Option<String>,
+    pub text: Option<String>,
+    #[serde(rename = "type")]
+    pub type_text: Option<String>,
+    pub identity: Option<String>,
+    pub colors: Option<String>,
+    pub cmc: Option<String>,
+    pub rarity: Option<String>,
+    pub format: Option<String>,
+    pub owned: Option<String>,
+    pub kind: Option<String>,
+    pub free: Option<String>,
+    pub deck_id: Option<String>,
+    pub commander: Option<String>,
+    pub produces: Option<String>,
+    pub sort: Option<String>,
+    pub offset: Option<String>,
+    pub limit: Option<String>,
+}
+
+fn flag(v: &Option<String>) -> bool {
+    matches!(v.as_deref().map(str::trim), Some(s) if !s.is_empty() && s != "0" && !s.eq_ignore_ascii_case("false"))
+}
+
+/// The copies the user owns of each card (by its name key), and the printing they have most of:
+/// the paper collection, or the Arena one
+fn owned_cards(auth: &AuthUser, arena: bool) -> Result<std::collections::HashMap<String, (i64, Option<String>)>, ApiError> {
+    let rows: Vec<(String, Option<String>, i64)> = if arena {
+        let path = auth.store.arena_inventory_db();
+        if !path.is_file() {
+            return Ok(Default::default());
+        }
+        let conn = crate::arena::open_arena_db(&path).map_err(|e| ApiError::internal(e.to_string()))?;
+        // An older Arena file has no printing column: the copies alone
+        let mut st = conn
+            .prepare("SELECT card_name, card_id, SUM(quantity) FROM inventory GROUP BY card_name, card_id")
+            .or_else(|_| conn.prepare("SELECT card_name, NULL, SUM(quantity) FROM inventory GROUP BY card_name"))
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let found = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .flatten()
+            .collect();
+        found
+    } else {
+        let cdb = CollectionDb::open(&auth.store.collection_db())?;
+        let mut st = cdb
+            .conn()
+            .prepare("SELECT card_name, card_id, SUM(quantity) FROM inventory GROUP BY card_name, card_id")
+            .map_err(crate::db::DbError::from)?;
+        let found = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(crate::db::DbError::from)?
+            .flatten()
+            .collect();
+        found
+    };
+    let mut owned: std::collections::HashMap<String, (i64, Option<String>, i64)> = Default::default();
+    for (name, card_id, quantity) in rows {
+        let e = owned.entry(crate::cards_db::name_key(&name)).or_insert((0, None, 0));
+        e.0 += quantity;
+        if quantity > e.2 && card_id.as_deref().is_some_and(|c| !c.is_empty()) {
+            e.1 = card_id;
+            e.2 = quantity;
+        }
+    }
+    Ok(owned.into_iter().map(|(k, (n, id, _))| (k, (n, id))).collect())
+}
+
+pub async fn deck_search(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Query(query): Query<DeckSearchQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let arena = query.kind.as_deref() == Some("arena");
+    let kind = if arena { "arena" } else { "paper" };
+    let cmc = match query.cmc.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => Some(v.parse::<f64>().map_err(|_| ApiError::bad_request(format!("Not a mana value: {v}")))?),
+        None => None,
+    };
+    let number = |v: &Option<String>, default: usize| -> usize {
+        v.as_deref().and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(default)
+    };
+    let owned = owned_cards(&auth, arena)?;
+    // free=1: leave out the cards other decks of this kind use (deck_id: the deck being built)
+    let exclude: Vec<String> = if flag(&query.free) {
+        let current = query.deck_id.as_deref().and_then(|d| d.trim().parse::<i64>().ok());
+        let cdb = CollectionDb::open(&auth.store.collection_db())?;
+        cdb.needed_by_name(kind)?
+            .into_iter()
+            .filter(|(_, uses)| uses.iter().any(|u| Some(u.deck_id) != current))
+            .map(|(name, _)| crate::cards_db::name_key(&name))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let search = crate::card_search::CardQuery {
+        name: query.q.clone().unwrap_or_default(),
+        type_text: query.type_text.clone().unwrap_or_default(),
+        oracle_text: query.text.clone().unwrap_or_default(),
+        identity: query.identity.clone(),
+        colors: query.colors.clone().unwrap_or_default(),
+        cmc,
+        rarity: query.rarity.clone().unwrap_or_default(),
+        legal_in: query.format.clone().unwrap_or_default(),
+        only: flag(&query.owned).then(|| owned.iter().filter(|(_, (n, _))| *n > 0).map(|(k, _)| k.clone()).collect()),
+        exclude,
+        commander: flag(&query.commander),
+        playable_in: Some(kind.to_string()),
+        produces: query.produces.clone().unwrap_or_default(),
+        sort: query.sort.clone().unwrap_or_default().to_ascii_lowercase(),
+        limit: number(&query.limit, 60),
+        offset: number(&query.offset, 0),
+    };
+    let path = st.cards_db.path().to_path_buf();
+    let (cards, more) = tokio::task::spawn_blocking(move || crate::card_search::search(&path, &search))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(ApiError::bad_request)?;
+    // A card owned is shown in the printing owned (the search picks one per name, which for a
+    // card from a preconstructed deck is usually another art)
+    let printing_ids: Vec<String> = cards.iter().filter_map(|c| owned.get(&c.key).and_then(|(_, id)| id.clone())).collect();
+    let printings = st.cards_db.lookup_many(&printing_ids);
+    let results: Vec<serde_json::Value> = cards
+        .into_iter()
+        .map(|c| {
+            let (copies, printing) = owned.get(&c.key).cloned().unwrap_or((0, None));
+            let mut v = serde_json::to_value(&c).unwrap_or_default();
+            v["owned"] = json!(copies);
+            if let Some(mine) = printing.as_ref().and_then(|id| printings.get(id)).filter(|p| !p.image_uri.is_empty()) {
+                v["id"] = json!(mine.id);
+                v["image_uri"] = json!(mine.image_uri);
+            }
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "success": true, "more": more, "cards": results })))
+}
+
 /// `GET /api/cards/treatments`: the search's Treatment filter choices.
 pub async fn card_treatments(_auth: AuthUser) -> impl IntoResponse {
     let list: Vec<_> = crate::cards_db::TREATMENTS
