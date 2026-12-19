@@ -85,8 +85,8 @@ compare database rows, quantities, scans and batches before and after, not the p
 | DK-02 | P1 | Suggestions, popular decks, a deck from a URL, what can I build | As the stand-in sites answer; a site down is a 502 | Auto `deck_ideas`; Live once against the real sites |
 | DK-03 | P1 | Printed precons, "I own this precon" | Cards added as one batch, a paper deck made | Auto `deck_ideas`; Live (First Flight) |
 | DK-04 | P1 | Arena export and wildcard check | Names as Arena writes them, basics free | Auto `deck_ideas` |
-| DK-05 | P0 | Card search for a deck: every filter, owned (paper / Arena), not used by another deck, pages | One card per name; each user's own copies and decks | Auto `deck_search`; legacy comparison on the real card data (19 queries, same names) |
-| DK-07 | P1 | Add Cards panel (every filter, owned, commander's colours, More, + / Side / Cmdr) and Decks With a Card's list of your cards | The deck search's answers; the deck updated | Headless browser on a copy of the card data |
+| DK-05 | P0 | Card search for a deck: every filter, owned (paper / Arena), not used by another deck, pages, prices per source (USD / EUR / a shop) | One card per name; each user's own copies and decks | Auto `deck_search`; legacy comparison on the real card data (19 queries, same names) |
+| DK-07 | P1 | Add Cards panel (name, type, rules text, mana value, rarity, colours, popularity, owned, not in other decks, legal, commander's colours, More, + / Side / Cmdr; an empty commander deck; an Arena deck) and Decks With a Card's list of your cards | The deck search's answers; the deck updated | Headless browser on a copy of the card data |
 | DK-06 | P1 | MCP `search_cards`, `suggest_for_deck only_owned`, `what_can_i_build kind=commanders` with a read-only token | As legacy's tools; every legacy input taken | Auto `card-mcp` `mcp_stdio` |
 | TR-01 | P0 | Confirm a trade (give and receive) | Only the given copies leave; received adds nothing | Auto `others_buylist_receives`; Live (headless) |
 | TR-02 | P1 | Buy list capped at the seller's copies; export | As said | Auto `others_buylist_receives` |

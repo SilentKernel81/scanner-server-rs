@@ -49,6 +49,29 @@ pub struct CardQuery {
     pub sort: String,
     pub limit: usize,
     pub offset: usize,
+    /// The price source shown (`prices::PRICE_SOURCES`' id: 'scryfall_usd', 'scryfall_eur', a
+    /// shop's); a shop's prices are read from `shop_prices` (its file), when there is one
+    pub price_source: String,
+    pub shop_prices: Option<std::path::PathBuf>,
+}
+
+/// A printing's (regular, foil, etched) prices in the source shown, as SQL on the card row
+/// `alias`: the source's own columns, never another currency's (legacy copied them into
+/// `price` when the source changed; the card data written here keeps `price` in dollars).
+fn price_columns(source: &str, alias: &str, shops: bool) -> [String; 3] {
+    let shop = |col: &str| {
+        if shops {
+            format!("(SELECT s.{col} FROM shops.shop_prices s WHERE s.id = {alias}.id)")
+        } else {
+            "NULL".to_string()
+        }
+    };
+    match source {
+        "scryfall_eur" => [format!("{alias}.price_eur"), format!("{alias}.price_eur_foil"), "NULL".into()],
+        "cardkingdom_usd" => [shop("cardkingdom"), shop("cardkingdom_foil"), shop("cardkingdom_etched")],
+        "manapool_usd" => [shop("manapool"), shop("manapool_foil"), shop("manapool_etched")],
+        _ => [format!("{alias}.price_usd"), format!("{alias}.price_usd_foil"), format!("{alias}.price_usd_etched")],
+    }
 }
 
 /// A card found: the deck builder's card (legacy `deck_card_payload`).
@@ -95,6 +118,13 @@ pub fn search(cards_db: &Path, q: &CardQuery) -> Result<(Vec<FoundCard>, bool), 
     let conn = Connection::open_with_flags(cards_db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| format!("The card data could not be opened: {e}"))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(3));
+    let shops = matches!(q.price_source.as_str(), "cardkingdom_usd" | "manapool_usd")
+        && q.shop_prices.as_ref().is_some_and(|f| f.is_file())
+        && conn
+            .execute("ATTACH DATABASE ?1 AS shops", [q.shop_prices.as_ref().unwrap().to_string_lossy().to_string()])
+            .is_ok();
+    let [own, own_foil, own_etched] = price_columns(&q.price_source, "c", shops);
+    let [any, any_foil, any_etched] = price_columns(&q.price_source, "p", shops);
     let has_column = |name: &str| -> bool {
         conn.prepare("SELECT 1 FROM pragma_table_info('cards') WHERE name = ?1")
             .and_then(|mut st| st.exists([name]))
@@ -217,18 +247,18 @@ pub fn search(cards_db: &Path, q: &CardQuery) -> Result<(Vec<FoundCard>, bool), 
     let sql = format!(
         "SELECT c.id, c.name, c.type_line, c.mana_cost, c.cmc, c.colors, c.color_identity, c.oracle_text,
                 c.power, c.toughness, c.loyalty, c.defense, c.produced_mana, c.edhrec_rank, c.game_changer,
-                c.image_uri, c.back_image_uri, c.price, c.price_foil, c.price_etched, c.rarity, c.name_search,
+                c.image_uri, c.back_image_uri, {own}, {own_foil}, {own_etched}, c.rarity, c.name_search,
                 MAX((CASE WHEN image_uri != '' THEN '1' ELSE '0' END)
                     || (CASE WHEN finishes LIKE '%\"nonfoil\"%' THEN '1' ELSE '0' END)
                     || COALESCE(released_at, '')) AS _pick,
-                (SELECT MIN(COALESCE(p.price, p.price_foil, p.price_etched)) FROM cards p
+                (SELECT MIN(COALESCE({any}, {any_foil}, {any_etched})) FROM cards p
                  WHERE p.name_search = c.name_search) AS cheapest,
                 (SELECT p.rarity FROM cards p WHERE p.name_search = c.name_search
                  ORDER BY COALESCE(p.games, '') LIKE '%\"arena\"%' DESC,
                           CASE p.rarity WHEN 'common' THEN 0 WHEN 'uncommon' THEN 1 WHEN 'rare' THEN 2
                                         WHEN 'mythic' THEN 3 ELSE 4 END LIMIT 1) AS card_rarity
-         FROM cards c WHERE {} GROUP BY c.name{having} ORDER BY {order} LIMIT ? OFFSET ?",
-        wh.join(" AND ")
+         FROM cards c WHERE {where_} GROUP BY c.name{having} ORDER BY {order} LIMIT ? OFFSET ?",
+        where_ = wh.join(" AND ")
     );
     let mut all: Vec<SqlValue> = params;
     all.extend(having_params);

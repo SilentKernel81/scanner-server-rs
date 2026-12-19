@@ -39,8 +39,8 @@ fn catalog() -> Vec<ScryfallCard> {
         c
     };
     let cards = vec![
-        card("elf1", "Llanowar Elves", json!({"oracle_text": "{T}: Add {G}.", "produced_mana": ["G"], "edhrec_rank": 54, "power": "1", "toughness": "1", "prices": {"usd": "0.25"}})),
-        card("elf2", "Llanowar Elves", json!({"oracle_text": "{T}: Add {G}.", "produced_mana": ["G"], "edhrec_rank": 54, "power": "1", "toughness": "1", "rarity": "rare", "games": ["paper"], "released_at": "2024-01-01", "prices": {"usd": "3.00"}})),
+        card("elf1", "Llanowar Elves", json!({"oracle_text": "{T}: Add {G}.", "produced_mana": ["G"], "edhrec_rank": 54, "power": "1", "toughness": "1", "prices": {"usd": "0.25", "eur": "0.40"}})),
+        card("elf2", "Llanowar Elves", json!({"oracle_text": "{T}: Add {G}.", "produced_mana": ["G"], "edhrec_rank": 54, "power": "1", "toughness": "1", "rarity": "rare", "games": ["paper"], "released_at": "2024-01-01", "prices": {"usd": "3.00", "eur": "0.30"}})),
         card("delv", "Delver of Secrets // Insectile Aberration", json!({"layout": "transform", "type_line": "Creature — Human Wizard // Creature — Human Insect",
             "colors": null, "color_identity": ["U"], "image_uris": null, "edhrec_rank": 900,
             "card_faces": [{"name": "Delver of Secrets", "oracle_text": "Look at the top card of your library.", "mana_cost": "{U}", "colors": ["U"], "image_uris": {"normal": "https://img/delv-f.jpg"}},
@@ -234,6 +234,21 @@ async fn the_deck_builder_card_search() {
     assert_eq!(names(&s.get(&alice, &q(&format!("owned=1&free=1&deck_id={gondor}"))).await), ["Llanowar Elves", "Éowyn, Lady of Rohan"]);
     assert_eq!(names(&s.get(&alice, &q("kind=arena&free=1&q=eowyn")).await), Vec::<String>::new());
     assert_eq!(names(&s.get(&bob, &q("free=1&q=llanowar")).await), ["Llanowar Elves"]);
+
+    // Prices in the source shown, never another's: euros (the cheapest in euros is the promo),
+    // a shop's (its own file), a currency with no price for a card
+    card_server::prices::save_price_source(&s.state.db, "scryfall_eur").unwrap();
+    let eur = s.get(&alice, &q("q=llanowar")).await;
+    assert_eq!(card(&eur, "Llanowar Elves")["price"].as_f64(), Some(0.3));
+    assert!(card(&s.get(&alice, &q("q=sol%20ring")).await, "Sol Ring")["price"].is_null(), "no euro price: none, never dollars");
+    s.state
+        .shop_prices
+        .replace_all(&[card_server::prices::ShopPriceRow { id: "elf2".into(), manapool: Some(0.15), ..Default::default() }], "2026-12-19")
+        .unwrap();
+    card_server::prices::save_price_source(&s.state.db, "manapool_usd").unwrap();
+    assert_eq!(card(&s.get(&alice, &q("q=llanowar")).await, "Llanowar Elves")["price"].as_f64(), Some(0.15));
+    card_server::prices::save_price_source(&s.state.db, "scryfall_usd").unwrap();
+    assert_eq!(card(&s.get(&alice, &q("q=llanowar")).await, "Llanowar Elves")["price"].as_f64(), Some(0.25));
 
     // Signed out: refused
     let (st, _, _) = call(&s.app, Method::GET, &q(""), None, None).await;

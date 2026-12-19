@@ -210,7 +210,7 @@ async fn mcp_stdio_end_to_end_readonly_and_writes() {
     assert!(!probs.is_empty(), "expected 5-copy problem");
 
     // what_can_i_build returns scored precons
-    assert!(!resps[5]["result"]["structuredContent"]["ideas"].as_array().unwrap().is_empty());
+    assert!(!resps[5]["result"]["structuredContent"]["best"].as_array().unwrap().is_empty());
 
     // Switch server price source to EUR -> MCP automatically annotates prices_in="EUR"!
     prices::save_price_source(&db_for_currency, "scryfall_eur").unwrap();

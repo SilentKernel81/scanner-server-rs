@@ -22,7 +22,7 @@ The program has two parts: **camera stations** (find and capture the card) and *
   locations and scans; they can expire and be revoked. Nothing can be changed through one.
   *Tests; the page in a headless browser.*
 - **API tokens** for tools such as the MCP server: read-only unless writes are allowed (*tests*);
-  a read-only one may start a *What can I build?* search, which changes nothing of the user's
+  a read-only one may start the *What can I build?* commanders search, which changes nothing of the user's
   (*tests*); never admin actions (*code only*).
 - **Requests from other web pages are refused:** a change sent by another site, or another
   program on the same machine, gets a 403; so does reading the API cross-site. Stations, the
@@ -172,7 +172,7 @@ The program has two parts: **camera stations** (find and capture the card) and *
   one per name, by name, rules text, type, colour identity, colours, mana value, rarity, legal
   in a format, mana made, a commander, popularity; the copies owned (paper or Arena) and the
   owned printing's picture; cards on Arena only for an Arena deck; not used by another deck;
-  pages. Same names as legacy's on the real card data (19 queries compared). *Tests
+  pages; prices in the source chosen (dollars, euros or a shop's, never another currency). Same names as legacy's on the real card data (19 queries compared). *Tests
   (`deck_search`, two users).*
 - **An MCP server** (`card-mcp`) lets an AI assistant read decks and collections, check a deck,
   search cards (the deck search above), suggest cards, rank commanders or precons by what is

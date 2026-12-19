@@ -171,6 +171,8 @@ pub async fn deck_search(
         sort: query.sort.clone().unwrap_or_default().to_ascii_lowercase(),
         limit: number(&query.limit, 60),
         offset: number(&query.offset, 0),
+        price_source: crate::prices::active_price_source(&st.db).id.to_string(),
+        shop_prices: Some(st.shop_prices.path().to_path_buf()),
     };
     let path = st.cards_db.path().to_path_buf();
     let (cards, more) = tokio::task::spawn_blocking(move || crate::card_search::search(&path, &search))

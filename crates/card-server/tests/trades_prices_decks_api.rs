@@ -497,6 +497,14 @@ async fn section_b_c_d_full_server_workflow() {
     assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _, _) = send_req(&app, Method::GET, "/api/admin/users", None, Some(&ro_tok), None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+    // ... but may start the "What can I build?" commanders search (it writes nothing of the
+    // user's: card-mcp's what_can_i_build); not the other one, nor a path that merely starts so
+    let (st, _, _) = send_req(&app, Method::POST, "/api/decks/ideas/commanders", None, Some(&ro_tok), Some(json!({ "stop": true }))).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = send_req(&app, Method::POST, "/api/decks/ideas/card", None, Some(&ro_tok), Some(json!({ "stop": true }))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _, _) = send_req(&app, Method::POST, "/api/decks/ideas/commanders/x", None, Some(&ro_tok), Some(json!({}))).await;
+    assert_ne!(st, StatusCode::OK);
 
     // Write-enabled token CAN create a deck, STILL cannot hit admin routes
     let (st, rw_tok_res, _) = send_req(

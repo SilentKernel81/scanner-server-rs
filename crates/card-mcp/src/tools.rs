@@ -848,7 +848,7 @@ async fn what_can_i_build(
         "kind": "precons",
         "collection": kind,
         "count": compact.len(),
-        "ideas": compact,
+        "best": compact,
     }))
 }
 
