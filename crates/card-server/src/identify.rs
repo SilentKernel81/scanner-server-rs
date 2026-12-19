@@ -401,6 +401,20 @@ pub fn parse_magic(lines: &[OcrLine], width: f32, height: f32) -> Option<ParsedC
 mod tests {
     use super::*;
 
+    /// The set line's marker (legacy `card_ocr.py` STARS / DOTS): a dash is a blurred dot
+    /// (166 of 538 saved captures of one camera read one, all but one regular).
+    #[test]
+    fn the_foil_marker_and_a_dash_read_as_a_dot() {
+        let finish = |t: &str| parse_set_and_foil(t).map(|(set, f)| format!("{set} {f}"));
+        assert_eq!(finish("LTR ★ EN").as_deref(), Some("LTR foil"));
+        assert_eq!(finish("LTR * EN").as_deref(), Some("LTR foil"));
+        assert_eq!(finish("LTR • EN").as_deref(), Some("LTR non-foil"));
+        assert_eq!(finish("LTR - EN").as_deref(), Some("LTR non-foil"));
+        assert_eq!(finish("LTR · EN").as_deref(), Some("LTR non-foil"));
+        assert_eq!(finish("LTR EN").as_deref(), Some("LTR unknown"), "no marker read: not decided");
+        assert_eq!(finish("LTR ~ EN").as_deref(), Some("LTR unknown"), "no other character counts");
+    }
+
     #[test]
     fn parses_standard_magic_ocr_lines() {
         let lines = vec![

@@ -130,13 +130,25 @@ These were spot-checked, not exhaustively compared:
 
 - **Server desktop mode** (wanted for standalone use, decided 2026-12-17; plan Phase 12): no server AppImage (`build-appimage.sh`, `AppRun`), no quit/restart/network-access. Only the station AppImage exists.
 - **Scripts:** catalog update and cleanup moved to the admin UI. Not ported:
-  - `backup.sh`
-  - `deploy.sh` / `start.sh` + systemd units
+  - ✔ (Phase 11) `backup.sh` → `scripts/backup-data.sh` (online SQLite backups + photos)
+  - ✔ (Phase 11) systemd units → `deploy/systemd/`; `deploy.sh` / `start.sh`: not needed (`docker compose`, the binary's flags)
+  - ✔ (Phase 11, new) `scripts/fetch-ocr-runtime.sh`: `models/runtime/` for a native run
   - `reading_report` / `printing_check_report`
   - the `label_frames` / `train_corner_net` / `score_detector` training pipeline
   - `walk_server.py`, `check_*_page.py`
-- **Docs:** only `ARCHITECTURE.md`. FEATURES, INSTALL, PROGRAM_DOCUMENTATION and TEST_CASES are missing.
-- **Dead code:** `web/templates/` and `web/static/` (unserved).
+- ✔ (Phase 11) **Docs:** `FEATURES.md`, `INSTALL.md`, `TEST_CASES.md` written; `ARCHITECTURE.md` brought up to date. PROGRAM_DOCUMENTATION is not written (the plan and the code's comments carry it).
+- ✔ (Phase 11) **Dead code:** `web/templates/` and `web/static/` deleted (the favicon kept, now served).
+
+## 9. Found by reading legacy `docs/FEATURES.md` in full (Phase 11)
+
+- ✔ (Phase 11) **Splitting an entry** (`update_card(split_quantity)`): some copies take a new condition / finish / location / printing. **And merging on a single edit:** Rust refused (409) an edit that made an entry the same as another; the bulk edit merged but its cascade **dropped the merged copies' scans and batches**. Both now go through `CollectionDb::move_copies`.
+- ✔ (Phase 11) **Build stamp:** every start logs which build it is; the support file and crash log name it (`card-log`, `CARD_BUILD`).
+- **The review workspace** (legacy 2026-11-26): Rust's review shows the first item only, with search, the picture's candidates, rotate and finish. Missing: the thumbnail strip and Prev / Next, the zoomed collector line and ★ / • crop, keyboard shortcuts (`←` `→` `1`–`5` `F` `R` `Z` `Ctrl+Enter`), several finishes at once, the search's Treatment filter and *All printings*, an Undo that puts the review item back. **[read]** Plan Phase 13.
+- **`Secure` session cookie** behind an HTTPS proxy: never set. **[read]**
+- **Login back-off:** in the code, no test. **[read]**
+- **`reading_report` / `printing_check_report`:** not ported (the reading log is written; nothing sums it up).
+- Superseded, not ported: the settings password (admin accounts), network access (`--host`), restart / quit from the page (a service or the Phase 12 tray), per-area logs (`ai.log`, `ocr.log`, `database.log`: one `app.log`).
+- Checked and present (the audit had not named them): the picture index extending itself after a card data update, prices following the card data, Mana Pool, Card Kingdom's buylist, exact set, all 12 formats, tokens, a dash read as a dot, the double-scan guard, fixed area, sounds, spares, no CDN.
 
 ## Plan
 

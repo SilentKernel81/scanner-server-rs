@@ -14,6 +14,10 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
+/// Which build this is: the commit (and its date, "+changes" when the working tree differed),
+/// what `CARD_BUILD` said at build time, or "unknown build" (see build.rs).
+pub const BUILD: &str = env!("CARD_BUILD");
+
 /// How big a log file grows before it is moved aside, and how many moved-aside parts are kept.
 pub const MAX_BYTES: u64 = 5 * 1024 * 1024;
 pub const KEEP: usize = 2;
@@ -124,6 +128,7 @@ pub fn init(dir: &Path, program: &str, files: &[(&str, LevelFilter)]) -> Option<
         Err(e) => eprintln!("Log folder {} can't be made: {e}", dir.display()),
     }
     let _ = tracing_subscriber::registry().with(layers).try_init();
+    tracing::info!("{program} {} starting, build {BUILD}", env!("CARGO_PKG_VERSION"));
     written
 }
 
@@ -142,9 +147,10 @@ pub fn install_crash_log(path: PathBuf) {
 /// The text one panic leaves in the crash log.
 pub fn crash_report(thread: &str, panic: &str, backtrace: &str) -> String {
     format!(
-        "==== {} (version {}) ====\nthread '{thread}' {panic}\n{backtrace}\n",
+        "==== {} (version {}, {}) ====\nthread '{thread}' {panic}\n{backtrace}\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"),
         env!("CARGO_PKG_VERSION"),
+        BUILD,
     )
 }
 

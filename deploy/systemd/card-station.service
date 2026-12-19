@@ -1,0 +1,24 @@
+# A camera station as a user service (it needs the camera, and the tray needs your desktop
+# session: for a station without a desktop add --no-tray --no-browser).
+#
+# Assumes a checkout at /opt/card-scanner built with `cargo build --release -p card-station`
+# (or point ExecStart at the station AppImage). Its settings come from its setup page
+# (http://localhost:8080) and live in ~/.mtg-scanner-station.
+#
+#   mkdir -p ~/.config/systemd/user && cp deploy/systemd/card-station.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now card-station
+#   (your user must be in the "video" group for the camera)
+
+[Unit]
+Description=Card Scanner camera station
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/opt/card-scanner/target/release/card-station --no-browser
+ExecStop=/opt/card-scanner/target/release/card-station --quit
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

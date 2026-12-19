@@ -425,7 +425,8 @@ fn manifest(data_dir: &Path) -> Value {
         "created": chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z").to_string(),
         "program": "card-server",
         "version": env!("CARGO_PKG_VERSION"),
-        "build": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "build": card_log::BUILD,
+        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
         "run_mode": run_mode,
         "os": {
             "system": std::env::consts::OS,

@@ -10,12 +10,23 @@ Pure-Rust rewrite of the Card Scanner suite — camera station, PP-OCRv6 OCR eng
 | `crates/card-ocr` | Native PP-OCRv6 OCR library & CLI sidecar (`auto` / `webgpu` / `cpu`) | Ready |
 | `crates/card-station` | Native Linux USB camera station (V4L2, CornerNet, Wi-Fi feeder, setup web UI, D-Bus tray) | Ready |
 | `crates/card-server` | Native Axum + SQLite + Socket.IO/WS server with in-process OCR, multi-user collections, shareable view-only links, personal/shared stations, per-user backups, and Scryfall sync (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) | Ready |
+| `crates/card-mcp` | MCP server for AI assistants (decks and collections, through an API token) | Ready |
+| `crates/card-log` | Log files, crash log and build stamp shared by the server and the station | Ready |
+
+## Documentation
+
+- [docs/FEATURES.md](docs/FEATURES.md): what it does, and how each part was checked
+- [docs/INSTALL.md](docs/INSTALL.md): the server, stations, updating, backups, troubleshooting
+- [docs/TEST_CASES.md](docs/TEST_CASES.md): what to check, and what each check stands on
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): data layout, accounts, sharing, stations
+- [docs/PORTING_PLAN.md](docs/PORTING_PLAN.md) and [docs/PORTING_GAPS.md](docs/PORTING_GAPS.md): the port from the Python server
 
 ## Build & Test
 
 ```bash
-cargo test --workspace
+OCR_PROVIDER=cpu cargo test --workspace -- --test-threads=1
 cargo build --release --workspace
+scripts/fetch-ocr-runtime.sh     # models/runtime/ for a native run (needs npm while it runs)
 ```
 
 ### Build the Camera Station AppImage (~15 MB)

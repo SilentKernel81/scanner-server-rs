@@ -25,8 +25,9 @@ support, which is dropped (the board is too expensive). The phase order is a sug
 | 8 | Smaller collection/station gaps | M | ☑ |
 | 9 | Vision AI: on request only ("Search with AI"); management dropped | S | ☑ |
 | 10 | Operations: logs, support bundle, Origin check (compress not needed) | M | ☑ |
-| 11 | Docs, dead code, packaging | M | ☐ |
+| 11 | Docs, dead code, packaging (+ entry split / merge, build stamp) | M | ☑ |
 | 12 | Standalone desktop program (AppImage: server + station in one) | L | ☐ |
+| 13 | Review workspace (legacy 2026-11-26), found in Phase 11 | M | ☐ |
 
 ---
 
@@ -330,7 +331,18 @@ The original plan:
 3. Storage compress (legacy `storage_compress`: re-encode old capture photos), if wanted.
 4. An Origin / `Sec-Fetch-Site` check on state-changing `/api/` requests (legacy `access.py`). Exempt the station and API-token routes.
 
-## Phase 11: Docs, dead code, packaging
+## Phase 11: Docs, dead code, packaging ✔ 2026-12-18
+
+- **Legacy `docs/FEATURES.md` read in full** and every item checked in the Rust code: the findings are `PORTING_GAPS.md` §9. Most items the audit had not named were present. Missing, and fixed here: an entry's copies split and merged; the build stamp. Missing, and planned: the review workspace (Phase 13), the `Secure` cookie (open decision 13). Not ported: `reading_report`.
+- **Some copies of an entry** (`PATCH /api/collection/{id}` `split_quantity`; the entry window's *Copies to change*): `CollectionDb::move_copies` moves N copies to the entry with the new key (a matching entry takes them, else this one changes when all move, else a new one), with the newest N scans, their batches (an undo of that batch now finds them where they are), and drops their "added" history (its Undo would take from the wrong entry). Copies held by an open trade can't be split off (the database's trigger is the second guard). A single edit that makes an entry the same as another now merges instead of a 409, and the **bulk edit's merge kept no scans or batches** (the cascade deleted them): it uses the same helper. One transaction.
+- **Build stamp** (`card-log/build.rs`): the commit, its date and "+changes" for a modified tree, or `CARD_BUILD` (the Dockerfile takes it as a build argument), or "unknown build"; in the first log line, the crash log and the support file.
+- **Docs:** `FEATURES.md`, `INSTALL.md`, `TEST_CASES.md` (each case with the test it stands on, or "no test" / "never"); `ARCHITECTURE.md` (the real data layout, the new crates, the cross-cutting rules; the roadmap of the first port dropped); the README links them.
+- **Dead code:** `web/templates/` and `web/static/` deleted (nothing referred to them; the sale picture was ported in Phase 6). The favicon moved to `web/app/` and is now served (the pages had none). The server's compose file no longer mounts `scanned_cards/` (unused).
+- **Scripts:** `scripts/fetch-ocr-runtime.sh` (the Dockerfile's model and runtime fetch for a native run; tried: byte-identical to the working `models/runtime/`), `scripts/backup-data.sh` (tried on a copy: three runs, two kept, databases intact with the same counts, photos identical, mode 700), `deploy/systemd/card-server.service` and `card-station.service` (**never run**).
+- **Tests:** `copies_split_and_merge_with_their_scans` (split, merge, out of range, bulk merge keeps scans, trade-held copies), the favicon routes, the foil marker and dash (`identify.rs`). Mutation-checked: scans, batches, history, tags, the split amount, the order of scans, bulk through the helper, the dash (all caught; the trade check is backed by the trigger).
+- **Untested:** the *Copies to change* field in a browser; the systemd units; the Docker build with `CARD_BUILD`.
+
+The original plan:
 
 1. Read legacy `docs/FEATURES.md` **in full** (the audit only skimmed it) and add anything missed to `PORTING_GAPS.md` / this plan.
 2. Write `docs/FEATURES.md`, `docs/INSTALL.md` and a test-case list for the Rust version. Mark what was measured and what was never tested.
@@ -386,6 +398,16 @@ Legacy reference: `server/program.py` (`--app`, `--no-browser`, `--no-station`, 
 
 ---
 
+## Phase 13: Review workspace (found in Phase 11)
+
+Legacy reference: `static/js/scanner.js` (the review workspace, 2026-11-26), `server/scan_events.py`, `core/review.py`.
+1. The queue as a strip of thumbnails, Prev / Next that don't delete, the item's reason kept.
+2. A zoomed crop of the collector line and the ★ / • marker beside the capture.
+3. Several finishes at once (a quantity per finish), a single copy by clicking a finish.
+4. The search's Treatment filter and *All printings*.
+5. Keyboard shortcuts: `←` / `→`, `1`–`5` (candidate), `F` (finish), `R` (rotate), `Z` (zoom), `Ctrl+Enter` (add).
+6. Undo of an approval that puts the review item back with its capture identity.
+
 ## Android app follow-ups (in `../mtg-scanner-android`, for later)
 
 The app is to be refactored (user, 2026-12-17). Until then, server work doesn't target it.
@@ -417,3 +439,9 @@ The app is to be refactored (user, 2026-12-17). Until then, server work doesn't 
 8. **`duplicate_skipped` on the phone** (Phase 2): implemented as review + its reason, because an unknown status makes the phone resend forever. A new phone status would need an app release. [review + reason; open to change]
 9. ~~Login in the standalone program~~. **Decided: normal user workspaces and login**, no automatic sign-in (Phase 12.3).
 10. ~~The standalone's own camera~~. **Decided: shared** (any signed-in user claims it; Phase 12.4).
+11. **The Host name check** (legacy `access.py`, against DNS rebinding; Phase 10): a rebinding page gets no session, but reaches login and, before the first admin exists, bootstrap. [no, unless asked]
+12. **A station's own support file** (its `station.log` is in the server's file only when both share a data folder; Phase 10). [no, unless asked]
+13. **`Secure` on the session cookie** behind an HTTPS proxy (`X-Forwarded-Proto: https`; Phase 11). [yes, small]
+14. **Photo sizes** (Phase 8.5): a thumbnail for lists, a large copy, or as now. [as now]
+15. **EDHREC's average deck** (Phase 7). [open]
+16. **Real third-party data in the test fixtures** (Archidekt, MTGJSON answers, usernames replaced) if the repository goes public. [open]

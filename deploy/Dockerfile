@@ -1,6 +1,6 @@
 # Pure-Rust Card Scanner images
 #   client - USB camera station (card-station)
-#   server - Card Scanner web server with in-process PP-OCRv6 (card-server, in progress)
+#   server - Card Scanner web server with in-process PP-OCRv6 (card-server)
 
 # Build-time fetcher for the pinned PP-OCRv6 model bundle and ONNX Runtime shared libraries.
 # Node.js is never copied into any final image.
@@ -30,6 +30,8 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY web/station_setup.html ./web/station_setup.html
+# Which build this is (no .git in here): --build-arg CARD_BUILD=$(git rev-parse --short=12 HEAD)
+ARG CARD_BUILD=
 RUN cargo build --release --locked -p card-station \
     && strip target/release/card-station
 
@@ -39,6 +41,8 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY web/app ./web/app
+# Which build this is (no .git in here): --build-arg CARD_BUILD=$(git rev-parse --short=12 HEAD)
+ARG CARD_BUILD=
 RUN cargo build --release --locked -p card-server -p card-ocr \
     && strip target/release/card-server target/release/card-ocr
 

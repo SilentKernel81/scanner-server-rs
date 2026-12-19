@@ -11,7 +11,9 @@ This document defines the architecture for `crates/card-server` in `scanner-serv
 | `crates/card-cv` | Pure-Rust image ops, geometry, dynamic ONNX Runtime loader (`libonnxruntime.so.1` + optional `libonnxruntime_providers_webgpu.so` plugin EP) | Ready |
 | `crates/card-ocr` | PP-OCRv6 detection + adaptive batched recognition (`card_ocr::PpOcrEngine` library + `card-ocr` CLI) | Ready |
 | `crates/card-station` | Standalone Linux USB camera station (V4L2 mmap, CornerNet, Wi-Fi feeder, Axum setup UI, D-Bus tray, Socket.IO `/station` client) | Ready |
-| `crates/card-server` | Axum + SQLite (`rusqlite`) web server, multi-user auth/sharing, station hub, in-process OCR & visual matching | In progress |
+| `crates/card-server` | Axum + SQLite (`rusqlite`) web server, multi-user auth/sharing, station hub, in-process OCR & visual matching | Ready |
+| `crates/card-mcp` | MCP server (stdio) for AI assistants: decks and collections through the server's API with an API token | Ready |
+| `crates/card-log` | Log files for the server and the station (size-capped, rotated), the crash log, the build stamp | Ready |
 
 ---
 
@@ -19,25 +21,28 @@ This document defines the architecture for `crates/card-server` in `scanner-serv
 
 ```text
 data/
+├── server.db                  # Accounts, sessions, share links, station tokens, stations, settings,
+│                              # API tokens, the capture registry and the capture queue
+├── server.lock                # One server per data folder
 ├── cards_database.db          # Shared Scryfall card catalog + prices (117k+ printings)
-├── image_index/               # Shared visual matching index
-├── server.db                  # Shared users, sessions, share_links, stations, server_settings
+├── image_index/               # Shared picture index (fingerprints, backs, set-symbol shields)
+├── image_index_backup.zip     # The index an import replaced
+├── shop_prices.db             # Card Kingdom / Mana Pool prices from MTGJSON
+├── web_cache.db               # EDHREC / Archidekt / Moxfield / MTGJSON answers (disposable)
+├── logs/                      # app.log, errors.log, crash-server.log, reading.jsonl
 └── users/
     └── <user_id>/
-        ├── inventory.db       # User's main collection + trades
-        ├── scan_inventory.db  # User's active scan session queue
-        ├── arena_inventory.db # User's MTG Arena collection
-        ├── decks.db           # User's decks
-        ├── others.db          # Other tracked collections / buy list
-        ├── pending_captures.db
-        ├── captures/          # Cropped card thumbnails
-        ├── captures_full/     # High-res card captures
-        ├── review/            # Cards awaiting user review
-        └── backups/           # Per-user backups: one folder each (collection.db, arena_inventory.db, photo links, info.json)
+        ├── collection.db      # Collection, scanned cards, review queue, decks, trades, batches
+        ├── arena_inventory.db # MTG Arena collection
+        ├── others.db          # Other people's collections, the buy list
+        ├── captures/          # The photo of each capture (about 1000 px)
+        ├── captures_full/     # Large copies (none written today)
+        ├── review/            # Captures waiting in review
+        └── backups/           # One folder per backup (collection.db, arena_inventory.db, others.db, photo links, info.json)
 ```
 
 ### Why SQLite-per-user?
-- **Zero migration:** Existing single-user production databases (`scan_inventory.db`, `arena_inventory.db`, `decks.db`, `others.db`, `captures/`, etc.) adopt directly into `data/users/<first_admin_id>/` on first bootstrap.
+- **Zero migration:** The old single-user server's databases and photos found in the data folder are adopted into `data/users/<first_admin_id>/` on first bootstrap.
 - **Structural isolation:** Every authenticated request resolves a scoped handle to only that user's folder — a missing `WHERE user_id = ?` clause can never leak another user's collection, trades, or capture images.
 - **Clean per-user backups/exports:** Each user can back up, restore, or export their own collection independently. A restore pauses every user's writes for the moment it takes (the maintenance gate); reads go on.
 
@@ -77,7 +82,8 @@ CREATE TABLE share_links (
 );
 
 CREATE TABLE station_tokens (
-    token_hash     TEXT PRIMARY KEY,         -- SHA-256 of bearer token presented by card-station
+    id             TEXT PRIMARY KEY,
+    token_hash     TEXT NOT NULL UNIQUE,     -- SHA-256 of bearer token presented by card-station
     owner_user_id  TEXT NULL REFERENCES users(id) ON DELETE CASCADE,  -- NULL = shared station token
     label          TEXT NOT NULL DEFAULT '',
     created_at     INTEGER NOT NULL,
@@ -99,6 +105,11 @@ CREATE TABLE server_settings (
     key            TEXT PRIMARY KEY,
     value_json     TEXT NOT NULL
 );
+
+-- Also: api_tokens (hashed, per user, read-only unless allow_writes), pending_captures (the
+-- durable capture queue), station_captures + station_capture_counters (one record per capture
+-- a station sent: its number, its answer; see PORTING_PLAN.md Phase 2). The full definitions
+-- are in crates/card-server/src/db.rs.
 ```
 
 ---
@@ -107,7 +118,7 @@ CREATE TABLE server_settings (
 
 - **Bootstrap:** When `users` is empty, the server shows a one-time setup screen to create the initial `admin` account and adopts any legacy single-user DBs in `data/` into `data/users/<admin_id>/`.
 - **Account management:** Admins create/disable/reset accounts in **Settings → Users** (no open self-signup by default).
-- **Session cookies:** `HttpOnly; SameSite=Lax; Path=/` (plus `Secure` when behind HTTPS/reverse proxy); wrong-password backoff prevents brute force.
+- **Session cookies:** `HttpOnly; SameSite=Lax; Path=/`; wrong-password backoff slows brute force. `Secure` is **not** set yet, also behind an HTTPS proxy (a gap in PORTING_PLAN.md).
 - **Compile-time enforcement via Axum extractors:**
   - `AuthUser`: validates session cookie, loads user record + scoped `UserStore` (`data/users/<id>/`).
   - `AdminUser`: wraps `AuthUser` and requires `role == Role::Admin`.
@@ -145,16 +156,17 @@ No changes are required in `crates/card-station` — ownership and routing live 
 
 ---
 
-## 7. Implementation Roadmap (`crates/card-server`)
+## 7. Cross-cutting rules
 
-1. **Phase 1 — Auth, Users, Share Links & Per-User Store Core**
-   - Add `rusqlite` (bundled), `argon2`, `tower-http` to workspace.
-   - Implement `server.db` migrations, `AuthUser` / `AdminUser` / `ShareAccess` extractors, `/api/auth/*`, `/api/admin/users/*`, `/api/shares/*`, login/bootstrap page, and legacy single-user adoption.
-2. **Phase 2 — Collection, Decks, Arena, Trades & Read-Only Share UI**
-   - Port read/write REST endpoints against shared `cards_database.db` + per-user SQLite DBs, serving the existing frontend in `web/`.
-   - Wire `/share/:token` and `/api/share/:token/*` read-only views (with `show_prices` / `show_locations` filtering).
-3. **Phase 3 — Station Hub & In-Process Scanning Pipeline**
-   - Implement Socket.IO `/station` hub (wire-compatible with `crates/card-station`), personal + shared station routing, per-user live event rooms.
-   - Run visual matching (`image_index/`), in-process `card_ocr::PpOcrEngine` (WebGPU + CPU), and Vision AI fallback directly in Rust.
-4. **Phase 4 — Settings, Scryfall Updater, Per-User Backups & Production Cutover**
-   - Scryfall bulk data & price refresh, per-user backup/restore archives, full Docker cutover on `192.168.51.23`.
+- **One transaction per change:** `CollectionDb::atomically` (BEGIN IMMEDIATE, SAVEPOINT when
+  nested); copies held by an open trade are also guarded by triggers.
+- **The maintenance gate** (`maintenance.rs`): every write shares it; a restore or the server
+  backup's snapshot holds it alone. Slow routes take it themselves only for their write.
+- **Other web pages** are refused by an `Origin` / `Sec-Fetch-Site` check outermost
+  (`origin.rs`).
+- **Scanning never calls out:** no AI or recommendation site is asked while reading a capture;
+  "Search with AI" is a button on the review screen.
+- **Logs** go to stdout and `data/logs/` (`card-log`); the support file (`support.rs`) is the
+  way to hand them to someone, with every secret removed.
+
+What was ported when, and what is left: [PORTING_PLAN.md](PORTING_PLAN.md).

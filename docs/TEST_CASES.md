@@ -1,0 +1,94 @@
+# Test cases
+
+What to check, and what each check stands on today. **Auto** names the automated test
+(`OCR_PROVIDER=cpu cargo test --workspace -- --test-threads=1`, temporary folders only);
+**Live** is what was done by hand on the real program, a real camera or a copy of real data;
+**Never** is not tried at all. Priority: **P0** data integrity or a core workflow, **P1**
+features, **P2** robustness.
+
+Rules for running them by hand: a scratch server on its own port with its own data folder (a
+copy of real data when the case needs it), never the live `data/` or `~/.mtg-scanner-station`;
+compare database rows, quantities, scans and batches before and after, not the page's counters.
+
+## 1. People, sessions, sharing
+
+| ID | P | Case | Expected | Stands on |
+|---|---|---|---|---|
+| AUTH-01 | P0 | First visit on an empty folder; a second bootstrap | Admin created, legacy data adopted; the second refused | Auto `auth_users_shares_stations` |
+| AUTH-02 | P0 | A member reads or writes another person's collection, captures, decks | 404 / 403, nothing leaks | Auto `auth_users_shares_stations` |
+| AUTH-03 | P1 | Wrong passwords in a row | Back-off | **No test** (code only) |
+| AUTH-04 | P0 | A share link: each scope, prices / locations / scans off and on, expired, revoked | Only what was chosen; no write route | Auto `collection_decks_shares`, `collection_review_share_stations`; Live (headless) |
+| AUTH-05 | P1 | API token read-only, then with writes; an admin route with a token | Writes refused, then allowed; admin always refused | Auto `trades_prices_decks_api` (read-only / writes); the admin refusal: code only |
+| SEC-01 | P0 | A POST from another origin, another port, `Origin: null`; a cross-site API GET | 403, nothing written | Auto `operations`; Live (curl) |
+| SEC-02 | P1 | Stations, API clients, a link into a share page from another site | Pass | Auto `operations` |
+| SEC-03 | P2 | A reverse proxy without `X-Forwarded-Host` | Browser writes refused (documented) | Never |
+
+## 2. Stations and capture
+
+| ID | P | Case | Expected | Stands on |
+|---|---|---|---|---|
+| ST-01 | P0 | A capture sent twice (same capture id) | One card, the same answer | Auto `station_captures` |
+| ST-02 | P0 | The server stopped between saving and reading a capture | Read when sent again, never stuck pending | Auto `station_captures` |
+| ST-03 | P0 | A personal token uploading to another person's station | Refused | Auto `station_captures` |
+| ST-04 | P1 | The same card twice within 1,000 ms (station clock) | The second goes to review | Auto `station_captures`; Live |
+| ST-05 | P1 | Station sync / undo / probe routes | As the phone expects | Auto `station_captures`; the phone itself Never |
+| ST-06 | P1 | Station settings kept on the server and handed back in the hello | A restarted station gets them | Auto `station_settings` |
+| ST-07 | P1 | Rename (kept over the station's own name, empty gives it back), forget (refused while connected or reading) | As said; its id reused gives nobody the old cards | Auto `collection_review_share_stations` |
+| ST-08 | P1 | Focus: check every N, before a run, on a sharpness drop, on drift | Lens kept sharp | Unit `focus.rs`; Live (C200) |
+| ST-09 | P1 | A card back at the end of a stack | The run stops, nothing added | Auto (picture); Never on a real camera |
+| ST-10 | P1 | A feeder: pairing, one card per capture, waiting for focus | One card each time | Stand-in only; Never with the real feeder |
+| ST-11 | P2 | Server away during a run | Captures wait on disk, sent later | Live; **no test** of the station's outbox |
+| ST-12 | P2 | Debug trace dumps | Frames before and after, size capped | Unit `debug_trace.rs`; `card_gone_soon_after_capture` Never |
+
+## 3. Reading
+
+| ID | P | Case | Expected | Stands on |
+|---|---|---|---|---|
+| RD-01 | P0 | A real capture through the station route (Gandalf's Sanction) | Added with the right printing and finish | Auto `station_hub_and_ocr` |
+| RD-02 | P1 | Cards upside down; "cards all the same way" on | Turned back; refused when on | Auto; Live |
+| RD-03 | P1 | Foil marker ★ / • / dash; foil-only printing | The right finish; unread goes to review | Auto `reading_engine` (legacy finish cases), unit `identify.rs` (the dash) |
+| RD-04 | P1 | Old frames tied across reprints (shields) | Decided or review, never a wrong add | Auto `reading_engine` |
+| RD-05 | P1 | Search with AI: off, on, provider failing | Not offered / one request per press / 502 with the key masked; nothing sent while scanning | Auto (stand-in OpenAI); a real provider Never |
+| RD-06 | P1 | Review: candidates, search, approve, discard | The card added, the item gone | Auto; Live (headless) |
+| RD-07 | P2 | Review workspace of the old server (strip, Prev / Next, zoom, shortcuts) | — | Not ported |
+
+## 4. Collection
+
+| ID | P | Case | Expected | Stands on |
+|---|---|---|---|---|
+| COL-01 | P0 | Commit the scanned cards, Undo, remove a batch | Quantities and batches exact, one transaction | Auto `collection_integrity` |
+| COL-02 | P0 | Copies held by an open trade: delete, lower, merge, move | Refused (409), nothing half-done | Auto `collection_integrity`, `operations` |
+| COL-03 | P0 | Some copies to a new condition / finish / location / printing | A new or matching entry takes them with their scans, batch and history; the rest stay | Auto `operations` (`copies_split_and_merge_with_their_scans`) |
+| COL-04 | P0 | An edit that makes an entry the same as another (single and bulk) | Merged, scans and batches kept | Auto `operations` |
+| COL-05 | P1 | Send a copy back to review | That copy, its scan; a repeat 409 | Auto `collection_review_share_stations`; Live (headless) |
+| COL-06 | P1 | Import Moxfield / ManaBox / Archidekt / own CSV; export each | Rows found, the same bytes back | Auto `others_buylist_receives`; real ManaBox / Archidekt files Never |
+| COL-07 | P1 | Arena import and wildcards | As the exporter's files say | Auto `backups_and_ui` (import), `deck_ideas` (wildcards) |
+| COL-08 | P1 | Photo pruning | Only photos no entry, tray or review row uses | Auto `reading_engine`, `others_buylist_receives` |
+| COL-09 | P1 | Price source change; Card Kingdom / Mana Pool import | Every card repriced; buylist beside | Auto `trades_prices_decks_api` (shop prices, buylist); a source change repricing: **no test** |
+
+## 5. Decks, trades, others
+
+| ID | P | Case | Expected | Stands on |
+|---|---|---|---|---|
+| DK-01 | P1 | Legality per format; a commander's side board | Errors and warnings as the format says; the side board "considered" | Auto `trades_prices_decks_api`, `deck_ideas` |
+| DK-02 | P1 | Suggestions, popular decks, a deck from a URL, what can I build | As the stand-in sites answer; a site down is a 502 | Auto `deck_ideas`; Live once against the real sites |
+| DK-03 | P1 | Printed precons, "I own this precon" | Cards added as one batch, a paper deck made | Auto `deck_ideas`; Live (First Flight) |
+| DK-04 | P1 | Arena export and wildcard check | Names as Arena writes them, basics free | Auto `deck_ideas` |
+| TR-01 | P0 | Confirm a trade (give and receive) | Only the given copies leave; received adds nothing | Auto `others_buylist_receives`; Live (headless) |
+| TR-02 | P1 | Buy list capped at the seller's copies; export | As said | Auto `others_buylist_receives` |
+| TR-03 | P2 | Sale picture with more than nine cards | Several pictures, Download all | Never |
+
+## 6. Backups, operations
+
+| ID | P | Case | Expected | Stands on |
+|---|---|---|---|---|
+| BK-01 | P0 | A person's backup and restore (photos, Arena, open connection) | Back as it was; what was there backed up first | Auto `backups`; Live (copy) |
+| BK-02 | P0 | Server backup while running, restored into an empty folder | Same logins, collections, photos, index | Auto `backups`; Live (copy) |
+| BK-03 | P0 | Writes during a restore; a second server on the folder | Wait / refused | Auto `backups` |
+| BK-04 | P1 | Scheduled backups only on a change; rotation | As said | Auto `backups` |
+| BK-05 | P1 | `scripts/backup-data.sh` while the server runs | Consistent databases, the photos, the newest N kept | Live (copy, three runs) |
+| OPS-01 | P0 | Support file with every secret planted in databases and a log | None of them, nor names, ids, addresses, the data folder | Auto `operations`; Live (copy) |
+| OPS-02 | P1 | Log files: rotation, errors.log, a panic | Capped, warnings there, crash written | Unit `card-log`; Live (a warning) |
+| OPS-03 | P1 | Picture index export / import / backup | Checked whole, the previous kept | Auto `index_archive`; Live (copies) |
+| OPS-04 | P2 | Docker images build and start | Server and station run | Not since Phase 10 |
+| OPS-05 | P2 | The systemd units | Start, stop, restart | Never |
