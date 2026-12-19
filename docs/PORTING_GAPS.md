@@ -154,8 +154,8 @@ These were spot-checked, not exhaustively compared:
 
 ## 10. Card search and the MCP (found 2026-12-19, comparing the two MCP servers' tools)
 
-**Done 2026-12-19, except the deck builder's card panel and Build around a card (the page):**
-the server's `/api/cards/deck-search` is legacy's search (same names on 19 queries over the real
+**Done 2026-12-19** (the page: the deck builder's Add Cards panel and Decks With a Card's list of
+your cards, as legacy's Build around a card): the server's `/api/cards/deck-search` is legacy's search (same names on 19 queries over the real
 card data); `search_cards` asks it; `only_owned` taken; `what_can_i_build kind='commanders'`
 runs the server's search, which a read-only token may start. Every legacy tool input is taken
 (the `tools/list` diff). Found then:

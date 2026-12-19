@@ -906,6 +906,15 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .also-in { font-size: 0.68rem; padding: 0 0.35rem; margin-left: 0.25rem; vertical-align: middle; }
 .suggest-list { max-height: 62vh; overflow-y: auto; display: grid; gap: 0.6rem; }
 .suggest-row.added { opacity: 0.55; }
+/* The deck builder's card search, Build around a card */
+.search-filters { gap: 0.4rem; margin-bottom: 0.4rem; }
+.search-row { align-items: center; }
+.search-sub { font-size: 0.72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pip-toggle { background: transparent; border: 1px solid transparent; border-radius: 999px; padding: 0.1rem; opacity: 0.45; }
+.pip-toggle.active { opacity: 1; border-color: var(--accent); }
+.around-list { max-height: 30vh; gap: 0.1rem; margin-bottom: 0.5rem; }
+.search-row.pickable { cursor: pointer; }
+.search-row.picked { background: var(--accent-soft); }
 .craft-list { margin: 0.35rem 0; padding-left: 1.2rem; max-height: 180px; overflow-y: auto; }
 
 .entry-scan { display: flex; gap: 0.75rem; align-items: center; margin-top: 0.75rem; }

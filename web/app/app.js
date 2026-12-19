@@ -2080,16 +2080,149 @@ if ($('db-legality-btn')) {
   };
 }
 
-$('db-add-card').onclick = () => openQuickAddModal(async (c) => {
-  const board = prompt('Add to board (main, commander, side):', 'main') || 'main';
-  const res = await api(`/api/decks/${S.activeDeckId}/cards`, {
-    method: 'POST',
-    body: JSON.stringify({ card_name: c.name, card_id: c.id, quantity: 1, board }),
+/* The deck builder's card search (legacy's panel): every card, one per name, by name, type,
+   rules text, mana value, rarity, colours; owned, not in the user's other decks, legal in the
+   deck's format, within the commander's colours. An Arena deck: the Arena collection and only
+   cards on Arena (the server's `kind`). By printing…: Quick Add, a card picked by set. */
+const COMMANDER_FORMATS = ['commander', 'brawl', 'standardbrawl', 'oathbreaker', 'duel', 'paupercommander'];
+
+function canLead(card) {
+  const front = String(card.type_line || '').split(' // ')[0].toLowerCase();
+  return (front.includes('legendary') && front.includes('creature')) || /can be your commander/i.test(card.oracle_text || '');
+}
+
+function deckSearchRow(c, i, { paper, actions }) {
+  return `
+    <div class="deck-row suggest-row search-row" data-i="${i}" title="${esc(c.oracle_text || '')}">
+      <div class="deck-row-name"><span>${esc(c.name)}</span> ${renderManaCost(c.mana_cost)}
+        <div class="muted search-sub">${esc(c.type_line || '')}${c.power != null && c.toughness != null ? ` · ${esc(c.power)}/${esc(c.toughness)}` : ''}${c.loyalty ? ` · loyalty ${esc(c.loyalty)}` : ''}</div></div>
+      <span class="${c.owned ? 'owned-ok' : 'muted'} num">${c.owned ? `✓ ${c.owned}` : (paper ? fmtMoney(c.price) : esc(c.rarity || ''))}</span>
+      ${actions(c)}
+    </div>`;
+}
+
+function openDeckSearch() {
+  const det = S.activeDeckDetail;
+  const deck = det.deck;
+  const paper = deck.kind !== 'arena';
+  const cmdFormat = COMMANDER_FORMATS.includes(deck.format);
+  const cmdIdentity = () => {
+    const leaders = (S.activeDeckDetail.cards || []).filter((c) => c.board === 'commander');
+    return leaders.length ? [...new Set(leaders.flatMap((c) => extractColors(c.color_identity || c.colors)))].join('') : null;
+  };
+  const colours = new Set();
+  modalShell('Add Cards', `
+    <div class="row search-filters">
+      <input type="search" id="ds-q" placeholder="Card name" style="flex:1;min-width:150px">
+      <input type="search" id="ds-type" placeholder="Type (creature elf)" style="flex:1;min-width:130px">
+    </div>
+    <div class="row search-filters">
+      <input type="search" id="ds-text" placeholder="Rules text contains…" style="flex:1;min-width:150px">
+      <select id="ds-cmc" title="Mana value"><option value="">Any cost</option>${[0, 1, 2, 3, 4, 5, 6].map((n) => `<option>${n}</option>`).join('')}<option value="7">7+</option></select>
+      <select id="ds-rarity" title="Rarity"><option value="">Any rarity</option><option value="common">Common</option><option value="uncommon">Uncommon</option><option value="rare">Rare</option><option value="mythic">Mythic</option></select>
+      <select id="ds-sort" title="Order"><option value="">By name</option><option value="popularity">Most played (EDHREC)</option></select>
+    </div>
+    <div class="row search-filters">
+      <span id="ds-colours" title="Colours the card includes">${['W', 'U', 'B', 'R', 'G', 'C'].map((c) => `<button type="button" class="pip-toggle" data-c="${c}" title="${COLOR_NAMES[c]}"><span class="mana-pip ${c}">${c}</span></button>`).join('')}</span>
+      <label class="chip-toggle"><input type="checkbox" id="ds-owned"><span>Owned${paper ? '' : ' (Arena)'}</span></label>
+      <label class="chip-toggle" title="Hide the cards your other ${paper ? 'paper' : 'Arena'} decks already use"><input type="checkbox" id="ds-free"><span>Not in other decks</span></label>
+      <label class="chip-toggle" title="Only cards legal in ${esc(deck.format)}"><input type="checkbox" id="ds-legal" checked><span>Legal</span></label>
+      ${cmdFormat ? `<label class="chip-toggle" title="Only cards within the commander's colour identity"><input type="checkbox" id="ds-identity" checked><span>Commander's colours</span></label>` : ''}
+      <button class="sm" id="ds-printing" title="Pick a card by set and printing (Quick Add)">By printing…</button>
+    </div>
+    <div class="muted" id="ds-note" style="margin:0.25rem 0"></div>
+    <div id="ds-list" class="suggest-list"></div>
+    <div class="row" style="justify-content:center;margin-top:0.5rem"><button class="sm" id="ds-more" hidden>More results</button></div>`, true);
+  let cards = [];
+  let seq = 0;
+  const inDeck = (name) => (S.activeDeckDetail.cards || []).filter((c) => c.card_name === name).reduce((a, c) => a + c.quantity, 0);
+  const actions = (c) => `<span class="row" style="gap:0.25rem;flex-wrap:nowrap">
+      ${cmdFormat && canLead(c) ? '<button class="sm" data-board="commander" title="Make it the commander">Cmdr</button>' : ''}
+      <button class="sm" data-board="side" title="Add to the side board">Side</button>
+      <button class="sm primary" data-board="main" title="Add to the deck">${inDeck(c.name) ? `${inDeck(c.name)} +` : '+'}</button></span>`;
+  const params = (offset) => {
+    const p = new URLSearchParams({ offset, limit: 60 });
+    const add = (k, v) => { if (v) p.set(k, v); };
+    add('q', $('ds-q').value.trim());
+    add('type', $('ds-type').value.trim());
+    add('text', $('ds-text').value.trim());
+    add('cmc', $('ds-cmc').value);
+    add('rarity', $('ds-rarity').value);
+    add('sort', $('ds-sort').value);
+    add('colors', [...colours].join(''));
+    add('owned', $('ds-owned').checked ? '1' : '');
+    add('kind', paper ? '' : 'arena');
+    if ($('ds-free').checked) { p.set('free', '1'); p.set('deck_id', deck.id); }
+    add('format', $('ds-legal').checked && deck.format !== 'casual' ? deck.format : '');
+    const ident = cmdFormat && $('ds-identity').checked ? cmdIdentity() : null;
+    if (ident !== null) p.set('identity', ident);
+    return p;
+  };
+  const draw = () => {
+    const list = $('ds-list');
+    if (!list) return;
+    list.innerHTML = cards.map((c, i) => deckSearchRow(c, i, { paper, actions })).join('') || '<div class="muted">No cards match.</div>';
+    list.querySelectorAll('.search-row').forEach((row) => {
+      const c = cards[+row.dataset.i];
+      if (c.image_uri) {
+        row.onmouseenter = (ev) => showHoverPreview(c.image_uri, ev);
+        row.onmouseleave = hideHoverPreview;
+      }
+      row.querySelectorAll('[data-board]').forEach((b) => {
+        b.onclick = async () => {
+          b.disabled = true;
+          try {
+            const r = await api(`/api/decks/${deck.id}/cards`, { method: 'POST', body: JSON.stringify({ card_name: c.name, card_id: c.id, quantity: 1, board: b.dataset.board }) });
+            S.activeDeckDetail = r.detail;
+            renderDeckBuilder();
+            toast(`Added ${c.name}${b.dataset.board === 'main' ? '' : ' (' + b.dataset.board + ')'}`);
+            draw();
+          } catch (e) { toast(e.message, true); b.disabled = false; }
+        };
+      });
+    });
+  };
+  const run = async (more = false) => {
+    const mine = ++seq;
+    const offset = more ? cards.length : 0;
+    let res;
+    try { res = await api('/api/cards/deck-search?' + params(offset)); } catch (e) { if (mine === seq && $('ds-note')) $('ds-note').textContent = e.message; return; }
+    if (mine !== seq || !$('ds-list')) return;
+    cards = more ? cards.concat(res.cards) : res.cards;
+    const ident = cmdFormat && $('ds-identity').checked ? cmdIdentity() : null;
+    $('ds-note').textContent = (paper ? '' : 'Cards on MTG Arena; owned is the Arena collection. ')
+      + (cmdFormat && $('ds-identity').checked && ident === null ? 'No commander yet: every colour. ' : '');
+    $('ds-more').hidden = !res.more;
+    draw();
+  };
+  let timer = null;
+  const soon = () => { clearTimeout(timer); timer = setTimeout(() => run(), 250); };
+  ['ds-q', 'ds-type', 'ds-text'].forEach((id) => { $(id).oninput = soon; });
+  ['ds-cmc', 'ds-rarity', 'ds-sort', 'ds-owned', 'ds-free', 'ds-legal', 'ds-identity'].forEach((id) => { if ($(id)) $(id).onchange = () => run(); });
+  document.querySelectorAll('#ds-colours [data-c]').forEach((b) => {
+    b.onclick = () => {
+      const c = b.dataset.c;
+      if (colours.has(c)) colours.delete(c); else colours.add(c);
+      b.classList.toggle('active', colours.has(c));
+      run();
+    };
   });
-  S.activeDeckDetail = res.detail;
-  renderDeckBuilder();
-  toast(`Added ${c.name} to deck`);
-}, 'Add Cards to Deck');
+  $('ds-more').onclick = () => run(true);
+  $('ds-printing').onclick = () => openQuickAddModal(async (c) => {
+    const board = prompt('Add to board (main, commander, side):', 'main') || 'main';
+    const res = await api(`/api/decks/${S.activeDeckId}/cards`, {
+      method: 'POST',
+      body: JSON.stringify({ card_name: c.name, card_id: c.id, quantity: 1, board }),
+    });
+    S.activeDeckDetail = res.detail;
+    renderDeckBuilder();
+    toast(`Added ${c.name} to deck`);
+  }, 'Add a Printing to the Deck');
+  run();
+  $('ds-q').focus();
+}
+
+$('db-add-card').onclick = openDeckSearch;
 
 $('db-import').onclick = () => {
   const root = $('modal-root');
@@ -5394,15 +5527,62 @@ async function openIdeasRun(kind, defaultKind) {
         <option value="paper" ${defaultKind === 'paper' ? 'selected' : ''}>Physical collection</option>
         <option value="arena" ${defaultKind === 'arena' ? 'selected' : ''}>MTG Arena collection</option>
       </select>
-      ${kind === 'card' ? `<input id="run-card" placeholder="A card name" style="flex:1;min-width:160px">
-        <select id="run-fmt">${fmts.map((f) => `<option value="${f}">${f[0].toUpperCase() + f.slice(1)}</option>`).join('')}</select>` : ''}
+      ${kind === 'card' ? `<select id="run-fmt" title="Format">${fmts.map((f) => `<option value="${f}">${f[0].toUpperCase() + f.slice(1)}</option>`).join('')}</select>
+        <input type="search" id="run-card" placeholder="One of your cards…" style="flex:1;min-width:140px">
+        <input type="search" id="run-type" placeholder="Type (creature elf)" style="min-width:120px">
+        <label class="chip-toggle" title="Hide the cards that a deck already uses"><input type="checkbox" id="run-free"><span>Not in a deck</span></label>
+        <label class="chip-toggle" title="Only the cards that can be a commander"><input type="checkbox" id="run-cmd"><span>Commanders only</span></label>` : ''}
       <button class="sm primary" id="run-go">${kind === 'commanders' ? 'Rank My Commanders' : 'Find Decks'}</button>
       <button class="sm" id="run-stop" hidden>Stop</button>
     </div>
     <div class="muted" id="run-status" style="margin-bottom:0.5rem">${kind === 'commanders'
       ? 'Your legendary creatures, by how much of what EDHREC sees played with each you own. One question to EDHREC per commander (cached afterwards).'
       : 'Public Archidekt decks playing a card, by the share of each you own.'}</div>
+    ${kind === 'card' ? `<div class="around-cards"><div class="muted" id="around-title" style="font-weight:700;font-size:0.78rem;text-transform:uppercase;margin-bottom:0.25rem">Your cards</div>
+      <div id="around-list" class="suggest-list around-list"></div>
+      <div class="row" style="justify-content:center"><button class="sm" id="around-more" hidden>More</button></div></div>` : ''}
     <div class="precon-grid" id="run-grid"></div>`;
+  /* Build around a card: the user's cards legal in the format, from the deck search; a click picks one */
+  if (kind === 'card') {
+    let mine = [];
+    let seq = 0;
+    const list = async (more = false) => {
+      const n = ++seq;
+      const coll = $('run-coll').value;
+      const p = new URLSearchParams({ owned: '1', format: $('run-fmt').value, offset: more ? mine.length : 0, limit: 40 });
+      if (coll === 'arena') p.set('kind', 'arena');
+      const q = $('run-card').value.trim();
+      const t = $('run-type').value.trim();
+      if (q) p.set('q', q);
+      if (t) p.set('type', t);
+      if ($('run-free').checked) p.set('free', '1');
+      if ($('run-cmd').checked) p.set('commander', '1');
+      let res;
+      try { res = await api('/api/cards/deck-search?' + p); } catch (e) { toast(e.message, true); return; }
+      if (n !== seq || !$('around-list')) return;
+      mine = more ? mine.concat(res.cards) : res.cards;
+      $('around-title').textContent = `Your cards legal in ${$('run-fmt').value}${coll === 'arena' ? ' (Arena)' : ''}: click one`;
+      $('around-list').innerHTML = mine.map((c, i) => deckSearchRow(c, i, { paper: coll !== 'arena', actions: () => '' })).join('')
+        || '<div class="muted">None of your cards match.</div>';
+      $('around-more').hidden = !res.more;
+      $('around-list').querySelectorAll('.search-row').forEach((row) => {
+        const c = mine[+row.dataset.i];
+        row.classList.add('pickable');
+        if (c.image_uri) { row.onmouseenter = (ev) => showHoverPreview(c.image_uri, ev); row.onmouseleave = hideHoverPreview; }
+        row.onclick = () => {
+          $('run-card').value = c.name;
+          $('around-list').querySelectorAll('.search-row').forEach((r) => r.classList.toggle('picked', r === row));
+        };
+      });
+    };
+    let timer = null;
+    const soon = () => { clearTimeout(timer); timer = setTimeout(() => list(), 250); };
+    $('run-card').oninput = soon;
+    $('run-type').oninput = soon;
+    ['run-fmt', 'run-coll', 'run-free', 'run-cmd'].forEach((id) => { $(id).onchange = () => list(); });
+    $('around-more').onclick = () => list(true);
+    list();
+  }
   const draw = (st) => {
     if (!$('run-grid')) return false;
     $('run-stop').hidden = !st.running;

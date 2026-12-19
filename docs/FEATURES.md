@@ -156,13 +156,17 @@ The program has two parts: **camera stations** (find and capture the card) and *
 - **A deck builder** for Commander, Standard, Pioneer, Modern, Legacy, Vintage, Pauper,
   Historic, Timeless, Alchemy, Brawl and Standard Brawl, paper or Arena: size, copy limits, side
   board, banned cards, colour identity. A commander deck's side board is "being considered".
-  *Tests (some formats; all twelve are in `legality.rs`).*
+  *Tests (some formats; all twelve are in `legality.rs`).* **Add Cards** is the card search
+  below (name, type, rules text, mana value, rarity, colours, most played; owned, not in other
+  decks, legal, the commander's colours; More), with + / Side / Cmdr; *By printing…* is Quick
+  Add. *Headless browser.*
 - **Ownership:** copies owned, copies used by another deck, *exact set* for rebuilding a printed
   deck. **Decklists:** paste, a Moxfield or Archidekt URL, export as text, a buy list or Arena's
   Import format with the wildcards needed. *Tests.*
 - **Ideas from other sites** (kept apart from scanning, cached): EDHREC suggestions for a
   commander, popular decks (Archidekt, Moxfield), *What can I build?* (commanders, decks with a
-  card, precons), MTGJSON's printed precons and *I own this precon*, spare cards. *Tests against
+  card - picked from your own cards legal in the format, as legacy's *Build around a card* -,
+  precons), MTGJSON's printed precons and *I own this precon*, spare cards. *Tests against
   stand-ins; live against the real sites once.*
 - **The card search for decks** (`/api/cards/deck-search`, legacy's deck search): every card,
   one per name, by name, rules text, type, colour identity, colours, mana value, rarity, legal
