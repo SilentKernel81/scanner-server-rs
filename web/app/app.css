@@ -496,10 +496,10 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .rev-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
 /* The capture's bottom-left corner (collector number, set, ★/• marker), enlarged */
 .rev-corner {
-  height: 96px; border-radius: 6px; border: 1px solid var(--border-strong); cursor: zoom-in;
-  background-color: var(--bg-deep); background-repeat: no-repeat; background-size: 260% auto; background-position: 0% 100%;
+  display: block; width: 100%; height: auto; max-height: 260px; object-fit: contain; object-position: left;
+  border-radius: 6px; border: 1px solid var(--border-strong); cursor: zoom-in; background: var(--bg-deep);
+  image-rendering: pixelated;
 }
-.rev-corner.flipped { transform: rotate(180deg); background-position: 100% 0%; }
 .rev-side { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
 .rev-read { font-weight: 700; color: var(--text-strong); overflow-wrap: anywhere; }
 .rev-hint { font-size: 0.78rem; color: #fcd34d; }
@@ -533,10 +533,10 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
   font-size: 0.7rem; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; color: var(--text);
 }
 .rev-zoom-view {
-  position: fixed; inset: 0; z-index: 1000; background: rgba(2, 6, 23, 0.92); display: flex;
-  align-items: center; justify-content: center; cursor: zoom-out; padding: 1rem;
+  position: fixed; inset: 0; z-index: 1000; background: rgba(2, 6, 23, 0.92); overflow: auto;
+  cursor: zoom-out; padding: 1rem;
 }
-.rev-zoom-view img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.rev-zoom-view canvas { display: block; image-rendering: pixelated; }
 .badge-cnt {
   display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
   padding: 0 5px; border-radius: 999px; font-size: 0.72rem; font-weight: 800;

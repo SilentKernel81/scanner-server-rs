@@ -3078,6 +3078,8 @@ function openReviewItem(id) {
         </div>
       </div>
       <div class="rev-reason ${info.cls}">${esc(info.label)}</div>
+      <div class="muted rev-label">Collector line &amp; ★/• marker <span id="rev-corner-scale"></span></div>
+      <canvas class="rev-corner" id="rev-corner" title="The capture's collector line in its real pixels, enlarged (click: the whole capture)"></canvas>
       <div class="rev-body">
         <div class="rev-photo-col">
           <div class="rev-photo-wrap"><img id="rev-photo" src="${reviewCaptureUrl(cur)}" alt="Captured card" title="Zoom (Z)"></div>
@@ -3085,8 +3087,6 @@ function openReviewItem(id) {
             <button class="sm" id="rev-rot" title="Rotate 180° (R)">Rotate 180°</button>
             <button class="sm" id="rev-zoom" title="Full size (Z)">Zoom</button>
           </div>
-          <div class="muted rev-label">Collector line &amp; ★/• marker</div>
-          <div class="rev-corner" id="rev-corner" title="The capture's collector line, enlarged (click: full size)" style="background-image:url('${reviewCaptureUrl(cur)}')"></div>
         </div>
         <div class="rev-side">
           <div class="muted rev-label">Read</div>
@@ -3131,6 +3131,7 @@ function openReviewItem(id) {
   $('rev-zoom').onclick = zoomReview;
   $('rev-photo').onclick = zoomReview;
   $('rev-corner').onclick = zoomReview;
+  loadReviewPicture(cur);
   $('rev-discard').onclick = async () => {
     try {
       await api('/api/review/' + cur.id, { method: 'DELETE' });
@@ -3322,21 +3323,74 @@ async function reviewAskAi(cur) {
 function rotateReview() {
   REV.rot = REV.rot ? 0 : 180;
   $('rev-photo').style.transform = REV.rot ? 'rotate(180deg)' : '';
-  // Upside down, the collector line is at the top right: the zoom follows it
-  $('rev-corner').classList.toggle('flipped', !!REV.rot);
+  // Upside down, the collector line is at the top right: the enlargement follows it
+  drawReviewCorner();
 }
 
+// The capture as decoded once per item: the collector-line enlargement and the zoom draw its pixels
+function loadReviewPicture(cur) {
+  const url = reviewCaptureUrl(cur);
+  if (REV.picture && REV.picture.url === url) { drawReviewCorner(); return; }
+  const img = new Image();
+  REV.picture = { url, img, ready: false };
+  img.onload = () => { if (REV.picture && REV.picture.img === img) { REV.picture.ready = true; drawReviewCorner(); } };
+  img.src = url;
+}
+
+// Draw `img` turned 180° or not into a canvas of the given part (sx, sy, sw, sh of the turned picture)
+function drawTurned(canvas, img, rot, sx, sy, sw, sh) {
+  canvas.width = Math.max(1, Math.round(sw));
+  canvas.height = Math.max(1, Math.round(sh));
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  if (rot) {
+    // the turned picture's (sx, sy) is the original's (W - sx - sw, H - sy - sh), turned
+    ctx.translate(canvas.width, canvas.height);
+    ctx.rotate(Math.PI);
+    ctx.drawImage(img, img.naturalWidth - sx - sw, img.naturalHeight - sy - sh, sw, sh, 0, 0, canvas.width, canvas.height);
+  } else {
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  }
+}
+
+// The collector line (set code, ★/•, number) in the capture's own pixels, enlarged with square
+// pixels: no smoothing that would blur a 5-pixel star into a dot, and never shown smaller than it is
+function drawReviewCorner() {
+  const canvas = $('rev-corner');
+  const pic = REV.picture;
+  if (!canvas || !pic || !pic.ready) return;
+  const { img } = pic;
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const sx = W * 0.015, sw = W * 0.25, sy = H * 0.915, sh = H * 0.075;
+  drawTurned(canvas, img, REV.rot, sx, sy, sw, sh);
+  const scale = canvas.clientWidth / canvas.width;
+  const label = $('rev-corner-scale');
+  if (label) label.textContent = scale > 0 ? `(×${scale.toFixed(1)}, ${W}×${H} capture)` : '';
+}
+
+// The whole capture at twice its size or more, square pixels, scrolled to the collector line
 function zoomReview() {
   const cur = reviewCurrent();
   if (!cur) return;
   if ($('rev-zoom-view')) { closeReviewZoom(); return; }
+  const pic = REV.picture;
+  if (!pic || !pic.ready) return;
+  const { img } = pic;
   const el = document.createElement('div');
   el.id = 'rev-zoom-view';
   el.className = 'rev-zoom-view';
   el.title = 'Close (Z, Esc or click)';
-  el.innerHTML = `<img src="${reviewCaptureUrl(cur)}" alt="Capture, full size" style="${REV.rot ? 'transform:rotate(180deg)' : ''}">`;
+  const canvas = document.createElement('canvas');
+  drawTurned(canvas, img, REV.rot, 0, 0, img.naturalWidth, img.naturalHeight);
+  const fit = Math.min(window.innerWidth / img.naturalWidth, window.innerHeight / img.naturalHeight);
+  const scale = Math.max(2, Math.ceil(fit));
+  canvas.style.width = `${img.naturalWidth * scale}px`;
+  canvas.style.height = `${img.naturalHeight * scale}px`;
+  el.appendChild(canvas);
   el.onclick = closeReviewZoom;
   document.body.appendChild(el);
+  el.scrollTop = el.scrollHeight;
+  el.scrollLeft = 0;
 }
 function closeReviewZoom() { const z = $('rev-zoom-view'); if (z) z.remove(); }
 

@@ -78,8 +78,10 @@ The program has two parts: **camera stations** (find and capture the card) and *
   picture index's five nearest printings, a search, rotate and finish. *Tests; the page in a
   headless browser.*
 - **Review workspace:** the queue as a strip of thumbnails (a dot by reason); Prev / Next
-  move without deleting; the item's reason; the capture with an enlarged collector line and
-  ★ / • marker (it follows a 180° turn) and a full-size zoom; a search by name, set, collector
+  move without deleting; the item's reason; the capture with its collector line and
+  ★ / • marker enlarged from the capture's own pixels, square, never smoothed or shown smaller
+  than they are (it follows a 180° turn; the scale and the capture's size shown), and a zoom of
+  the whole capture at 2× or more, opened at the collector line; a search by name, set, collector
   number and **treatment** (borderless, showcase, extended art, full art, retro frame,
   etched, surge foil), *All printings*; a **quantity per finish** (click a finish for one copy
   of it); **Undo** of the latest approval, which takes back only what it added and puts the
