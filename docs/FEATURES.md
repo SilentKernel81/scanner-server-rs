@@ -214,6 +214,6 @@ The program has two parts: **camera stations** (find and capture the card) and *
 
 - Linux only (V4L2 cameras; the server builds elsewhere but was never tried there).
 - Never tried: a real ManaBox or Archidekt export file; a real feeder; a real card back on
-  camera; Search with AI against a real provider since it became a button; the Docker images
-  since the Phase 10 changes; any device but the author's machines.
+  camera; Search with AI against a real provider since it became a button; the Docker station
+  image with a real camera; any device but the author's machines.
 - The pages were checked in headless Chromium, not on phones or other browsers.

@@ -107,7 +107,7 @@ compare database rows, quantities, scans and batches before and after, not the p
 | OPS-01 | P0 | Support file with every secret planted in databases and a log | None of them, nor names, ids, addresses, the data folder | Auto `operations`; Live (copy) |
 | OPS-02 | P1 | Log files: rotation, errors.log, a panic | Capped, warnings there, crash written | Unit `card-log`; Live (a warning) |
 | OPS-03 | P1 | Picture index export / import / backup | Checked whole, the previous kept | Auto `index_archive`; Live (copies) |
-| OPS-04 | P2 | Docker images build and start | Server and station run | Live 2026-12-18 (both built, the server image started), before Phase 12's tray library: not built since |
+| OPS-04 | P2 | Docker images build and start | Server and station run | Live 2026-12-19, build 951963a (both built; the server image started on an empty data folder, asked for the first account, and its OCR read a real capture; the station image runs, not tried with a camera) |
 | OPS-05 | P2 | The systemd units | Start, stop, restart | Never |
 | OPS-06 | P1 | A stop with a page open (its socket and event stream) | Stops within 5 s anyway, but never in the middle of a write or restore | Auto `program` (fails without the deadline: the event stream held a stop forever, on a server too); waiting for a write under way: code only |
 | CAT-01 | P0 | Card data as Scryfall publishes it (gzipped JSON Lines) and as it used to (a JSON array) | Read either way; a bad line named | Unit `scryfall` (`the_card_data_reads_as_scryfall_publishes_it`); Auto `operations` (a stand-in Scryfall); Live 2026-12-18 (120,308 cards) |
