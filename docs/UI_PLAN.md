@@ -25,7 +25,7 @@ server (and a test station where a capture is needed), then installed.
 - **Scanner page:** Auto-Capture and Capture become large buttons, the most used controls, next to
   the live picture.
 
-## 3. Pulse to confirm
+## 3. Pulse to confirm - done 2026-12-20
 - A new row in Scanned Inventory pulses once (a short glow on its background).
 - The review count and the queue pill pulse when they change.
 - Review: the chosen candidate pulses when picked. After Add, the next item slides in, and the
@@ -33,6 +33,8 @@ server (and a test station where a capture is needed), then installed.
 - Smaller confirmations: Lock Focus locked, a deck saved, a station setting applied (the button pulses
   instead of only a toast).
 - One CSS class `.pulse`, restarted for each confirmation.
+- Done as: `pulse(el)` / `pulse(el, 'row')`, `setCount()` for counts, and for the whole page the
+  control last clicked pulses when a success toast follows within 6 s.
 
 ## 4. Stage the focus: what needs you now
 - A banner over the Scanner page for events that stop scanning: the dropper is empty (auto-capture
@@ -52,6 +54,11 @@ server (and a test station where a capture is needed), then installed.
 ## Order
 1 → 3 → 2 → 4 → 5. Steps 1 and 3 change how a dropper run feels and are small. Step 2 is the biggest
 change to a page you use. Steps 4 and 5 build on the CSS that 1 and 3 add.
+
+## Later: the whole project
+The user meant these techniques for the whole project, not only scanning. After steps 2, 4 and 5, go
+over every tab (Collection, Decks, Trades, Sharing & Stations, Settings, the share pages) for the
+same five, and for the four below where they fit.
 
 ## Not in this plan
 Hick's law (folding filters), icon crossfades, mask reveals, rubber band (see the conversation of

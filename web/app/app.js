@@ -18,7 +18,45 @@ async function api(url, opts = {}) {
   return data;
 }
 
+/* ---- Pulse to confirm ----
+   One short glow on what just changed: `pulse(el)` (a control: a ring), `pulse(el, 'row')` (a row:
+   its background). Restarted when it comes again before the last one ended. */
+function pulse(el, kind = 'ring') {
+  if (!el || !el.isConnected) return;
+  const cls = kind === 'row' ? 'pulse-row' : 'pulse';
+  el.classList.remove(cls);
+  void el.offsetWidth; // the animation starts again
+  el.classList.add(cls);
+  el.addEventListener('animationend', () => el.classList.remove(cls), { once: true });
+}
+// A count's text set, pulsing when it changed (not the first time it is drawn)
+function setCount(el, text) {
+  if (!el) return;
+  const was = el.textContent;
+  el.textContent = text;
+  if (el.dataset.counted && was !== text) pulse(el);
+  el.dataset.counted = '1';
+}
+// The control last clicked: a success toast soon after confirms it with a pulse, wherever it is
+// in the page (a deck saved, a setting applied, a link created...)
+let lastControl = null;
+document.addEventListener('pointerdown', (ev) => {
+  const c = ev.target.closest && ev.target.closest('button, .chip-toggle, label, select, [role="button"]');
+  lastControl = c ? { el: c, at: Date.now() } : null;
+}, true);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' || ev.key === ' ') {
+    const c = document.activeElement && document.activeElement.closest && document.activeElement.closest('button, select, input');
+    lastControl = c ? { el: c, at: Date.now() } : null;
+  }
+}, true);
+
 function toast(msg, isErr = false) {
+  // "Importing...": still going, nothing confirmed yet
+  if (!isErr && lastControl && Date.now() - lastControl.at < 6000 && !/\.\.\.$|…$/.test(msg)) {
+    pulse(lastControl.el);
+    lastControl = null;
+  }
   const stack = $('toast-stack');
   if (!stack) return;
   const el = document.createElement('div');
@@ -2582,7 +2620,10 @@ $('btn-focus-lock').onclick = async () => {
   S.focusLocked = !S.focusLocked;
   $('btn-focus-lock').textContent = S.focusLocked ? 'Unlock Focus' : 'Lock Focus';
   $('btn-focus-lock').classList.toggle('primary', S.focusLocked);
-  await sendStationCmd('set_continuous_autofocus', [!S.focusLocked]);
+  const r = await sendStationCmd('set_continuous_autofocus', [!S.focusLocked]);
+  if (r && r.ok !== false) {
+    toast(S.focusLocked ? 'Finding the sharpest focus on the card under the camera, then locking it…' : 'Focus unlocked: continuous autofocus');
+  }
 };
 $('btn-focus-reset').onclick = async () => {
   S.focusLocked = false;
@@ -2701,7 +2742,7 @@ function updateQueuePill(n) {
   const pill = $('scan-queue-pill');
   if (!pill) return;
   const cnt = Number(n) || 0;
-  pill.textContent = `Queue: ${cnt}`;
+  setCount(pill, `Queue: ${cnt}`);
   pill.className = cnt > 0 ? 'pill warn' : 'pill muted';
 }
 
@@ -2897,6 +2938,7 @@ function filteredSortedTray(items) {
 function buildTrayRowElement(it, onChanged) {
   const row = document.createElement('div');
   row.className = 'scan-card-row';
+  row.dataset.tray = it.id;
   const capImg = it.capture_file ? `<img class="cap-thumb" src="/api/collection/captures/${encodeURIComponent(it.capture_file)}" title="Camera capture" loading="lazy">` : '';
   const artImg = it.image_uri ? `<img class="art-thumb" src="${esc(it.image_uri)}" loading="lazy">` : '';
   const isStaged = !it.committed_inventory_id;
@@ -3023,9 +3065,9 @@ function renderScanRightPanel() {
   hideHoverPreview();
   const trayCnt = SCAN.tray.reduce((a, i) => a + (i.quantity || 1), 0);
   const revCnt = SCAN.review.length;
-  $('tray-badge').textContent = String(trayCnt);
+  setCount($('tray-badge'), String(trayCnt));
   const rb = $('review-badge');
-  rb.textContent = String(revCnt);
+  setCount(rb, String(revCnt));
   rb.classList.toggle('warn', revCnt > 0);
 
   const trayVal = SCAN.tray.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 1), 0);
@@ -3508,7 +3550,10 @@ function pickReviewCard(card, byHand) {
   const cur = reviewCurrent();
   if (!cur) return;
   REV.card = card;
-  document.querySelectorAll('#review-workspace .review-cand').forEach((x) => x.classList.toggle('active', x.dataset.card === card.id));
+  document.querySelectorAll('#review-workspace .review-cand').forEach((x) => {
+    x.classList.toggle('active', x.dataset.card === card.id);
+    if (x.dataset.card === card.id && byHand) pulse(x);
+  });
   const keys = cardFinishKeys(card);
   // One copy, in the finish the marker read when the printing has it
   const read = cur.ocr_foil === 'foil' ? 'foil' : 'regular';
@@ -3828,10 +3873,15 @@ function connectEvents() {
         playTone(price >= (SCAN.prefs.high_value_threshold || 5) ? 'high' : 'ok');
         S.colLoaded = false;
       }
-      if (ev.tray_item) SCAN.tray.unshift(ev.tray_item);
+      if (ev.tray_item) {
+        // A copy of a card already there comes back as that row, its quantity up
+        SCAN.tray = SCAN.tray.filter((t) => t.id !== ev.tray_item.id);
+        SCAN.tray.unshift(ev.tray_item);
+      }
       if (ev.review_item) SCAN.review.push(ev.review_item);
       updateQueuePill(ev.pending_captures);
       renderScanRightPanel();
+      if (ev.tray_item) pulse(document.querySelector(`#scan-feed [data-tray="${CSS.escape(String(ev.tray_item.id))}"]`), 'row');
       loadScanTelemetry();
     } catch { /* ignore */ }
   });
