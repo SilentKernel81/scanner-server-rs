@@ -128,6 +128,14 @@ function moveHoverPreview(ev) {
   hoverEl.style.top = y + 'px';
 }
 
+/* A card's picture is shown big only while its own thumbnail (or, in a list with none, its
+   name) is under the mouse, never over the rest of the row */
+function hoverPicture(el, url) {
+  if (!el || !url) return;
+  el.onmouseenter = (ev) => showHoverPreview(url, ev);
+  el.onmouseleave = hideHoverPreview;
+}
+
 function hideHoverPreview() {
   hoverActive = false;
   hoverTarget = null;
@@ -758,10 +766,7 @@ function renderCollection() {
         tr.querySelector('.q-dec').onclick = (ev) => { ev.stopPropagation(); stepQty(it, -1); };
         tr.querySelector('.q-inc').onclick = (ev) => { ev.stopPropagation(); stepQty(it, +1); };
       }
-      if (it.image_uri) {
-        tr.onmouseenter = (ev) => showHoverPreview(it.image_uri, ev);
-        tr.onmouseleave = hideHoverPreview;
-      }
+      hoverPicture(tr.querySelector('img.thumb'), it.image_uri);
       tr.onclick = () => openCardModal(it);
       tbody.appendChild(tr);
     });
@@ -1855,14 +1860,11 @@ function renderDeckBuilder() {
             <span>${c.quantity}</span>
             <button class="dc-inc">+</button>
           </div>
-          <div class="deck-row-name" title="${esc(c.card_name)}">${esc(c.card_name)}${alsoInHtml(c)}</div>
+          <div class="deck-row-name" title="${esc(c.card_name)}"><span>${esc(c.card_name)}</span>${alsoInHtml(c)}</div>
           <span style="white-space:nowrap">${renderManaCost(c.mana_cost)}</span>
           <span class="${miss ? 'owned-miss' : 'owned-ok'}">${miss ? `Need ${miss}` : '✓'}</span>
           <span class="muted num" style="font-size:0.78rem">${c.price_usd != null ? fmtMoney(c.price_usd) : ''}</span>`;
-        if (c.image_uri) {
-          row.onmouseenter = (ev) => showHoverPreview(c.image_uri, ev);
-          row.onmouseleave = hideHoverPreview;
-        }
+        hoverPicture(row.querySelector('.deck-row-name > span'), c.image_uri);
         row.querySelector('.dc-dec').onclick = () => adjustDeckCard(c, -1);
         row.querySelector('.dc-inc').onclick = () => adjustDeckCard(c, +1);
         box.appendChild(row);
@@ -1951,17 +1953,14 @@ $('db-suggest').onclick = async () => {
         ${cards.map((c, i) => `
           <div class="deck-row suggest-row" data-cat="${ci}" data-i="${cat.cards.indexOf(c)}">
             <button class="sm sg-add" title="Add to the deck">+</button>
-            <div class="deck-row-name" title="${esc(c.type_line)}">${esc(c.name)}${(c.elsewhere || []).length ? ` <span class="pill muted also-in" title="Also in: ${esc(c.elsewhere.join(', '))}">also in ${c.elsewhere.length === 1 ? esc(c.elsewhere[0]) : c.elsewhere.length + ' decks'}</span>` : ''}</div>
+            <div class="deck-row-name" title="${esc(c.type_line)}"><span>${esc(c.name)}</span>${(c.elsewhere || []).length ? ` <span class="pill muted also-in" title="Also in: ${esc(c.elsewhere.join(', '))}">also in ${c.elsewhere.length === 1 ? esc(c.elsewhere[0]) : c.elsewhere.length + ' decks'}</span>` : ''}</div>
             <span class="muted num" title="Share of the commander's decks playing it · synergy">${c.inclusion}% · ${c.synergy > 0 ? '+' : ''}${c.synergy}</span>
             <span class="${c.owned ? 'owned-ok' : 'owned-miss'}">${c.owned ? `✓ ${c.owned}` : (paper ? (c.price_usd != null ? fmtMoney(c.price_usd) : 'buy') : esc(c.rarity || ''))}</span>
           </div>`).join('')}</div>`;
     }).join('') || '<div class="muted">Nothing owned among the suggestions.</div>';
     $('sg-list').querySelectorAll('.suggest-row').forEach((row) => {
       const c = res.categories[+row.dataset.cat].cards[+row.dataset.i];
-      if (c.image_uri) {
-        row.onmouseenter = (ev) => showHoverPreview(c.image_uri, ev);
-        row.onmouseleave = hideHoverPreview;
-      }
+      hoverPicture(row.querySelector('.deck-row-name > span'), c.image_uri);
       row.querySelector('.sg-add').onclick = async (ev) => {
         ev.target.disabled = true;
         try {
@@ -2164,10 +2163,7 @@ function openDeckSearch() {
     list.innerHTML = cards.map((c, i) => deckSearchRow(c, i, { paper, actions })).join('') || '<div class="muted">No cards match.</div>';
     list.querySelectorAll('.search-row').forEach((row) => {
       const c = cards[+row.dataset.i];
-      if (c.image_uri) {
-        row.onmouseenter = (ev) => showHoverPreview(c.image_uri, ev);
-        row.onmouseleave = hideHoverPreview;
-      }
+      hoverPicture(row.querySelector('.deck-row-name > span'), c.image_uri);
       row.querySelectorAll('[data-board]').forEach((b) => {
         b.onclick = async () => {
           b.disabled = true;
@@ -2916,14 +2912,8 @@ function buildTrayRowElement(it, onChanged) {
     </div>`;
   // A picture shown big only while its own thumbnail is under the mouse (not the whole row):
   // the card's picture over the card's thumbnail, the camera's capture over the capture's
-  const hoverBig = (sel, url) => {
-    const el = url && row.querySelector(sel);
-    if (!el) return;
-    el.onmouseenter = (e) => showHoverPreview(url, e);
-    el.onmouseleave = hideHoverPreview;
-  };
-  hoverBig('img.cap-thumb', it.capture_file ? `/api/collection/captures/${encodeURIComponent(it.capture_file)}` : null);
-  hoverBig('img.art-thumb', it.image_uri);
+  hoverPicture(row.querySelector('img.cap-thumb'), it.capture_file ? `/api/collection/captures/${encodeURIComponent(it.capture_file)}` : null);
+  hoverPicture(row.querySelector('img.art-thumb'), it.image_uri);
   const patchTray = async (body) => {
     try {
       const res = await api(`/api/scan/tray/${it.id}`, { method: 'PATCH', body: JSON.stringify(body) });
@@ -5685,7 +5675,7 @@ async function openIdeasRun(kind, defaultKind) {
       $('around-list').querySelectorAll('.search-row').forEach((row) => {
         const c = mine[+row.dataset.i];
         row.classList.add('pickable');
-        if (c.image_uri) { row.onmouseenter = (ev) => showHoverPreview(c.image_uri, ev); row.onmouseleave = hideHoverPreview; }
+        hoverPicture(row.querySelector('.deck-row-name > span'), c.image_uri);
         row.onclick = () => {
           $('run-card').value = c.name;
           $('around-list').querySelectorAll('.search-row').forEach((r) => r.classList.toggle('picked', r === row));
