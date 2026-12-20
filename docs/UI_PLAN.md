@@ -16,12 +16,14 @@ server (and a test station where a capture is needed), then installed.
 - **Collection:** while it loads, show the table's outline (grey rows, the summary boxes) instead of
   an empty page. The same goes for a deck's list.
 
-## 2. Bigger, closer targets (Fitts's law), review page first
+## 2. Bigger, closer targets (Fitts's law), review page first - done 2026-12-20
 - A candidate is picked by clicking anywhere on its card picture (the whole tile), not only its button.
 - Put **Add & Next** right under the chosen card, large: next to what you just looked at, not at the
   bottom of the page. Condition and location stay beside it.
 - Make the finish choice (★ foil / • non-foil) two large buttons instead of a small select.
 - Prev/Next/Delete stay as they are; the keys stay too.
+- Done as: the decision (chosen card, finish, condition, location, Add) is a bar that stays at the
+  bottom of the screen; a double-click on a candidate adds it, unless the finish is to be checked.
 - **Scanner page:** Auto-Capture and Capture become large buttons, the most used controls, next to
   the live picture.
 

@@ -973,3 +973,23 @@ button.dim { opacity: 0.45; }
 @media (prefers-reduced-motion: reduce) {
   .pulse, .pulse-row { animation: none !important; }
 }
+
+/* Bigger, closer targets (Fitts): the review's decision stays at the bottom of the screen, under the
+   candidates, with large finish buttons and a large Add; the scanner's two main buttons are large */
+.rev-decide {
+  position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center;
+  background: var(--card); border-top: 1px solid var(--border); padding: 0.6rem 0.2rem 0.5rem;
+  box-shadow: 0 -10px 18px rgba(2, 6, 23, 0.55);
+}
+.rev-decide .rev-pick { flex: 1 1 320px; min-width: 0; }
+.rev-decide .rev-add { flex: 0 0 auto; margin-left: auto; }
+.rev-qty-pick { font-size: 1rem; min-height: 40px; padding: 0.35rem 0.5rem; border-radius: 6px; width: 100%; }
+.rev-qty-pick:hover { background: rgba(255, 255, 255, 0.06); }
+#rev-approve { font-size: 1.05rem; min-height: 48px; padding: 0.6rem 1.4rem; }
+.review-cand { user-select: none; }
+button.big { font-size: 1rem; min-height: 42px; padding: 0.45rem 1.05rem; }
+.rev-decide .rev-pick { padding: 0.4rem 0.5rem; }
+.rev-decide .rev-pick-head { margin-bottom: 0.3rem; font-size: 0.9rem; }
+.rev-decide .rev-qty { flex-direction: row; align-items: center; padding: 0.2rem 0.3rem; }
+.rev-decide .rev-qty-pick { flex: 1 1 auto; width: auto; }
+.rev-decide .rev-stepper input { width: 3rem; padding: 0.25rem 0.2rem; }

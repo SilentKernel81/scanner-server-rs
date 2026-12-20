@@ -3463,12 +3463,14 @@ function openReviewItem(id) {
         ${SCAN.aiSearch ? '<button class="sm" id="rev-ai" title="Send this picture to the AI provider chosen in Settings and show its guess">Search with AI</button>' : ''}
       </div>
       <div class="review-candidates" id="rev-cands"></div>
-      <div class="rev-pick" id="rev-pick"><div class="muted">Pick a card above.</div></div>
+      <div class="rev-decide">
+      <div class="rev-pick" id="rev-pick"><div class="muted">Pick a card above (double-click: pick and add).</div></div>
       <div class="row rev-add">
         <select id="rev-cond">${['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged']
           .map((c) => `<option ${c === (SCAN.prefs.default_condition || 'Near Mint') ? 'selected' : ''}>${c}</option>`).join('')}</select>
         <input id="rev-loc" value="${esc(SCAN.prefs.default_location || '')}" placeholder="Location" style="width:120px">
         <button class="primary" id="rev-approve" disabled title="Add, then the next item (Ctrl+Enter)">${SCAN.prefs.staging_mode ? 'Add to Scanned' : 'Add to Collection'} &amp; Next</button>
+      </div>
       </div>
       <div class="muted rev-keys"><span class="kbd">←</span><span class="kbd">→</span> item · <span class="kbd">1</span>–<span class="kbd">5</span> candidate · <span class="kbd">F</span> finish · <span class="kbd">R</span> rotate · <span class="kbd">Z</span> zoom · <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> add</div>
     </div>`;
@@ -3533,6 +3535,21 @@ function renderCandTiles(boxId, cards, numbered, labelPrefix = '') {
       <div class="rc-name" title="${esc(c.name)}">${esc(c.name)}</div>
       <div class="rc-sub">${esc(labelPrefix)}${esc((c.set_code || '').toUpperCase())} #${esc(c.collector_number)}${sim}</div>${tags ? `<div class="rev-tags">${tags}</div>` : ''}`;
     d.onclick = () => pickReviewCard(c, true);
+    // The tile is the big target: a double-click adds it at once - unless the finish was not read,
+    // then it is picked and the finish buttons ask to be checked
+    d.ondblclick = () => {
+      const kept = REV.card && REV.card.id === c.id && REV.finishByHand;
+      if (!kept) pickReviewCard(c, true);
+      const cur = reviewCurrent();
+      const finishSure = kept || cardFinishKeys(c).length === 1
+        || (cur && !String(cur.reason || '').toLowerCase().includes('finish') && (cur.ocr_foil === 'foil' || cur.ocr_foil === 'regular'));
+      if (cur && finishSure) {
+        approveReview();
+      } else {
+        document.querySelectorAll('#rev-pick .rev-qty-pick').forEach((b) => pulse(b));
+        toast('Check the finish (★ foil or • non-foil), then Add', true);
+      }
+    };
     box.appendChild(d);
   });
 }
@@ -3549,6 +3566,7 @@ function pickReviewCard(card, byHand) {
   if (byHand) REV.byHand = true;
   const cur = reviewCurrent();
   if (!cur) return;
+  if (!REV.card || REV.card.id !== card.id) REV.finishByHand = false;
   REV.card = card;
   document.querySelectorAll('#review-workspace .review-cand').forEach((x) => {
     x.classList.toggle('active', x.dataset.card === card.id);
@@ -3589,11 +3607,13 @@ function renderReviewPick() {
 }
 
 function setFinishQty(k, n) {
+  REV.finishByHand = true;
   REV.qty[k] = Math.max(0, Math.min(999, n));
   renderReviewPick();
 }
 
 function pickSingleFinish(k) {
+  REV.finishByHand = true;
   Object.keys(REV.qty).forEach((f) => { REV.qty[f] = f === k ? 1 : 0; });
   renderReviewPick();
 }

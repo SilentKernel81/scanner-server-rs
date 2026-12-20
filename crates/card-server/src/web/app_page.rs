@@ -478,8 +478,8 @@ const APP_HTML: &str = r#"<!doctype html>
             <button id="btn-release" hidden>Release</button>
             <button class="sm" id="btn-st-rename" hidden title="Give this station a name of your own">Rename</button>
             <button class="sm danger" id="btn-st-forget" hidden title="Remove this station from the list (it must be off)">Forget</button>
-            <button class="primary" id="btn-capture">Capture</button>
-            <button id="btn-autocap">Auto-Capture: Off</button>
+            <button class="primary big" id="btn-capture">Capture</button>
+            <button class="big" id="btn-autocap">Auto-Capture: Off</button>
             <button class="sm" id="btn-rotate">Rotate 90&deg;</button>
             <button class="sm" id="btn-focus-lock">Lock Focus</button>
           </div>
