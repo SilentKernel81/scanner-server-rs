@@ -495,7 +495,7 @@ const APP_HTML: &str = r#"<!doctype html>
           <div class="video-box" id="video-box"><span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span></div>
 
           <details class="hw-details" id="hw-controls">
-            <summary>Camera, Focus, Dropper &amp; Scan Settings</summary>
+            <summary>Scan Settings &amp; Camera Area</summary>
 
             <div class="hw-section">
               <h4>Scan Destination &amp; Defaults</h4>
@@ -527,40 +527,13 @@ const APP_HTML: &str = r#"<!doctype html>
             </div>
 
             <div class="hw-section">
-              <h4>Camera Focus &amp; Detection Area</h4>
+              <h4>Camera Focus &amp; Card Area</h4>
               <div class="row">
                 <button class="sm" id="btn-focus-reset">Reset Autofocus</button>
                 <button class="sm" id="btn-lock-area" title="Lock detection box to the currently detected card">Lock Card Area</button>
                 <button class="sm" id="btn-unlock-area">Unlock Area</button>
-                <label class="muted" title="With the focus locked: every N captures, try one focus step and keep it when the card is clearly sharper; also checks the focus before the first card of each run. 0 = off">Focus check every <input type="number" id="inp-refocus-n" min="0" max="100" value="0" style="width:60px"> cards</label>
-                <button class="sm" id="btn-set-refocus">Apply</button>
               </div>
-              <div class="row" style="margin-top:0.45rem">
-                <label class="muted" title="With the focus locked: when the last 3 cards are all less sharp than this share of the cards before them, find the focus again (a full sweep, at most once a minute). 0 = off">Refocus when cards get blurrier than <input type="number" id="inp-refocus-drop" min="0" max="90" step="5" value="0" style="width:56px">% of before</label>
-                <button class="sm" id="btn-set-refocus-drop">Apply</button>
-              </div>
-            </div>
-
-            <div class="hw-section">
-              <h4>Scanning Behaviour (this station)</h4>
-              <div class="row">
-                <label class="chip-toggle" title="On: the station goes on to the next card as soon as one is sent. Off: each card waits until its answer is checked (Add / Skip in the review queue) before the dropper releases the next one"><input type="checkbox" id="chk-fast-scan"><span>Fast scan</span></label>
-                <label class="chip-toggle" title="A face-down card stops auto-capture (a stop sign at the end of a pile). Off: it is read like any other card"><input type="checkbox" id="chk-stop-back"><span>Stop at a card back</span></label>
-                <label class="chip-toggle" title="Every card lies the same way up under this camera: a card is never read as upside down (faster, and no upside-down mistakes)"><input type="checkbox" id="chk-same-way"><span>Cards all the same way up</span></label>
-                <label class="chip-toggle" title="Save the frames around doubtful moments (no card ready for 2 s, a card gone right after its capture) on the station, in data/debug_frames, and send each capture's whole frame with it (kept with the capture on the server)"><input type="checkbox" id="chk-debug-trace"><span>Debug trace</span></label>
-              </div>
-            </div>
-
-            <div class="hw-section">
-              <h4>Card Dropper (Feeder)</h4>
-              <div class="row" style="margin-bottom:0.45rem">
-                <label class="chip-toggle"><input type="checkbox" id="chk-dropper-en"><span>Dropper Enabled</span></label>
-                <button class="sm primary" id="btn-drop-test">Test Drop Card</button>
-                <button class="sm" id="btn-find-feeders">Find Feeders on LAN</button>
-                <button class="sm" id="btn-forget-feeder" title="Forget the paired feeder on this station (the feeder forgets the station on its own page)">Forget Feeder</button>
-                <span class="muted" id="dropper-status"></span>
-              </div>
-              <div id="feeders-list"></div>
+              <p class="muted" style="margin:0.45rem 0 0">This station's own settings (focus checks, scanning behaviour, the card dropper): <button type="button" class="sm ghost" id="lnk-station-settings">Sharing &amp; Stations &gt; Settings</button></p>
             </div>
           </details>
         </div>
@@ -643,6 +616,48 @@ const APP_HTML: &str = r#"<!doctype html>
           </div>
           <div id="tok-created" class="panel" style="background:var(--bg-deep);border-color:var(--accent)" hidden></div>
           <div id="tokens-list"></div>
+        </div>
+      </div>
+
+      <div class="panel" id="station-settings" style="margin-top:0.9rem" hidden>
+        <div class="row-between">
+          <h2 style="margin:0">Station Settings: <span id="ss-name"></span> <span class="pill muted" id="ss-online"></span></h2>
+          <button class="sm ghost" id="btn-ss-close">Close</button>
+        </div>
+        <p class="muted" id="ss-offline-note" style="margin:0.35rem 0 0" hidden>The station is offline: switches are kept and sent when it connects; focus checks, feeders and test drops need it online.</p>
+
+        <div class="hw-section">
+          <h4>Focus Checks</h4>
+          <div class="row">
+            <label class="muted" title="With the focus locked: every N captures, try one focus step and keep it when the card is clearly sharper; also checks the focus before the first card of each run. 0 = off">Focus check every <input type="number" id="inp-refocus-n" min="0" max="100" value="0" style="width:60px"> cards</label>
+            <button class="sm" id="btn-set-refocus">Apply</button>
+          </div>
+          <div class="row" style="margin-top:0.45rem">
+            <label class="muted" title="With the focus locked: when the last 3 cards are all less sharp than this share of the cards before them, find the focus again (a full sweep, at most once a minute). 0 = off">Refocus when cards get blurrier than <input type="number" id="inp-refocus-drop" min="0" max="90" step="5" value="0" style="width:56px">% of before</label>
+            <button class="sm" id="btn-set-refocus-drop">Apply</button>
+          </div>
+        </div>
+
+        <div class="hw-section">
+          <h4>Scanning Behaviour</h4>
+          <div class="row">
+            <label class="chip-toggle" title="On: the station goes on to the next card as soon as one is sent. Off: each card waits until its answer is checked (Add / Skip in the review queue) before the dropper releases the next one"><input type="checkbox" id="chk-fast-scan"><span>Fast scan</span></label>
+            <label class="chip-toggle" title="A face-down card stops auto-capture (a stop sign at the end of a pile). Off: it is read like any other card"><input type="checkbox" id="chk-stop-back"><span>Stop at a card back</span></label>
+            <label class="chip-toggle" title="Every card lies the same way up under this camera: a card is never read as upside down (faster, and no upside-down mistakes)"><input type="checkbox" id="chk-same-way"><span>Cards all the same way up</span></label>
+            <label class="chip-toggle" title="Save the frames around doubtful moments (no card ready for 2 s, a card gone right after its capture) on the station, in data/debug_frames, and send each capture's whole frame with it (kept with the capture on the server)"><input type="checkbox" id="chk-debug-trace"><span>Debug trace</span></label>
+          </div>
+        </div>
+
+        <div class="hw-section">
+          <h4>Card Dropper (Feeder)</h4>
+          <div class="row" style="margin-bottom:0.45rem">
+            <label class="chip-toggle"><input type="checkbox" id="chk-dropper-en"><span>Dropper Enabled</span></label>
+            <button class="sm primary" id="btn-drop-test">Test Drop Card</button>
+            <button class="sm" id="btn-find-feeders">Find Feeders on LAN</button>
+            <button class="sm" id="btn-forget-feeder" title="Forget the paired feeder on this station (the feeder forgets the station on its own page)">Forget Feeder</button>
+            <span class="muted" id="dropper-status"></span>
+          </div>
+          <div id="feeders-list"></div>
         </div>
       </div>
 

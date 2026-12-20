@@ -2432,6 +2432,24 @@ function updateStationControls() {
     $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
     $('btn-autocap').classList.toggle('primary', S.autoCapture);
   }
+  renderStationSettings();
+}
+
+/* A station's own settings (Sharing & Stations > Settings): focus checks, scanning behaviour,
+   the card dropper - for the station whose settings are open, not the one the Scanner page shows */
+function settingsStation() {
+  return (S.stations || []).find((s) => s.id === S.settingsStationId) || null;
+}
+function renderStationSettings() {
+  const panel = $('station-settings');
+  const st = settingsStation();
+  if (!st) { panel.hidden = true; return; }
+  panel.hidden = false;
+  $('ss-name').textContent = st.name || st.id;
+  $('ss-online').textContent = st.connected ? 'Online' : 'Offline';
+  $('ss-online').className = st.connected ? 'pill' : 'pill muted';
+  $('ss-offline-note').hidden = !!st.connected;
+  const liveState = st.live_state || {};
   // Station settings: what the server keeps for it first (a change is kept there at once; the
   // live state only catches up at the station's next report, and showed the old value meanwhile),
   // then the station's own value, then the default
@@ -2452,15 +2470,33 @@ function updateStationControls() {
   if (drop.error) parts.push(`Error: ${drop.error}`);
   $('dropper-status').textContent = parts.join(' · ');
 }
+function openStationSettings(id) {
+  if (S.settingsStationId !== id) $('feeders-list').innerHTML = '';
+  S.settingsStationId = id;
+  renderStationSettings();
+  $('station-settings').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+$('btn-ss-close').onclick = () => { S.settingsStationId = null; $('feeders-list').innerHTML = ''; renderStationSettings(); };
+$('lnk-station-settings').onclick = () => {
+  switchTab('sharing');
+  const st = (S.stations || []).find((x) => x.id === S.activeStationId);
+  if (st && canControlStation(st)) openStationSettings(st.id);
+};
+// After a change: both lists (the Scanner page's and Sharing & Stations') read again
+async function reloadStations() {
+  await loadStations();
+  if (S.activeTab === 'sharing') await loadStationList();
+  else renderStationSettings();
+}
 
 $('station-select').onchange = () => { S.activeStationId = $('station-select').value; updateStationControls(); startStream(S.activeStationId); };
 $('btn-claim').onclick = async () => { await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/claim`, { method: 'POST', body: JSON.stringify({}) }); toast('Station claimed'); loadStations(); };
 $('btn-release').onclick = async () => { await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/release`, { method: 'POST' }); toast('Station released'); loadStations(); };
 
-async function sendStationCmd(method, args = [], kwargs = {}) {
-  if (!S.activeStationId) { toast('No station selected', true); return null; }
+async function sendStationCmd(method, args = [], kwargs = {}, stationId = S.activeStationId) {
+  if (!stationId) { toast('No station selected', true); return null; }
   try {
-    const res = await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/command`, {
+    const res = await api(`/api/stations/${encodeURIComponent(stationId)}/command`, {
       method: 'POST',
       body: JSON.stringify({ method, args, kwargs }),
     });
@@ -2471,10 +2507,10 @@ async function sendStationCmd(method, args = [], kwargs = {}) {
   } catch (e) { toast(e.message, true); return null; }
 }
 
-async function sendStationSet(updates) {
-  if (!S.activeStationId) { toast('No station selected', true); return false; }
+async function sendStationSet(updates, stationId = S.activeStationId) {
+  if (!stationId) { toast('No station selected', true); return false; }
   try {
-    await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/set`, {
+    await api(`/api/stations/${encodeURIComponent(stationId)}/set`, {
       method: 'POST',
       body: JSON.stringify(updates),
     });
@@ -2549,20 +2585,22 @@ $('btn-unlock-area').onclick = async () => {
 };
 $('btn-set-refocus').onclick = async () => {
   const n = Math.max(0, Math.round(Number($('inp-refocus-n').value) || 0));
-  const r = await sendStationCmd('set_refocus_every', [n]);
+  const r = await sendStationCmd('set_refocus_every', [n], {}, S.settingsStationId);
+  if (r?.ok) reloadStations();
   if (r?.ok) toast(n ? `Focus check every ${n} cards (and before the first card of a run)` : 'Focus check while scanning: off');
 };
 $('btn-set-refocus-drop').onclick = async () => {
   const pct = Math.max(0, Math.round(Number($('inp-refocus-drop').value) || 0));
-  const r = await sendStationCmd('set_refocus_on_drop', [pct / 100]);
+  const r = await sendStationCmd('set_refocus_on_drop', [pct / 100], {}, S.settingsStationId);
+  if (r?.ok) reloadStations();
   if (r?.ok) toast(pct ? `Refocus when cards get blurrier than ${pct}% of before` : 'Refocus on blurry cards: off');
 };
 const stationSwitch = (id, key, on, off) => {
   $(id).onchange = async () => {
     const v = $(id).checked;
-    if (await sendStationSet({ [key]: v })) {
+    if (await sendStationSet({ [key]: v }, S.settingsStationId)) {
       toast(v ? on : off);
-      loadStations();
+      reloadStations();
     } else {
       $(id).checked = !v;
     }
@@ -2574,27 +2612,29 @@ stationSwitch('chk-stop-back', 'stop_at_card_back', 'A card back stops auto-capt
 stationSwitch('chk-same-way', 'cards_same_way', 'Cards read upright only', 'Cards read either way up');
 $('btn-forget-feeder').onclick = async () => {
   if (!confirm('Forget the paired feeder? The dropper is switched off; pair a feeder again to use it.')) return;
-  if (await sendStationSet({ dropper: { enabled: false, feeder: null, pair_key: null } })) {
+  if (await sendStationSet({ dropper: { enabled: false, feeder: null, pair_key: null } }, S.settingsStationId)) {
     toast('Feeder forgotten');
-    loadStations();
+    reloadStations();
   }
 };
 $('chk-dropper-en').onchange = async () => {
-  const st = S.stations.find((s) => s.id === S.activeStationId);
+  const st = settingsStation();
   const cur = (st?.settings?.dropper && typeof st.settings.dropper === 'object') ? { ...st.settings.dropper } : {};
   cur.enabled = $('chk-dropper-en').checked;
-  if (await sendStationSet({ dropper: cur })) {
+  if (await sendStationSet({ dropper: cur }, S.settingsStationId)) {
     toast(`Card dropper ${cur.enabled ? 'enabled' : 'disabled'}`);
-    loadStations();
+  } else {
+    $('chk-dropper-en').checked = !cur.enabled;
   }
+  reloadStations();
 };
 $('btn-drop-test').onclick = async () => {
-  const r = await sendStationCmd('drop_card');
+  const r = await sendStationCmd('drop_card', [], {}, S.settingsStationId);
   if (r?.ok) toast(`Dropped card (pulse #${r.result})`);
 };
 $('btn-find-feeders').onclick = async () => {
   $('feeders-list').innerHTML = '<div class="muted">Searching LAN for feeders...</div>';
-  const r = await sendStationCmd('find_feeders');
+  const r = await sendStationCmd('find_feeders', [], {}, S.settingsStationId);
   const list = Array.isArray(r?.result) ? r.result : [];
   if (!list.length) { $('feeders-list').innerHTML = '<div class="muted">No network card feeders found on LAN.</div>'; return; }
   // Pairing takes the feeder's own key (the one set on its Wi-Fi page), passed through the station
@@ -2615,17 +2655,18 @@ $('btn-find-feeders').onclick = async () => {
       if (!key) { toast("Type the feeder's key first", true); $('feeder-config-key').focus(); return; }
       btn.disabled = true;
       try {
-        const pr = await sendStationCmd('pair_feeder', [btn.dataset.pairIp, key]);
+        const stationId = S.settingsStationId;
+        const pr = await sendStationCmd('pair_feeder', [btn.dataset.pairIp, key], {}, stationId);
         // The feeder and the key it took come from the station's answer (never made up here)
         const paired = pr?.ok ? pr.result : null;
         if (!paired?.feeder || !paired?.pair_key) return;
-        const st = S.stations.find((s) => s.id === S.activeStationId);
+        const st = (S.stations || []).find((s) => s.id === stationId);
         const cur = (st?.settings?.dropper && typeof st.settings.dropper === 'object') ? { ...st.settings.dropper } : {};
-        if (await sendStationSet({ dropper: { ...cur, enabled: true, feeder: paired.feeder, pair_key: paired.pair_key } })) {
+        if (await sendStationSet({ dropper: { ...cur, enabled: true, feeder: paired.feeder, pair_key: paired.pair_key } }, stationId)) {
           $('feeder-config-key').value = '';
           $('feeders-list').innerHTML = '';
           toast(`Paired with ${paired.feeder.name || paired.feeder.ip}`);
-          loadStations();
+          reloadStations();
         }
       } finally {
         btn.disabled = false;
@@ -3798,11 +3839,21 @@ function stationSetupUrl(st) {
   return `http://${host.includes(':') ? `[${host}]` : host}:${st.setup_port}/`;
 }
 
+// Who may change a station's settings (as the server's can_control_station): an admin, the
+// owner of a personal station, whoever uses a shared one
+function canControlStation(st) {
+  if (S.user?.role === 'admin') return true;
+  return st.owner_user_id ? st.owner_user_id === S.user?.id : st.active_user_id === S.user?.id;
+}
+
 async function loadStationList() {
   const el = $('stations-list');
   try {
     const res = await api('/api/stations');
     const list = res.stations || [];
+    S.stations = list;
+    if (S.settingsStationId && !list.find((s) => s.id === S.settingsStationId)) S.settingsStationId = null;
+    renderStationSettings();
     if (!list.length) { el.innerHTML = '<div class="muted">No station has connected yet: pair one with a token below.</div>'; return; }
     el.innerHTML = list.map((st) => {
       const url = stationSetupUrl(st);
@@ -3815,10 +3866,17 @@ async function loadStationList() {
           <span class="pill ${st.connected ? '' : 'muted'}">${st.connected ? 'Online' : 'Offline'}</span>
           ${where ? `<div class="muted" style="font-size:0.75rem">${where}</div>` : ''}
         </div>
+        <div class="row" style="gap:0.35rem">
+        ${canControlStation(st) ? `<button class="sm${S.settingsStationId === st.id ? ' primary' : ''}" data-st-settings="${esc(st.id)}" title="Focus checks, scanning behaviour and the card dropper of this station">Settings</button>`
+    : `<span class="muted" style="font-size:0.78rem" title="A shared station's settings are changed by whoever uses it (Use Station on the Scanner page), or an admin">Settings: claim it first</span>`}
         ${url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener" title="The station's own page: camera, resolution and the crop around the card">Camera settings</a>`
-    : `<span class="muted" style="font-size:0.78rem">${st.connected ? 'No setup page' : 'Settings when online'}</span>`}
+    : `<span class="muted" style="font-size:0.78rem">${st.connected ? 'No setup page' : 'Camera settings when online'}</span>`}
+        </div>
       </div>`;
     }).join('');
+    el.querySelectorAll('[data-st-settings]').forEach((b) => {
+      b.onclick = () => { openStationSettings(b.dataset.stSettings); loadStationList(); };
+    });
   } catch (e) { el.innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
 }
 

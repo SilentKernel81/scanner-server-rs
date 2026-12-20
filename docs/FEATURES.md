@@ -42,10 +42,16 @@ The program has two parts: **camera stations** (find and capture the card) and *
   stays blurry. *Unit tests; live on the C200.*
 - **A card back stops the camera** (per station, on by default): a card face down at the end of
   a stack ends the run; the back is not added. *Tests; never with a real card back on camera.*
-- **A Wi-Fi card feeder** (the card-dropper project): found on the network, paired once, one
-  numbered request per card, waiting for focus checks. *Its settings' validation is tested; the
-  pairing and the requests are code only (no stand-in feeder test); never with the real
-  feeder.*
+- **A Wi-Fi card feeder** (the card-dropper project): found on the network, paired once with
+  the feeder's own key (the one set on its Wi-Fi page), one numbered request per card, waiting
+  for focus checks. *Its settings' validation is tested; pairing and a test drop live with a
+  stand-in feeder (the firmware's key checks); never with the real feeder.*
+- **A station's settings** are in **Sharing & Stations > Stations > Settings** (for an admin,
+  the owner of a personal station, whoever uses a shared one): focus checks, fast scan, stop at
+  a card back, cards the same way up, debug trace, the card dropper. The Scanner page keeps what
+  is the account's (where scans go, the default location and condition, the chime, the
+  double-scan guard, photo keeping) and what needs the live picture (Reset Autofocus, Lock /
+  Unlock Card Area). *Live (headless page, a test station).*
 - **Nothing is lost on the way:** captures wait on disk while the server is away and are sent
   later (*live; the station's outbox has no test*); a capture sent twice is one card (the server
   keeps a record per capture; *tests*).
