@@ -132,11 +132,27 @@ pub fn init(dir: &Path, program: &str, files: &[(&str, LevelFilter)]) -> Option<
     written
 }
 
+thread_local! {
+    static EXPECTED_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, catching a panic it is known to raise (a library's on input it does not know): that
+/// one is no crash - not written to the crash log nor printed; `Err` when it panicked.
+pub fn catch_expected_panic<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    EXPECTED_PANIC.with(|e| e.set(true));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    EXPECTED_PANIC.with(|e| e.set(false));
+    r
+}
+
 /// From now on a panic is also written to `path` (appended: the earlier crashes stay), then
 /// handled as before (printed, the thread or process ends).
 pub fn install_crash_log(path: PathBuf) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if EXPECTED_PANIC.with(|e| e.get()) {
+            return;
+        }
         let thread = std::thread::current();
         let report = crash_report(thread.name().unwrap_or("unnamed"), &info.to_string(), &std::backtrace::Backtrace::force_capture().to_string());
         let _ = write_crash(&path, &report);
@@ -201,6 +217,9 @@ mod tests {
     fn a_panic_is_written_to_the_crash_log() {
         if let Ok(path) = std::env::var("CARD_LOG_CRASH_CHILD") {
             install_crash_log(PathBuf::from(path));
+            // A panic caught on purpose is no crash: not in the log
+            assert!(catch_expected_panic(|| panic!("an expected panic")).is_err());
+            assert_eq!(catch_expected_panic(|| 7).unwrap(), 7);
             panic!("planted panic for the crash log");
         }
         let d = dir();
@@ -214,6 +233,8 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("planted panic for the crash log"), "{text}");
         assert!(text.contains("src/lib.rs"), "where it happened: {text}");
+        assert!(!text.contains("an expected panic"), "a caught one is not a crash: {text}");
+        assert_eq!(text.matches("==== ").count(), 1);
         fs::remove_dir_all(&d).unwrap();
     }
 
