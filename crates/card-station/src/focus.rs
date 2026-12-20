@@ -189,18 +189,24 @@ impl FocusRuns {
         self.out_of_focus_since = None;
     }
 
-    /// The first card of a run is ready: `true` when the check runs first (the capture waits;
-    /// the card settles again after it). Asked once per run. Not with the probe off
-    /// (`refocus_every` 0), nor right after a sweep.
-    pub fn first_card_check(&mut self, ctx: &FocusContext, now: Instant) -> bool {
-        if !std::mem::take(&mut self.check_due) {
-            return false;
+    /// The first card of a run is ready: the focus job that runs first, if any (the capture waits;
+    /// the card settles again after it). Asked once per run.
+    /// - No focus locked on a camera that can be focused: a sweep on this card, which locks the
+    ///   sharpest position and keeps it (else the run scans on continuous autofocus, which hunts on
+    ///   every new card and leaves some blurred - and no check below ever runs);
+    /// - locked: the check, but not with the probe off (`refocus_every` 0), nor right after a sweep.
+    pub fn first_card_check(&mut self, ctx: &FocusContext, now: Instant) -> Option<FocusJob> {
+        if !std::mem::take(&mut self.check_due) || ctx.busy {
+            return None;
+        }
+        if ctx.locked.is_none() && ctx.range.is_some() {
+            return Some(FocusJob::Sweep("no focus locked: first card of the run"));
         }
         if ctx.refocus_every <= 0 || !ctx.lens_settable() || since(self.last_sweep, now) < Duration::from_secs(30) {
-            return false;
+            return None;
         }
         self.captures_since_focus = 0; // the check counts as the run's first probe
-        true
+        Some(FocusJob::Check)
     }
 
     /// After a capture of a card (its sharpness, measured as the sweep measures): the job due, if any.
@@ -347,8 +353,8 @@ mod tests {
         let now = Instant::now();
         let mut runs = FocusRuns::default();
         runs.scanning(true);
-        assert!(runs.first_card_check(&ctx(), now));
-        assert!(!runs.first_card_check(&ctx(), now), "once per run");
+        assert_eq!(runs.first_card_check(&ctx(), now), Some(FocusJob::Check));
+        assert_eq!(runs.first_card_check(&ctx(), now), None, "once per run");
         let jobs: Vec<_> = (0..10).map(|_| runs.captured(Some(1000.0), &ctx(), now)).collect();
         assert_eq!(jobs.iter().filter(|j| **j == Some(FocusJob::Probe)).count(), 2);
         assert_eq!(jobs[4], Some(FocusJob::Probe));
@@ -357,7 +363,7 @@ mod tests {
         off.refocus_every = 0;
         let mut runs = FocusRuns::default();
         runs.scanning(true);
-        assert!(!runs.first_card_check(&off, now));
+        assert_eq!(runs.first_card_check(&off, now), None);
         assert!((0..10).all(|_| runs.captured(Some(1000.0), &off, now).is_none()));
         let mut unlocked = ctx();
         unlocked.locked = None;
@@ -366,7 +372,36 @@ mod tests {
         let mut runs = FocusRuns::default();
         runs.swept(now);
         runs.scanning(true);
-        assert!(!runs.first_card_check(&ctx(), now + Duration::from_secs(5)));
+        assert_eq!(runs.first_card_check(&ctx(), now + Duration::from_secs(5)), None);
+    }
+
+    #[test]
+    fn a_run_without_a_focus_lock_sweeps_on_its_first_card() {
+        let now = Instant::now();
+        let mut unlocked = ctx();
+        unlocked.locked = None;
+        unlocked.refocus_every = 0; // also with the checks off
+        let mut runs = FocusRuns::default();
+        runs.scanning(true);
+        assert!(matches!(runs.first_card_check(&unlocked, now), Some(FocusJob::Sweep(_))));
+        assert_eq!(runs.first_card_check(&unlocked, now), None, "once per run");
+        // The next run sweeps again only while still unlocked (the sweep found nothing)
+        runs.scanning(true);
+        assert!(matches!(runs.first_card_check(&unlocked, now), Some(FocusJob::Sweep(_))));
+        runs.scanning(true);
+        let mut locked = ctx();
+        locked.refocus_every = 0;
+        assert_eq!(runs.first_card_check(&locked, now), None);
+        // A camera without focus control: nothing to sweep
+        let mut fixed = unlocked;
+        fixed.range = None;
+        runs.scanning(true);
+        assert_eq!(runs.first_card_check(&fixed, now), None);
+        // Not while a focus job runs
+        let mut busy = unlocked;
+        busy.busy = true;
+        runs.scanning(true);
+        assert_eq!(runs.first_card_check(&busy, now), None);
     }
 
     #[test]

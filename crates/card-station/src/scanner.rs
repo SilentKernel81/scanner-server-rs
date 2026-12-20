@@ -839,10 +839,11 @@ impl SharedScanner {
                         && delay_ok
                     {
                         let ctx = st.focus_context();
-                        if st.focus.first_card_check(&ctx, now) {
-                            // The first card of a run: the lens is checked first; nothing is marked
-                            // captured, so the card settles again after it and is captured sharp
-                            st.pending_focus_job = Some(FocusJob::Check);
+                        if let Some(job) = st.focus.first_card_check(&ctx, now) {
+                            // The first card of a run: the lens is checked (or, with no focus
+                            // locked, found and locked) first; nothing is marked captured, so the
+                            // card settles again after it and is captured sharp
+                            st.pending_focus_job = Some(job);
                             st.stable_frames = 0;
                         } else {
                             st.capture_pending = true;
