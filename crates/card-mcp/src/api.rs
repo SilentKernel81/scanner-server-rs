@@ -114,6 +114,24 @@ impl ScannerApi {
         Self::decode(resp).await
     }
 
+    /// Uploads files as one multipart form, each in a field named `field` (file name, bytes).
+    pub async fn post_files(&self, path: &str, field: &str, files: Vec<(String, Vec<u8>)>) -> Result<Value, ApiError> {
+        let mut form = reqwest::multipart::Form::new();
+        for (name, bytes) in files {
+            let part = reqwest::multipart::Part::bytes(bytes)
+                .file_name(name)
+                .mime_str("application/json")
+                .map_err(|e| ApiError { status: None, message: format!("Upload failed: {e}") })?;
+            form = form.part(field.to_string(), part);
+        }
+        let req = self.apply_auth(self.client.post(self.url(path)).multipart(form));
+        let resp = req.send().await.map_err(|e| ApiError {
+            status: None,
+            message: format!("Could not reach {}: {e}", self.base_url),
+        })?;
+        Self::decode(resp).await
+    }
+
     pub async fn patch_json(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
         let req = self.apply_auth(self.client.patch(self.url(path)).json(body));
         let resp = req.send().await.map_err(|e| ApiError {

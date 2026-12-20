@@ -2,7 +2,7 @@
 //! Supports `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call`.
 
 use crate::api::ScannerApi;
-use crate::tools;
+use crate::tools::{self, Access};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -10,7 +10,7 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub async fn handle_message(
     api: &ScannerApi,
-    allow_deck_writes: bool,
+    access: &Access,
     msg: &Value,
 ) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
@@ -35,7 +35,7 @@ pub async fn handle_message(
                     "name": "card-mcp",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": tools::instructions(allow_deck_writes)
+                "instructions": tools::instructions(access)
             }
         }),
         "ping" => json!({
@@ -47,7 +47,7 @@ pub async fn handle_message(
             "jsonrpc": "2.0",
             "id": id,
             "result": {
-                "tools": tools::tool_definitions(allow_deck_writes)
+                "tools": tools::tool_definitions(access)
             }
         }),
         "tools/call" => {
@@ -62,7 +62,7 @@ pub async fn handle_message(
                 .cloned()
                 .unwrap_or_default();
 
-            match tools::dispatch_tool(api, allow_deck_writes, tool_name, &args).await {
+            match tools::dispatch_tool(api, access, tool_name, &args).await {
                 Ok(result) => {
                     let text = serde_json::to_string_pretty(&result)
                         .unwrap_or_else(|_| result.to_string());
@@ -101,7 +101,7 @@ pub async fn handle_message(
 
 pub async fn run_stdio<R, W>(
     api: ScannerApi,
-    allow_deck_writes: bool,
+    access: impl Into<Access>,
     mut reader: R,
     mut writer: W,
 ) -> std::io::Result<()>
@@ -109,6 +109,7 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let access: Access = access.into();
     let mut line = String::new();
     loop {
         line.clear();
@@ -135,7 +136,7 @@ where
                 continue;
             }
         };
-        if let Some(resp) = handle_message(&api, allow_deck_writes, &parsed).await {
+        if let Some(resp) = handle_message(&api, &access, &parsed).await {
             let out = serde_json::to_string(&resp).unwrap_or_default();
             writer.write_all(out.as_bytes()).await?;
             writer.write_all(b"\n").await?;

@@ -22,6 +22,15 @@ struct Cli {
     #[arg(long, env = "CARD_SCANNER_DECK_WRITES", default_value_t = false)]
     allow_deck_writes: bool,
 
+    /// Enable import_arena: replace the MTG Arena collection (never the paper one) with
+    /// mtga-export's files. Needs a token with edits enabled.
+    #[arg(long, env = "CARD_SCANNER_ARENA_IMPORT", default_value_t = false)]
+    allow_arena_import: bool,
+
+    /// mtga-export's folder (default: $MTGA_EXPORT_DIR, else ~/Work/mtga/collection)
+    #[arg(long)]
+    arena_folder: Option<std::path::PathBuf>,
+
     /// Verify server connectivity & token authentication, print decks, and exit.
     #[arg(long, default_value_t = false)]
     check: bool,
@@ -90,7 +99,16 @@ async fn main() {
 
     let stdin = BufReader::new(tokio::io::stdin());
     let stdout = tokio::io::stdout();
-    if let Err(e) = protocol::run_stdio(api, cli.allow_deck_writes, stdin, stdout).await {
+    if let Err(e) = protocol::run_stdio(
+        api,
+        tools::Access {
+            deck_writes: cli.allow_deck_writes,
+            arena_import: cli.allow_arena_import,
+            arena_folder: cli.arena_folder.clone(),
+        },
+        stdin,
+        stdout,
+    ).await {
         eprintln!("card-mcp stdio error: {e}");
         std::process::exit(1);
     }

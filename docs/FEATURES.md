@@ -143,7 +143,10 @@ The program has two parts: **camera stations** (find and capture the card) and *
   and Archidekt; other people's collections import each format by name. *Tests (round trips,
   every format for other collections); never a real ManaBox or Archidekt file.*
 - **MTG Arena collection** from an exporter's files, kept beside the paper one, with wildcards.
-  *Tests.*
+  An export with no cards, or none the card data knows, is refused (it would empty the Arena
+  collection). A real export (2,577 entries) imports in about a second; it took over a minute
+  when each printing was looked up without the card table's index. *Tests; live with a real
+  export on a copy of the card data.*
 - **Backups:** each person's (automatic only when something changed, on demand, downloaded,
   uploaded, restored; a restore first backs up what is there), and the admin's **server
   backup** (every account, collection, photo and the picture index in one zip, restored with
@@ -176,8 +179,14 @@ The program has two parts: **camera stations** (find and capture the card) and *
   (`deck_search`, two users).*
 - **An MCP server** (`card-mcp`) lets an AI assistant read decks and collections, check a deck,
   search cards (the deck search above), suggest cards, rank commanders or precons by what is
-  owned and, with `--allow-deck-writes`, create and change decks (never delete). Every legacy
-  tool input is taken. *Tests (`card-mcp`, a stand-in server and stand-in EDHREC).*
+  owned and, with `--allow-deck-writes`, create and change decks (never delete). With
+  `--allow-arena-import`, `import_arena` refreshes the **MTG Arena collection** (never the paper
+  one) from mtga-export's `mtga_collection.json` in its folder (`--arena-folder`, else
+  `$MTGA_EXPORT_DIR`, else `~/Work/mtga/collection`; only that file name is read):
+  first a comparison with what is imported now, changing nothing; the import only with
+  `confirm=true`; an older export only with `allow_older=true`; the Arena decks too only with
+  `with_decks=true` (each Arena deck replaced, one made here too, named in the comparison). It
+  needs a token with edits enabled. Every legacy tool input is taken. *Tests (`card-mcp`, a stand-in server and stand-in EDHREC).*
 
 ## 6. Trades and other people's collections
 

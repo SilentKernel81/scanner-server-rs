@@ -6,6 +6,35 @@
 use crate::api::{ApiError, ScannerApi};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// What this card-mcp may change: decks (`--allow-deck-writes`), the MTG Arena collection
+/// (`--allow-arena-import`, from the exporter's files in `arena_folder`). Never the paper collection.
+#[derive(Debug, Clone, Default)]
+pub struct Access {
+    pub deck_writes: bool,
+    pub arena_import: bool,
+    /// Where mtga-export writes its files; None: $MTGA_EXPORT_DIR, or the exporter's own default
+    pub arena_folder: Option<PathBuf>,
+}
+
+impl From<bool> for Access {
+    fn from(deck_writes: bool) -> Self {
+        Access { deck_writes, ..Access::default() }
+    }
+}
+
+/// mtga-export's output folder: $MTGA_EXPORT_DIR, else its default ~/Work/mtga/collection
+pub fn default_arena_folder() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("MTGA_EXPORT_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Work").join("mtga").join("collection"))
+}
+
+const ARENA_COLLECTION_FILE: &str = "mtga_collection.json";
+const ARENA_DECKS_FILE: &str = "mtga_decks.json";
+const ARENA_FILE_MAX: u64 = 20 * 1024 * 1024;
 
 const COMMANDER_FORMATS: &[&str] = &[
     "commander",
@@ -72,12 +101,19 @@ async fn with_currency(api: &ScannerApi, mut answer: Value) -> Value {
     answer
 }
 
-pub fn instructions(allow_deck_writes: bool) -> String {
-    let deck_clause = if allow_deck_writes {
+pub fn instructions(access: &Access) -> String {
+    let deck_clause = if access.deck_writes {
         "- You CAN change decks: create_deck, change_deck, rename_deck (never delete one; nothing else can be changed). \
          Show the user the change and get their yes first — run propose_deck_changes before a write."
     } else {
         "- You cannot change the decks either: tell the user to make changes on the Decks page."
+    };
+    let arena_clause = if access.arena_import {
+        "- You CAN refresh the user's MTG Arena collection from their exporter's files (mtga-export): import_arena. \
+         It replaces the whole Arena collection (never the paper one). Call it first without confirm to see what \
+         would change, show that to the user, and only with their yes call it again with confirm=true."
+    } else {
+        "- You cannot import the MTG Arena collection: the user imports it on the Collection page (Import from Arena)."
     };
     format!(
         "You can look at the user's Magic: The Gathering decks and card collection (kept by their card scanner) \
@@ -89,12 +125,13 @@ pub fn instructions(allow_deck_writes: bool) -> String {
          - propose_deck_changes checks a change (legality, color identity, copy limits, owned copies) without mutating anything.\n\
          - Every price is in the currency named in 'prices_in' (USD or EUR); 'unknown' means do not guess a currency.\n\
          - For MTG Arena (kind='arena' / collection='arena'), missing cards cost wildcards of their rarity, never money.\n\
-         - You cannot change the user's card collection.\n\
+         - You cannot change the user's paper card collection.\n\
+         {arena_clause}\n\
          {deck_clause}"
     )
 }
 
-pub fn tool_definitions(allow_deck_writes: bool) -> Vec<Value> {
+pub fn tool_definitions(access: &Access) -> Vec<Value> {
     let ro = json!({ "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false });
     let wr_add = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false });
     let wr_mod = json!({ "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false });
@@ -295,7 +332,24 @@ pub fn tool_definitions(allow_deck_writes: bool) -> Vec<Value> {
         }),
     ];
 
-    if allow_deck_writes {
+    if access.arena_import {
+        tools.push(json!({
+            "name": "import_arena",
+            "description": "WRITES, MTG Arena only: replace the user's MTG Arena collection (cards, wildcards, gold, gems) with the latest export of their exporter, mtga-export (mtga_collection.json in its folder). The paper collection and paper decks are never touched. Without confirm=true nothing changes: the answer compares the file with what is imported now (export dates, cards, wildcards). Show that to the user and get their yes, then call again with confirm=true. An export older than the one imported now is refused unless allow_older=true. with_decks=true also replaces EVERY Arena deck with the export's decks (mtga_decks.json), including Arena decks made here: name those to the user first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "folder": { "type": "string", "description": "The exporter's folder; default: where mtga-export writes" },
+                    "with_decks": { "type": "boolean", "description": "Also replace every Arena deck with the export's (default false)" },
+                    "confirm": { "type": "boolean", "description": "true: import (after the user's yes); false or missing: only compare" },
+                    "allow_older": { "type": "boolean" }
+                }
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+        }));
+    }
+
+    if access.deck_writes {
         tools.push(json!({
             "name": "create_deck",
             "description": "WRITES: Create a new deck and populate its cards. Refused if there are legality issues unless allow_problems=true.",
@@ -381,10 +435,11 @@ pub fn tool_definitions(allow_deck_writes: bool) -> Vec<Value> {
 
 pub async fn dispatch_tool(
     api: &ScannerApi,
-    allow_deck_writes: bool,
+    access: &Access,
     name: &str,
     args: &Map<String, Value>,
 ) -> Result<Value, ApiError> {
+    let allow_deck_writes = access.deck_writes;
     let raw = match name {
         "list_decks" => json!({ "decks": list_decks(api).await? }),
         "get_deck" => {
@@ -449,6 +504,13 @@ pub async fn dispatch_tool(
             collection_summary(api, col).await?
         }
         "find_spare_cards" => find_spare_cards(api, args).await?,
+        // no prices in it: no prices_in
+        "import_arena" if access.arena_import => return import_arena(api, access, args).await,
+        "import_arena" => {
+            return Err(err(
+                "Importing the Arena collection is off: restart card-mcp with --allow-arena-import",
+            ));
+        }
         "create_deck" if allow_deck_writes => create_deck(api, args).await?,
         "change_deck" if allow_deck_writes => change_deck(api, args).await?,
         "rename_deck" if allow_deck_writes => rename_deck(api, args).await?,
@@ -1559,4 +1621,147 @@ async fn rename_deck(api: &ScannerApi, args: &Map<String, Value>) -> Result<Valu
         "changed": true,
         "deck": resp["deck"],
     }))
+}
+
+/// One of the exporter's files, read from its folder by its own name only (never another
+/// path an agent names), at most 20 MB, a JSON object
+fn read_arena_file(folder: &Path, file: &str) -> Result<(Vec<u8>, Value), ApiError> {
+    let path = folder.join(file);
+    let meta = std::fs::metadata(&path)
+        .map_err(|_| err(format!("No {file} in {}: run mtga-export first, or name its folder", folder.display())))?;
+    if !meta.is_file() {
+        return Err(err(format!("{} is not a file", path.display())));
+    }
+    if meta.len() > ARENA_FILE_MAX {
+        return Err(err(format!("{} is over 20 MB", path.display())));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| err(format!("Could not read {}: {e}", path.display())))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let parsed: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| err(format!("{} is not an Arena export: {e}", path.display())))?;
+    if !parsed.is_object() {
+        return Err(err(format!("{} is not an Arena export", path.display())));
+    }
+    Ok((bytes, parsed))
+}
+
+async fn import_arena(api: &ScannerApi, access: &Access, args: &Map<String, Value>) -> Result<Value, ApiError> {
+    let folder = args
+        .get("folder")
+        .and_then(Value::as_str)
+        .filter(|f| !f.trim().is_empty())
+        .map(|f| {
+            // ~ for the home folder, as a person would write it
+            match (f.strip_prefix("~/"), std::env::var_os("HOME")) {
+                (Some(rest), Some(h)) => PathBuf::from(h).join(rest),
+                _ => PathBuf::from(f),
+            }
+        })
+        .or_else(|| access.arena_folder.clone())
+        .or_else(default_arena_folder)
+        .ok_or_else(|| err("No folder: name the exporter's folder"))?;
+    let with_decks = args.get("with_decks").and_then(Value::as_bool).unwrap_or(false);
+    let confirm = args.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+    let allow_older = args.get("allow_older").and_then(Value::as_bool).unwrap_or(false);
+
+    let (col_bytes, col) = read_arena_file(&folder, ARENA_COLLECTION_FILE)?;
+    let cards = col.get("cards").and_then(Value::as_array).ok_or_else(|| {
+        err(format!("{} has no card list: not mtga-export's collection file", folder.join(ARENA_COLLECTION_FILE).display()))
+    })?;
+    // as the server counts them: a rebalanced (A-) card is Arena's other version, not imported
+    let counted: Vec<(&str, i64)> = cards
+        .iter()
+        .filter(|c| c.get("rebalanced").and_then(Value::as_bool) != Some(true))
+        .filter_map(|c| Some((c.get("name")?.as_str()?, c.get("count").and_then(Value::as_i64).unwrap_or(0))))
+        .filter(|(name, n)| *n > 0 && !name.starts_with("A-"))
+        .collect();
+    if counted.is_empty() {
+        return Err(err("The Arena collection file lists no cards: not imported (did the exporter read the game?)"));
+    }
+    let inv = col.get("inventory").cloned().unwrap_or(Value::Null);
+    let num = |k: &str| inv.get(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0);
+    let exported = col.get("export_date").and_then(Value::as_str).unwrap_or("").to_string();
+    let in_file = json!({
+        "file": folder.join(ARENA_COLLECTION_FILE).display().to_string(),
+        "exported": exported,
+        "cards": counted.iter().map(|(_, n)| n).sum::<i64>(),
+        "entries": counted.len(),
+        "wildcards": { "common": num("WildCardCommons"), "uncommon": num("WildCardUnCommons"), "rare": num("WildCardRares"), "mythic": num("WildCardMythics") },
+        "gold": num("Gold"),
+        "gems": num("Gems"),
+    });
+
+    let mut files = vec![(ARENA_COLLECTION_FILE.to_string(), col_bytes)];
+    let mut decks_part = Value::Null;
+    if with_decks {
+        let (bytes, decks) = read_arena_file(&folder, ARENA_DECKS_FILE)?;
+        let list = decks.get("decks").and_then(Value::as_array).ok_or_else(|| {
+            err(format!("{} has no deck list: not mtga-export's decks file", folder.join(ARENA_DECKS_FILE).display()))
+        })?;
+        let now_arena: Vec<Value> = list_decks(api)
+            .await?
+            .into_iter()
+            .filter(|d| d["kind"] == "arena")
+            .map(|d| json!({ "id": d["id"], "name": d["name"], "format": d["format"] }))
+            .collect();
+        decks_part = json!({
+            "file": folder.join(ARENA_DECKS_FILE).display().to_string(),
+            "in_file": list.iter().map(|d| json!({ "name": d["name"], "format": d["format"] })).collect::<Vec<_>>(),
+            "arena_decks_replaced": now_arena,
+        });
+        files.push((ARENA_DECKS_FILE.to_string(), bytes));
+    }
+
+    let now = api.get("/api/arena").await?.get("arena").cloned().unwrap_or(Value::Null);
+    let now_exported = now.get("exported").and_then(Value::as_str).unwrap_or("");
+    let older = !now_exported.is_empty() && !exported.is_empty() && exported.as_str() < now_exported;
+    let same = !now_exported.is_empty() && exported == now_exported;
+    let now_part = json!({
+        "imported": now["imported"],
+        "exported": now["exported"],
+        "cards": now["cards"],
+        "entries": now["entries"],
+        "wildcards": now["wildcards"],
+        "gold": now["gold"],
+        "gems": now["gems"],
+    });
+
+    if !confirm {
+        let mut out = json!({
+            "preview": true,
+            "changed": false,
+            "now": now_part,
+            "export": in_file,
+            "older_than_now": older,
+            "same_export_as_now": same,
+            "next": "Nothing was changed. Show this to the user; only with their yes call import_arena again with confirm=true.",
+        });
+        if with_decks {
+            out["decks"] = decks_part;
+        }
+        return Ok(out);
+    }
+    if older && !allow_older {
+        return Err(err(format!(
+            "The export ({exported}) is older than the one imported now ({now_exported}): not imported. With the user's yes, allow_older=true"
+        )));
+    }
+
+    let res = api.post_files("/api/arena/import", "files", files).await?;
+    let r = res.get("result").cloned().unwrap_or(Value::Null);
+    let mut out = json!({
+        "changed": true,
+        "before": now_part,
+        "after": r["arena"],
+        "by_printing": r["by_printing"],
+        "by_name": r["by_name"],
+        "rebalanced_skipped": r["rebalanced_skipped"],
+        "unknown_count": r["unknown_count"],
+        "unknown": r["unknown"],
+    });
+    if with_decks {
+        out["decks_imported"] = r["decks_imported"].clone();
+        out["decks_replaced"] = decks_part["arena_decks_replaced"].clone();
+    }
+    Ok(out)
 }

@@ -288,10 +288,13 @@ impl CardsDb {
         conn.query_row(
             &format!(
                 "SELECT {cols} FROM cards
-                 WHERE LOWER(set_code) = ?1 AND (LOWER(collector_number) = LOWER(?2) OR LOWER(collector_number) = LOWER(?3))
+                 WHERE set_code IN (?1, ?4) AND (LOWER(collector_number) = LOWER(?2) OR LOWER(collector_number) = LOWER(?3))
                  LIMIT 1"
             ),
-            params![sc, cn, cn_stripped],
+            // set_code as written (Scryfall's are lower case), never LOWER(set_code): that kept
+            // the (set_code, collector_number) index from being used, a whole-table read for
+            // each card (an Arena import of 2,577 cards took over a minute)
+            params![sc, cn, cn_stripped, sc.to_ascii_uppercase()],
             row_to_card,
         )
         .optional()
@@ -580,7 +583,8 @@ impl CardsDb {
         for chunk in unique.chunks(400) {
             let placeholders = vec!["?"; chunk.len()].join(",");
             let sql = format!(
-                "SELECT {cols} FROM cards WHERE LOWER(name) IN ({placeholders})
+                // NOCASE as LOWER (both ASCII only), but the name index is used
+                "SELECT {cols} FROM cards WHERE name COLLATE NOCASE IN ({placeholders})
                  ORDER BY CASE WHEN COALESCE(image_uri,'') != '' THEN 0 ELSE 1 END, released_at DESC"
             );
             if let Ok(mut stmt) = conn.prepare(&sql) {

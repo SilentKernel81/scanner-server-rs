@@ -68,7 +68,7 @@ fn seed_catalog(data_dir: &Path) {
     .unwrap();
 }
 
-async fn run_mcp_session(api: ScannerApi, allow_writes: bool, requests: &[Value]) -> Vec<Value> {
+async fn run_mcp_session(api: ScannerApi, allow_writes: impl Into<card_mcp::tools::Access>, requests: &[Value]) -> Vec<Value> {
     let mut input = String::new();
     for r in requests {
         input.push_str(&r.to_string());
@@ -523,5 +523,244 @@ async fn mcp_card_search_and_commanders() {
 
     srv.abort();
     site_srv.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The paper side of a user's collection.db: inventory rows, and the paper decks with their cards
+fn paper_snapshot(db: &Path) -> String {
+    let c = Connection::open(db).unwrap();
+    let mut out = String::new();
+    for sql in [
+        "SELECT id, card_name, card_id, quantity, location FROM inventory ORDER BY id",
+        "SELECT id, name, format, kind, updated_at FROM decks WHERE kind != 'arena' ORDER BY id",
+        "SELECT dc.deck_id, dc.card_name, dc.quantity, dc.board FROM deck_cards dc JOIN decks d ON d.id = dc.deck_id WHERE d.kind != 'arena' ORDER BY dc.id",
+    ] {
+        let mut st = c.prepare(sql).unwrap();
+        let n = st.column_count();
+        let rows = st
+            .query_map([], |r| {
+                Ok((0..n)
+                    .map(|i| format!("{:?}", r.get::<_, rusqlite::types::Value>(i).unwrap()))
+                    .collect::<Vec<_>>()
+                    .join("|"))
+            })
+            .unwrap();
+        for row in rows {
+            out.push_str(&row.unwrap());
+            out.push('\n');
+        }
+        out.push_str("--\n");
+    }
+    out
+}
+
+fn write_export(dir: &Path, exported: &str, cards: Value, decks: Option<Value>, pad: usize) {
+    std::fs::create_dir_all(dir).unwrap();
+    let col = json!({
+        "export_date": exported,
+        "inventory": { "WildCardCommons": 12, "WildCardUnCommons": 15, "WildCardRares": 6, "WildCardMythics": 5, "Gold": 13600, "Gems": 3030 },
+        "cards": cards,
+        // past axum's default 2 MB body limit when asked
+        "padding": "x".repeat(pad),
+    });
+    std::fs::write(dir.join("mtga_collection.json"), col.to_string()).unwrap();
+    if let Some(d) = decks {
+        std::fs::write(dir.join("mtga_decks.json"), d.to_string()).unwrap();
+    }
+}
+
+/// import_arena: only with --allow-arena-import; a preview changes nothing; the import replaces the
+/// Arena collection through the real route (a file over 2 MB), never the paper collection or paper
+/// decks; an older export, an empty one, one with no known card, a missing file and a read-only token
+/// are refused; with_decks replaces the Arena decks (one made here too), never the paper ones.
+#[tokio::test]
+async fn mcp_import_arena() {
+    use card_mcp::tools::Access;
+    let tmp = std::env::temp_dir().join(format!("card-mcp-arena-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let data = tmp.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    seed_catalog(&data);
+
+    let state = AppState::open(&data).unwrap();
+    let pw = hash_password("password123").unwrap();
+    let user = state.db.bootstrap_first_admin("alice", "Alice", &pw).unwrap();
+    let store = state.user_store(&user.id).unwrap();
+    let cdb = CollectionDb::open(&store.collection_db()).unwrap();
+    cdb.add_inventory(
+        &AddInventoryInput {
+            game: None, card_id: Some("c-bolt".into()), card_name: None, set_name: None, set_code: None,
+            card_number: None, rarity: None, type_line: None, mana_cost: None, colors: None,
+            color_identity: None, price_usd: None, quantity: Some(4), condition: None, finish: None,
+            location: Some("Binder".into()), tags: None,
+        },
+        &state.cards_db,
+    )
+    .unwrap();
+    for (name, kind) in [("Red Burn", "paper"), ("Made Here", "arena")] {
+        let dk = cdb
+            .create_deck(&CreateDeckInput {
+                game: None, name: name.into(), format: Some("standard".into()), notes: None,
+                kind: Some(kind.into()), exact_set: None,
+            })
+            .unwrap();
+        cdb.upsert_deck_card(
+            dk.id,
+            &UpsertDeckCardInput { card_id: Some("c-bolt".into()), card_name: "Lightning Bolt".into(), quantity: Some(4), board: Some("main".into()) },
+            &state.cards_db,
+        )
+        .unwrap();
+    }
+    let paper_before = paper_snapshot(&store.collection_db());
+
+    let ro_raw = format!("csapi_{}", generate_token());
+    state.db.create_api_token(&hash_token(&ro_raw), &user.id, "RO", false).unwrap();
+    let rw_raw = format!("csapi_{}", generate_token());
+    state.db.create_api_token(&hash_token(&rw_raw), &user.id, "RW", true).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = build_router(state);
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{addr}");
+
+    let cards = json!([
+        { "name": "Lightning Bolt", "set": "M11", "collector_number": "149", "count": 3, "rarity": "common" },
+        { "name": "Mountain", "set": "XXX", "collector_number": "1", "count": 2 },
+        { "name": "A-Lightning Bolt", "set": "M11", "collector_number": "149", "count": 1, "rebalanced": true },
+        { "name": "Card Nobody Printed", "count": 1 }
+    ]);
+    let decks = json!({ "decks": [ { "id": "arena-1", "name": "Mono Red", "format": "Standard",
+        "deck": [ { "name": "Lightning Bolt", "set": "M11", "collector_number": "149", "count": 4 }, { "name": "Mountain", "count": 20 } ] } ] });
+    let new_dir = tmp.join("new");
+    write_export(&new_dir, "2026-12-19T18:22:27.010513", cards.clone(), Some(decks), 3 * 1024 * 1024);
+    let old_dir = tmp.join("old");
+    write_export(&old_dir, "2026-09-18T10:00:00", json!([{ "name": "Mountain", "count": 1 }]), None, 0);
+    let empty_dir = tmp.join("empty");
+    write_export(&empty_dir, "2026-12-20T10:00:00", json!([]), None, 0);
+    let unknown_dir = tmp.join("unknown");
+    write_export(&unknown_dir, "2026-12-20T10:00:00", json!([{ "name": "Card Nobody Printed", "count": 2 }]), None, 0);
+    // a file of another name in the folder is never read: only the exporter's two names
+    let other_dir = tmp.join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    std::fs::write(other_dir.join("secret.json"), r#"{"cards":[{"name":"Mountain","count":1}]}"#).unwrap();
+
+    let call = |id: i64, args: Value| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"import_arena","arguments":args}})
+    };
+    let s = |p: &Path| p.display().to_string();
+    let arena_cards = |api: ScannerApi| async move { api.get("/api/arena").await.unwrap()["arena"]["cards"].as_i64().unwrap() };
+    let rw_api = ScannerApi::new(&base_url, Some(rw_raw)).unwrap();
+
+    // Off by default: no tool, refused if called
+    let off = run_mcp_session(
+        rw_api.clone(),
+        true,
+        &[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), call(2, json!({"folder": s(&new_dir), "confirm": true}))],
+    )
+    .await;
+    assert!(!off[0]["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "import_arena"));
+    assert_eq!(off[1]["result"]["isError"], true);
+    assert!(off[1]["result"]["content"][0]["text"].as_str().unwrap().contains("--allow-arena-import"));
+    assert_eq!(arena_cards(rw_api.clone()).await, 0);
+
+    let on = Access { deck_writes: false, arena_import: true, arena_folder: Some(new_dir.clone()) };
+    let r = run_mcp_session(
+        rw_api.clone(),
+        on.clone(),
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            // the folder it was started with; no confirm: a preview
+            call(3, json!({})),
+        ],
+    )
+    .await;
+    assert!(r[0]["result"]["instructions"].as_str().unwrap().contains("import_arena"));
+    let tools = r[1]["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "import_arena"));
+    assert!(!tools.iter().any(|t| t["name"] == "create_deck"));
+    let p = &r[2]["result"]["structuredContent"];
+    assert_eq!(p["preview"], true, "{p}");
+    assert_eq!(p["changed"], false);
+    assert_eq!(p["export"]["cards"], 6); // 3 + 2 + 1 unknown, the rebalanced copy not
+    assert_eq!(p["export"]["wildcards"]["mythic"], 5);
+    assert_eq!(p["now"]["cards"], 0);
+    assert_eq!(arena_cards(rw_api.clone()).await, 0, "a preview changes nothing");
+
+    // The import, the collection file over 2 MB
+    let r = run_mcp_session(rw_api.clone(), on.clone(), &[call(4, json!({"confirm": true}))]).await;
+    let d = &r[0]["result"]["structuredContent"];
+    assert_eq!(r[0]["result"]["isError"], false, "{}", r[0]);
+    assert_eq!(d["changed"], true);
+    assert_eq!(d["after"]["cards"], 5);
+    assert_eq!(d["after"]["wildcards"]["rare"], 6);
+    assert_eq!(d["after"]["gems"], 3030);
+    assert_eq!(d["rebalanced_skipped"], 1);
+    assert_eq!(d["unknown"], json!(["Card Nobody Printed"]));
+    assert!(d.get("decks_imported").is_none());
+    assert_eq!(paper_snapshot(&store.collection_db()), paper_before, "paper untouched");
+    let made_here_kept = rw_api.get("/api/decks").await.unwrap()["decks"].as_array().unwrap().iter().any(|d| d["name"] == "Made Here");
+    assert!(made_here_kept, "without with_decks the Arena decks stay");
+
+    // Refusals, each changing nothing
+    let r = run_mcp_session(
+        rw_api.clone(),
+        on.clone(),
+        &[
+            call(5, json!({"folder": s(&old_dir), "confirm": true})),
+            call(6, json!({"folder": s(&empty_dir), "confirm": true})),
+            call(7, json!({"folder": s(&unknown_dir), "confirm": true})),
+            call(8, json!({"folder": s(&other_dir), "confirm": true})),
+            call(9, json!({"folder": s(&old_dir), "confirm": true, "with_decks": true, "allow_older": true})),
+        ],
+    )
+    .await;
+    let text = |i: usize| r[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    for i in 0..5 {
+        assert_eq!(r[i]["result"]["isError"], true, "{}", r[i]);
+    }
+    assert!(text(0).contains("older"), "{}", text(0));
+    assert!(text(1).contains("no cards"), "{}", text(1));
+    assert!(text(2).contains("None of the 1 cards"), "{}", text(2)); // the server's own refusal
+    assert!(text(3).contains("No mtga_collection.json"), "{}", text(3));
+    assert!(text(4).contains("No mtga_decks.json"), "{}", text(4));
+    assert_eq!(arena_cards(rw_api.clone()).await, 5);
+
+    // An older export with the user's yes
+    let r = run_mcp_session(rw_api.clone(), on.clone(), &[call(10, json!({"folder": s(&old_dir), "confirm": true, "allow_older": true}))]).await;
+    assert_eq!(r[0]["result"]["structuredContent"]["after"]["cards"], 1, "{}", r[0]);
+
+    // with_decks: the preview names the Arena decks replaced; the import replaces them, the paper deck stays
+    let r = run_mcp_session(
+        rw_api.clone(),
+        on.clone(),
+        &[call(11, json!({"with_decks": true})), call(12, json!({"with_decks": true, "confirm": true}))],
+    )
+    .await;
+    let p = &r[0]["result"]["structuredContent"];
+    assert_eq!(p["decks"]["arena_decks_replaced"][0]["name"], "Made Here", "{p}");
+    assert_eq!(p["decks"]["in_file"][0]["name"], "Mono Red");
+    assert_eq!(r[1]["result"]["structuredContent"]["decks_imported"], 1, "{}", r[1]);
+    let names: Vec<String> = rw_api.get("/api/decks").await.unwrap()["decks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"Mono Red".to_string()) && names.contains(&"Red Burn".to_string()), "{names:?}");
+    assert!(!names.contains(&"Made Here".to_string()));
+    assert_eq!(paper_snapshot(&store.collection_db()), paper_before, "paper untouched");
+
+    // A read-only token: refused by the server
+    let ro_api = ScannerApi::new(&base_url, Some(ro_raw)).unwrap();
+    let r = run_mcp_session(ro_api, on, &[call(13, json!({"folder": s(&old_dir), "confirm": true, "allow_older": true}))]).await;
+    assert_eq!(r[0]["result"]["isError"], true);
+    assert!(r[0]["result"]["content"][0]["text"].as_str().unwrap().contains("Read-only"), "{}", r[0]);
+    assert_eq!(arena_cards(rw_api.clone()).await, 5);
+
+    srv.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }

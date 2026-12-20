@@ -36,6 +36,8 @@ pub struct ArenaImportResult {
     pub by_name: usize,
     pub rebalanced_skipped: usize,
     pub unknown_count: usize,
+    /// The names not found in the card data (the first 50)
+    pub unknown: Vec<String>,
 }
 
 fn now_iso() -> String {
@@ -413,6 +415,20 @@ pub fn import_arena_files(
             }
         }
 
+        // An export with no cards, or none the card data knows, would empty the Arena
+        // collection: refused, nothing changed (an exporter that could not read the game, or
+        // card data not downloaded yet)
+        if resolved.is_empty() {
+            return Err(DbError::BadRequest(if unknown.is_empty() {
+                "The Arena collection file lists no cards: nothing imported".into()
+            } else {
+                format!(
+                    "None of the {} cards in the Arena collection file is in the card data (download the card data first?): nothing imported",
+                    unknown.len()
+                )
+            }));
+        }
+
         let inv_obj = cj.get("inventory").and_then(Value::as_object);
         let get_i = |k: &str| -> i64 {
             inv_obj
@@ -565,6 +581,7 @@ pub fn import_arena_files(
         by_name: by_name_hits,
         rebalanced_skipped,
         unknown_count: unknown.len(),
+        unknown: unknown.into_iter().take(50).collect(),
     })
 }
 
