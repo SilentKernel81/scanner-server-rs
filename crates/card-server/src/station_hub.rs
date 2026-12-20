@@ -421,6 +421,7 @@ async fn handle_station_socket(socket: WebSocket, st: AppState, peer_ip: Option<
                                 "Station '{station_id}' connected (owner={:?}, setup_port={setup_port})",
                                 token_owner
                             );
+                            tell_station_user(&st, &station_id, "station_online", json!({ "station": station_id }));
                             continue;
                         }
 
@@ -550,10 +551,20 @@ async fn handle_station_socket(socket: WebSocket, st: AppState, peer_ip: Option<
     if let Some(station_id) = authed_station {
         st.station_hub.unregister(&station_id);
         tracing::info!("Station '{station_id}' disconnected");
+        tell_station_user(&st, &station_id, "station_offline", json!({ "station": station_id }));
     }
     // Drop out_tx so the writer task flushes any final message (e.g. 44/station auth error) cleanly
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_secs(1), writer).await;
+}
+
+/// An event for the page of the station's user: its active user (a shared station), else its owner.
+fn tell_station_user(st: &AppState, station_id: &str, event: &str, data: Value) {
+    if let Ok(Some(rec)) = st.db.get_station(station_id) {
+        if let Some(uid) = rec.active_user_id.or(rec.owner_user_id) {
+            st.event_hub.emit_to_user(&uid, event, data);
+        }
+    }
 }
 
 #[cfg(test)]

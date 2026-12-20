@@ -38,11 +38,12 @@ server (and a test station where a capture is needed), then installed.
 - Done as: `pulse(el)` / `pulse(el, 'row')`, `setCount()` for counts, and for the whole page the
   control last clicked pulses when a success toast follows within 6 s.
 
-## 4. Stage the focus: what needs you now
+## 4. Stage the focus: what needs you now - done 2026-12-20
 - A banner over the Scanner page for events that stop scanning: the dropper is empty (auto-capture
   off), a card back was seen, a station went offline, or a duplicate paused the run. The rest of the
   page dims slightly, and the banner offers the next step ("Refill, then Auto-Capture on", "Open
   review"). It stays until done or dismissed, unlike a toast.
+- Done as: `showScanAlert()`; the server now tells the page `station_online` / `station_offline`.
 - Review page: while one item is open, the strip and the search dim, and the capture, the candidates
   and Add are at full strength.
 

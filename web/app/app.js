@@ -2609,6 +2609,7 @@ $('btn-autocap').onclick = async () => {
     });
     $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
     $('btn-autocap').classList.toggle('primary', S.autoCapture);
+    if (S.autoCapture) hideScanAlert();
   } catch (e) { S.autoCapture = !S.autoCapture; toast(e.message, true); }
 };
 $('btn-rotate').onclick = async () => {
@@ -3858,6 +3859,56 @@ function ensureReviewKeys() {
   });
 }
 
+/* ---- Stage the focus: what stopped scanning ----
+   A banner over the Scanner page that stays until it is dealt with (unlike a toast), with the next
+   step as a button; the rest of the page dims a little. Gone when auto-capture is on again, or
+   dismissed. `kind` keeps one per cause: a newer one replaces it. */
+function showScanAlert(kind, title, msg, actions = []) {
+  const box = $('scan-alert');
+  if (!box) return;
+  box.dataset.kind = kind;
+  $('scan-alert-title').textContent = title;
+  $('scan-alert-msg').textContent = msg || '';
+  const acts = $('scan-alert-actions');
+  acts.innerHTML = '';
+  for (const a of actions) {
+    const b = document.createElement('button');
+    b.className = a.primary ? 'primary' : '';
+    b.textContent = a.label;
+    b.onclick = a.run;
+    acts.appendChild(b);
+  }
+  box.hidden = false;
+  $('scan-grid').classList.add('dimmed');
+  pulse(box);
+}
+function hideScanAlert(kind) {
+  const box = $('scan-alert');
+  if (!box || box.hidden || (kind && box.dataset.kind !== kind)) return;
+  box.hidden = true;
+  $('scan-grid').classList.remove('dimmed');
+}
+if ($('scan-alert-close')) $('scan-alert-close').onclick = () => hideScanAlert();
+
+// Auto-Capture on again, from the banner: as its own button does
+async function autoCaptureOnAgain(stationId) {
+  if (stationId && stationId !== S.activeStationId) {
+    S.activeStationId = stationId;
+    if ($('station-select')) $('station-select').value = stationId;
+  }
+  if (!S.autoCapture) await $('btn-autocap').onclick();
+  if (S.autoCapture) hideScanAlert();
+}
+function openReviewPanel() {
+  hideScanAlert();
+  const b = document.querySelector('[data-panel="review"]');
+  if (b) b.click();
+}
+
+// A station gone while it was scanning: said when it is still gone after 5 s (a station restarting
+// for new settings is back sooner)
+const stationGone = new Map();
+
 function connectEvents() {
   if (S.sse) S.sse.close();
   S.sse = new EventSource('/api/events');
@@ -3909,7 +3960,9 @@ function connectEvents() {
     try {
       const ev = JSON.parse(m.data);
       playTone('review');
-      toast(ev.message || 'Card back detected — auto-capture paused', true);
+      showScanAlert('card_back', 'Auto-capture paused: a card back was seen',
+        ev.message || 'Turn the card over (or take it away), then turn Auto-Capture on again.',
+        [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) }]);
       loadStations();
       loadScanTelemetry();
     } catch { /* ignore */ }
@@ -3919,7 +3972,34 @@ function connectEvents() {
     try {
       const ev = JSON.parse(m.data);
       playTone('review');
-      toast(ev.message || 'The card dropper released no card: auto-capture is off', true);
+      showScanAlert('dropper', 'The card dropper released no card',
+        `${ev.error ? ev.error.charAt(0).toUpperCase() + ev.error.slice(1) + '. ' : ''}Auto-capture is off: refill the dropper or clear the ramp, then turn it on again (it releases the first card).`,
+        [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) }]);
+      loadStations();
+    } catch { /* ignore */ }
+  });
+  S.sse.addEventListener('station_offline', (m) => {
+    try {
+      const ev = JSON.parse(m.data);
+      const scanning = ev.station === S.activeStationId && S.autoCapture;
+      clearTimeout(stationGone.get(ev.station));
+      stationGone.set(ev.station, setTimeout(() => {
+        stationGone.delete(ev.station);
+        loadStations();
+        if (scanning) {
+          playTone('review');
+          showScanAlert('offline', 'The camera station went offline while scanning',
+            'Scanning stopped. Check that the station program is running and the camera is plugged in; this goes away when the station is back.');
+        }
+      }, 5000));
+    } catch { /* ignore */ }
+  });
+  S.sse.addEventListener('station_online', (m) => {
+    try {
+      const ev = JSON.parse(m.data);
+      clearTimeout(stationGone.get(ev.station));
+      stationGone.delete(ev.station);
+      if (ev.station === S.activeStationId) hideScanAlert('offline');
       loadStations();
     } catch { /* ignore */ }
   });
@@ -3934,8 +4014,15 @@ function connectEvents() {
     try {
       const ev = JSON.parse(m.data);
       playTone('review');
-      toast(ev.message || 'Duplicate scan detected', true);
-      if (ev.action === 'pause') loadStations();
+      if (ev.action === 'pause') {
+        showScanAlert('duplicate', 'Auto-capture paused: the same card twice',
+          ev.message || 'A card was read twice in a row.',
+          [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) },
+           { label: 'Open Review', run: openReviewPanel }]);
+        loadStations();
+      } else {
+        toast(ev.message || 'Duplicate scan detected', true);
+      }
     } catch { /* ignore */ }
   });
 }

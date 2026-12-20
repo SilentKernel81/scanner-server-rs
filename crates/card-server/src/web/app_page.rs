@@ -460,7 +460,12 @@ const APP_HTML: &str = r#"<!doctype html>
 
     <!-- ==================== SCANNER ==================== -->
     <section id="tab-scanner" hidden>
-      <div class="grid2">
+      <div class="scan-alert" id="scan-alert" role="alert" hidden>
+        <div class="scan-alert-text"><strong id="scan-alert-title"></strong><div id="scan-alert-msg"></div></div>
+        <div class="row" style="gap:0.4rem" id="scan-alert-actions"></div>
+        <button class="ghost" id="scan-alert-close" title="Dismiss" aria-label="Dismiss">&times;</button>
+      </div>
+      <div class="grid2" id="scan-grid">
         <div class="panel">
           <div class="row-between" style="margin-bottom:0.65rem">
             <h2 style="margin:0">Live Camera Station <span class="pill muted" id="st-status-pill">No station</span></h2>
