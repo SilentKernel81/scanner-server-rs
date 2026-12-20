@@ -266,10 +266,16 @@ function renderArenaBar() {
   ].join('');
 }
 
+// The outline of a list while it loads (grey rows where the cards will be), in place of an empty page
+function skeletonRows(n, label) {
+  const row = '<div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div>';
+  return `<div class="skeleton" role="status" aria-label="${esc(label)}">${row.repeat(n)}</div>`;
+}
+
 async function loadCollection(force = false) {
   if (S.colLoaded && !force) { renderArenaBar(); renderCollection(); return; }
   renderArenaBar();
-  $('col-content').innerHTML = `<div class="empty-state">Loading ${S.area === 'arena' ? 'MTG Arena' : 'physical'} collection...</div>`;
+  $('col-content').innerHTML = skeletonRows(12, `Loading the ${S.area === 'arena' ? 'MTG Arena' : 'physical'} collection`);
   try {
     const res = await api(`/api/collection?area=${encodeURIComponent(S.area)}&limit=0`);
     S.allItems = res.items || [];
@@ -1719,10 +1725,27 @@ $('btn-new-deck').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
+// Another deck opening: its outline while it loads, never the last deck's cards under its name
+function showDeckSkeleton() {
+  $('deck-hero').style.backgroundImage = 'none';
+  $('db-name').value = '';
+  $('db-pips').innerHTML = '';
+  $('db-totals').innerHTML = '<span class="skel skel-short"></span>';
+  if ($('db-legality-btn')) $('db-legality-btn').hidden = true;
+  if ($('db-legality-box')) $('db-legality-box').hidden = true;
+  $('db-curve').innerHTML = '';
+  $('db-cards').innerHTML = skeletonRows(10, 'Loading the deck');
+}
+
 async function openDeck(deckId) {
+  const another = String(S.activeDeckDetail?.deck?.id) !== String(deckId);
   S.activeDeckId = deckId;
   $('deck-gallery-view').hidden = true;
   $('deck-builder-view').hidden = false;
+  if (another) {
+    S.activeDeckDetail = null;
+    showDeckSkeleton();
+  }
   try {
     const res = await api('/api/decks/' + deckId);
     S.activeDeckDetail = res.detail;
@@ -2296,6 +2319,8 @@ document.querySelectorAll('#db-group-switch button').forEach((btn) => {
    ============================================================================ */
 const SCAN = {
   tray: [],
+  // capture_id -> {file, station, at}: received, being read (renderReadingRows)
+  reading: new Map(),
   review: [],
   stagedCopies: 0,
   traySearch: '',
@@ -2955,6 +2980,43 @@ function buildTrayRowElement(it, onChanged) {
     onChanged();
   };
   return row;
+}
+
+// Captures that reached the server and are being read: shown, when the reading takes over 250 ms,
+// with their photo ("Reading…") above the scanned cards, until their reading arrives (card_captured). One still
+// unread after 30 s says so (a long queue, or the reading failed); after 10 min it is dropped
+const READING_SHOW_MS = 250;
+const READING_SLOW_MS = 30000;
+const READING_DROP_MS = 600000;
+let readingTimer = null;
+function renderReadingRows() {
+  const box = $('scan-reading');
+  if (!box) return;
+  const now = Date.now();
+  for (const [id, r] of SCAN.reading) if (now - r.at > READING_DROP_MS) SCAN.reading.delete(id);
+  const items = [...SCAN.reading.entries()].filter(([, r]) => now - r.at >= READING_SHOW_MS).sort((a, b) => b[1].at - a[1].at);
+  const have = new Map([...box.children].map((el) => [el.dataset.capture, el]));
+  for (const [id, el] of have) if (!SCAN.reading.has(id)) el.remove();
+  let prev = null;
+  for (const [id, r] of items) {
+    let el = have.get(id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'scan-card-row reading-row';
+      el.dataset.capture = id;
+      el.innerHTML = `<img class="cap-thumb" src="/api/collection/captures/${encodeURIComponent(r.file)}" alt="Camera capture">
+        <div style="flex:1;min-width:0"><div class="reading-label"></div>
+        <div class="muted">${r.station ? esc(r.station) : ''}</div></div>`;
+      hoverPicture(el.querySelector('img'), `/api/collection/captures/${encodeURIComponent(r.file)}`);
+    }
+    const slow = now - r.at > READING_SLOW_MS;
+    el.classList.toggle('slow', slow);
+    el.querySelector('.reading-label').textContent = slow ? 'Still waiting to be read (see the queue count)' : 'Reading…';
+    if (prev ? prev.nextSibling !== el : box.firstChild !== el) box.insertBefore(el, prev ? prev.nextSibling : box.firstChild);
+    prev = el;
+  }
+  clearTimeout(readingTimer);
+  if (SCAN.reading.size) readingTimer = setTimeout(renderReadingRows, items.length < SCAN.reading.size ? READING_SHOW_MS : 5000);
 }
 
 function renderScanRightPanel() {
@@ -3745,9 +3807,20 @@ function connectEvents() {
     }
     opened = true;
   };
+  S.sse.addEventListener('capture_received', (m) => {
+    try {
+      const ev = JSON.parse(m.data);
+      if (ev.capture_id && ev.file) {
+        SCAN.reading.set(ev.capture_id, { file: ev.file, station: ev.station || '', at: Date.now() });
+        // Shown only when the reading takes longer than that: a quick one goes straight to its row
+        setTimeout(renderReadingRows, READING_SHOW_MS);
+      }
+    } catch { /* ignore */ }
+  });
   S.sse.addEventListener('card_captured', (m) => {
     try {
       const ev = JSON.parse(m.data);
+      if (ev.capture_id && SCAN.reading.delete(ev.capture_id)) renderReadingRows();
       if (ev.status === 'review') {
         playTone('review');
       } else {

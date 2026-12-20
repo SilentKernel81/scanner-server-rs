@@ -5,14 +5,14 @@ server event. Every animation is short (150-300 ms), CSS-only where possible, an
 `prefers-reduced-motion`. Each step is its own commit, tested in headless Chromium against a temp
 server (and a test station where a capture is needed), then installed.
 
-## 1. Answer within 0.4 s (Doherty threshold)
+## 1. Answer within 0.4 s (Doherty threshold) - done 2026-12-20
 - **Server:** in the capture upload (`routes/stations.rs`, after `enqueue_pending_capture`), emit
   `capture_received {station, capture_id, file}` to the target user. The capture file is already
   written then, so its URL works at once.
-- **Page:** on `capture_received`, put a placeholder row at the top of Scanned Inventory: the capture
+- **Page:** on `capture_received`, when the reading has not come within 250 ms, put a placeholder row at the top of Scanned Inventory: the capture
   thumbnail, "Reading…" and a soft shimmer. On `card_captured` with the same `capture_id`, replace it
   with the real row, or remove it when the card went to review (the review count pulses, see 3). A
-  placeholder left for over 30 s (the reading failed) turns into "Not read - see the queue".
+  placeholder left for over 30 s says "Still waiting to be read"; after 10 min it is dropped.
 - **Collection:** while it loads, show the table's outline (grey rows, the summary boxes) instead of
   an empty page. The same goes for a deck's list.
 

@@ -931,3 +931,30 @@ button.dim { opacity: 0.45; }
 /* First start: what scanning still needs */
 .setup-banner { border-color: var(--accent); margin-bottom: 1rem; line-height: 1.6; }
 .setup-banner button { margin-left: 0.5rem; }
+
+/* A capture being read (renderReadingRows): its photo at once, the text shimmering */
+.reading-row { opacity: 0.85; animation: row-in 0.2s ease-out; }
+.reading-row .reading-label { font-weight: 700; color: var(--text-strong); }
+.reading-row:not(.slow) .reading-label {
+  background: linear-gradient(90deg, var(--muted, #888) 0%, var(--text-strong) 50%, var(--muted, #888) 100%);
+  background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: shimmer 1.2s linear infinite;
+}
+.reading-row.slow .reading-label { color: var(--warn, #d9a400); }
+@keyframes row-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 0.85; transform: none; } }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+/* The outline of a list while it loads (skeletonRows) */
+.skeleton { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.5rem 0; }
+.skel-row { display: flex; align-items: center; gap: 0.75rem; }
+.skel { display: inline-block; height: 0.9rem; border-radius: 4px; background: var(--border);
+  background-image: linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.07) 50%, transparent 100%);
+  background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+.skel-thumb { width: 34px; height: 46px; border-radius: 4px; flex-shrink: 0; }
+.skel-line { flex: 1; max-width: 340px; }
+.skel-short { width: 90px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .reading-row, .reading-row .reading-label, .skel { animation: none !important; }
+  .reading-row:not(.slow) .reading-label { color: var(--text-strong); background: none; }
+}

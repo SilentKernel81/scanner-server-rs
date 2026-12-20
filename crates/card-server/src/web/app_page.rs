@@ -569,6 +569,7 @@ const APP_HTML: &str = r#"<!doctype html>
                 <button class="sm ghost" id="btn-tray-clear" title="Clear scanned inventory">Clear</button>
               </div>
             </div>
+            <div id="scan-reading"></div>
             <div id="scan-feed"><div class="muted">Waiting for live captures... Scanned cards land here so you can check them before moving to Collection.</div></div>
           </div>
 

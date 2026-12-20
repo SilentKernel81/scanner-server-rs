@@ -768,6 +768,12 @@ pub async fn upload_capture(
         return Err(fail(e));
     }
     st.pending_notify.notify_one();
+    // The page shows the capture at once, "reading", until its card_captured comes
+    st.event_hub.emit_to_user(
+        &target_user_id,
+        "capture_received",
+        json!({ "station": station_id, "capture_id": capture_id, "file": format!("{capture_id}.jpg") }),
+    );
 
     // Wait as long as the station asked for the answer (the queue reads it either way)
     let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(wait_secs);

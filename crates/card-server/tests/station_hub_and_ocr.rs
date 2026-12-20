@@ -367,8 +367,22 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     assert!(up_json["capture"].as_i64().is_some(), "uploader.rs expects integer capture field");
 
     // Alice received the isolated event; Bob received NOTHING
+    // First the capture as it arrived (the page shows its photo, "Reading…"), then its reading
+    let ev = alice_ev_rx.try_recv().expect("Alice should receive capture_received event");
+    assert_eq!(ev.event, "capture_received");
+    assert_eq!(ev.data["capture_id"], "cap001");
+    assert_eq!(ev.data["station"], "alice-cam");
+    let file = ev.data["file"].as_str().unwrap().to_string();
     let ev = alice_ev_rx.try_recv().expect("Alice should receive card_captured event");
     assert_eq!(ev.event, "card_captured");
+    assert_eq!(ev.data["capture_id"], "cap001", "the page matches the two by capture_id");
+    let photo = http
+        .get(format!("{base}/api/collection/captures/{file}"))
+        .header("Cookie", &alice_ck)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(photo.status(), 200, "the photo the event names is served to its user");
     assert!(bob_ev_rx.try_recv().is_err(), "Bob must NOT receive Alice's scan event");
 
     if has_real_card {
