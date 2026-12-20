@@ -1014,3 +1014,11 @@ button.big { font-size: 1rem; min-height: 42px; padding: 0.45rem 1.05rem; }
 .review-workspace .rev-strip:hover, .review-workspace .rev-search:hover,
 .review-workspace .rev-search:focus-within { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { #scan-grid { transition: none; } }
+
+/* Expand the same element (expandPicture): the picture grown from its thumbnail */
+.pic-lightbox {
+  position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+  cursor: zoom-out; background: rgba(2, 6, 23, 0.82);
+}
+.pic-lightbox img { max-width: 92vw; max-height: 92vh; border-radius: 14px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6); }
+img.expandable { cursor: zoom-in; }

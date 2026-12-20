@@ -29,6 +29,76 @@ function pulse(el, kind = 'ring') {
   el.classList.add(cls);
   el.addEventListener('animationend', () => el.classList.remove(cls), { once: true });
 }
+/* ---- Expand the same element ----
+   A picture opened from a thumbnail grows out of it, and shrinks back into it when closed (the
+   Web Animations API; nothing moves with reduced motion). */
+const REDUCED_MOTION = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+function flipBetween(el, from, reverse = false) {
+  const to = el.getBoundingClientRect();
+  if (!from || !from.width || !to.width || REDUCED_MOTION.matches) return null;
+  const start = {
+    transformOrigin: 'top left',
+    transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`,
+    opacity: 0.5,
+  };
+  const end = { transformOrigin: 'top left', transform: 'none', opacity: 1 };
+  return el.animate(reverse ? [end, start] : [start, end], { duration: reverse ? 180 : 240, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)', fill: 'forwards' });
+}
+// The thumbnail's picture, large, over the page: grown from the thumbnail; a click or Esc closes it
+function expandPicture(thumb, url) {
+  if (!thumb || !url) return;
+  hideHoverPreview();
+  closeExpandedPicture(true);
+  const bg = document.createElement('div');
+  bg.className = 'pic-lightbox';
+  bg.id = 'pic-lightbox';
+  bg.title = 'Close (Esc or click)';
+  const img = document.createElement('img');
+  img.alt = thumb.alt || '';
+  bg.appendChild(img);
+  bg.onclick = () => closeExpandedPicture();
+  bg._thumb = thumb;
+  const show = () => {
+    document.body.appendChild(bg);
+    flipBetween(img, thumb.getBoundingClientRect());
+    bg.animate([{ backgroundColor: 'rgba(2, 6, 23, 0)' }, { backgroundColor: 'rgba(2, 6, 23, 0.82)' }], { duration: 200, fill: 'forwards' });
+  };
+  // At once with the thumbnail's own picture (already loaded), the large one put in when it is here
+  if (thumb.complete && thumb.naturalWidth && thumb.currentSrc !== url) {
+    img.src = thumb.currentSrc || thumb.src;
+    img.style.minWidth = 'min(60vh * 0.716, 92vw)';
+    show();
+    const large = new Image();
+    large.onload = () => { img.src = url; };
+    large.src = url;
+  } else {
+    img.onload = () => { img.onload = null; show(); };
+    img.onerror = () => toast('The picture could not be loaded', true);
+    img.src = url;
+  }
+}
+function closeExpandedPicture(now = false) {
+  const bg = $('pic-lightbox');
+  if (!bg) return;
+  const img = bg.querySelector('img');
+  const thumb = bg._thumb;
+  bg.id = '';
+  const anim = !now && thumb && thumb.isConnected ? flipBetween(img, thumb.getBoundingClientRect(), true) : null;
+  if (!anim) { bg.remove(); return; }
+  bg.animate([{ backgroundColor: 'rgba(2, 6, 23, 0.82)' }, { backgroundColor: 'rgba(2, 6, 23, 0)' }], { duration: 180, fill: 'forwards' });
+  anim.onfinish = () => bg.remove();
+}
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && $('pic-lightbox')) { ev.stopPropagation(); closeExpandedPicture(); }
+}, true);
+// A thumbnail that opens large on a click (and shows its picture on hover)
+function expandable(el, url) {
+  if (!el || !url) return;
+  hoverPicture(el, url);
+  el.classList.add('expandable');
+  el.onclick = (ev) => { ev.stopPropagation(); expandPicture(el, url); };
+}
+
 // A count's text set, pulsing when it changed (not the first time it is drawn)
 function setCount(el, text) {
   if (!el) return;
@@ -2980,8 +3050,8 @@ function buildTrayRowElement(it, onChanged) {
     </div>`;
   // A picture shown big only while its own thumbnail is under the mouse (not the whole row):
   // the card's picture over the card's thumbnail, the camera's capture over the capture's
-  hoverPicture(row.querySelector('img.cap-thumb'), it.capture_file ? `/api/collection/captures/${encodeURIComponent(it.capture_file)}` : null);
-  hoverPicture(row.querySelector('img.art-thumb'), it.image_uri);
+  expandable(row.querySelector('img.cap-thumb'), it.capture_file ? `/api/collection/captures/${encodeURIComponent(it.capture_file)}` : null);
+  expandable(row.querySelector('img.art-thumb'), it.image_uri ? it.image_uri.replace('/normal/', '/large/') : null);
   const patchTray = async (body) => {
     try {
       const res = await api(`/api/scan/tray/${it.id}`, { method: 'PATCH', body: JSON.stringify(body) });
@@ -3050,7 +3120,7 @@ function renderReadingRows() {
       el.innerHTML = `<img class="cap-thumb" src="/api/collection/captures/${encodeURIComponent(r.file)}" alt="Camera capture">
         <div style="flex:1;min-width:0"><div class="reading-label"></div>
         <div class="muted">${r.station ? esc(r.station) : ''}</div></div>`;
-      hoverPicture(el.querySelector('img'), `/api/collection/captures/${encodeURIComponent(r.file)}`);
+      expandable(el.querySelector('img'), `/api/collection/captures/${encodeURIComponent(r.file)}`);
     }
     const slow = now - r.at > READING_SLOW_MS;
     el.classList.toggle('slow', slow);
@@ -3749,7 +3819,7 @@ function drawReviewCorner() {
 }
 
 // The whole capture at twice its size or more, square pixels, scrolled to the collector line
-function zoomReview() {
+function zoomReview(ev) {
   const cur = reviewCurrent();
   if (!cur) return;
   if ($('rev-zoom-view')) { closeReviewZoom(); return; }
@@ -3771,6 +3841,9 @@ function zoomReview() {
   document.body.appendChild(el);
   el.scrollTop = el.scrollHeight;
   el.scrollLeft = 0;
+  // Grown from the picture (or the collector line) it was opened from
+  const from = (ev && ev.currentTarget && ev.currentTarget.id === 'rev-corner') ? $('rev-corner') : $('rev-photo');
+  if (from) flipBetween(canvas, from.getBoundingClientRect());
 }
 function closeReviewZoom() { const z = $('rev-zoom-view'); if (z) z.remove(); }
 

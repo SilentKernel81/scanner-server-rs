@@ -47,12 +47,14 @@ server (and a test station where a capture is needed), then installed.
 - Review page: while one item is open, the strip and the search dim, and the capture, the candidates
   and Add are at full strength.
 
-## 5. Expand the same element
+## 5. Expand the same element - done 2026-12-20 for scanning
 - Collection, decks and Scanned Inventory: clicking a thumbnail opens the card's details window by
   growing the thumbnail into the large picture, which shrinks back when the window closes. The details
   window itself stays as it is.
 - Review: Zoom grows the capture from where it is on the page.
-- Uses the View Transitions API (Chromium; it falls back to the plain opening elsewhere).
+- Done as `expandable()` / `expandPicture()` with the Web Animations API (works in every browser):
+  Scanned Inventory's thumbnails and the review zoom. The Collection and decks' card window: with
+  the whole-project pass.
 
 ## Order
 1 → 3 → 2 → 4 → 5. Steps 1 and 3 change how a dropper run feels and are small. Step 2 is the biggest
