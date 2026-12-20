@@ -3734,6 +3734,17 @@ function ensureReviewKeys() {
 function connectEvents() {
   if (S.sse) S.sse.close();
   S.sse = new EventSource('/api/events');
+  // Back after the server restarted (the event stream reconnects by itself): the camera picture
+  // ended with it and the page kept its last frame, with no error to notice - started again
+  let opened = false;
+  S.sse.onopen = () => {
+    if (opened) {
+      const img = $('video-box').querySelector('img');
+      if (img) img.dataset.station = '';
+      loadStations();
+    }
+    opened = true;
+  };
   S.sse.addEventListener('card_captured', (m) => {
     try {
       const ev = JSON.parse(m.data);

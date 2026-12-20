@@ -435,8 +435,24 @@ pub async fn video_feed(
                 }
                 match tokio::time::timeout(Duration::from_millis(500), rx.changed()).await {
                     Ok(Ok(())) => continue,
-                    Ok(Err(_)) => return None, // station disconnected
-                    Err(_) => continue,        // refresh watched timestamp while waiting
+                    Ok(Err(_)) => {
+                        // The station went away (restarted, its camera changed): the picture
+                        // carries on with its frames once it is back, rather than ending - a
+                        // page's picture does not notice its stream ended and stayed on its
+                        // last frame. Ended after 30 minutes without the station.
+                        let mut back = None;
+                        for _ in 0..1800 {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            if let Some(new_rx) = hub.mark_preview_watched(&sid) {
+                                back = Some(new_rx);
+                                break;
+                            }
+                        }
+                        rx = back?;
+                        last_seq = 0;
+                        continue;
+                    }
+                    Err(_) => continue, // refresh watched timestamp while waiting
                 }
             }
         },
