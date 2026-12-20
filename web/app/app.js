@@ -2877,7 +2877,7 @@ function buildTrayRowElement(it, onChanged) {
   const row = document.createElement('div');
   row.className = 'scan-card-row';
   const capImg = it.capture_file ? `<img class="cap-thumb" src="/api/collection/captures/${encodeURIComponent(it.capture_file)}" title="Camera capture" loading="lazy">` : '';
-  const artImg = it.image_uri ? `<img src="${esc(it.image_uri)}" loading="lazy">` : '';
+  const artImg = it.image_uri ? `<img class="art-thumb" src="${esc(it.image_uri)}" loading="lazy">` : '';
   const isStaged = !it.committed_inventory_id;
   const badge = isStaged
     ? '<span class="pill warn">Staged</span>'
@@ -2914,10 +2914,16 @@ function buildTrayRowElement(it, onChanged) {
       <button class="sm" data-torev="${it.id}" title="Wrong card? Send to Review Queue">Review</button>
       <button class="sm danger" data-undo="${it.id}" title="Remove / Delete">&times;</button>
     </div>`;
-  if (it.image_uri) {
-    row.onmouseenter = (e) => showHoverPreview(it.image_uri, e);
-    row.onmouseleave = hideHoverPreview;
-  }
+  // A picture shown big only while its own thumbnail is under the mouse (not the whole row):
+  // the card's picture over the card's thumbnail, the camera's capture over the capture's
+  const hoverBig = (sel, url) => {
+    const el = url && row.querySelector(sel);
+    if (!el) return;
+    el.onmouseenter = (e) => showHoverPreview(url, e);
+    el.onmouseleave = hideHoverPreview;
+  };
+  hoverBig('img.cap-thumb', it.capture_file ? `/api/collection/captures/${encodeURIComponent(it.capture_file)}` : null);
+  hoverBig('img.art-thumb', it.image_uri);
   const patchTray = async (body) => {
     try {
       const res = await api(`/api/scan/tray/${it.id}`, { method: 'PATCH', body: JSON.stringify(body) });
