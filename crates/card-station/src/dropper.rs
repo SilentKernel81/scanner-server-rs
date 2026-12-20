@@ -449,16 +449,22 @@ impl Dropper {
 
     /// Release one card from the paired Wi-Fi feeder.
     pub async fn pulse(&self, reason: &str) -> bool {
+        matches!(self.release(reason).await, Ok(true))
+    }
+
+    /// Release one card: Ok(true) released, Ok(false) not asked (off, no feeder, one already
+    /// on its way), Err(why) the feeder could not (empty, a card stuck, not answering)
+    pub async fn release(&self, reason: &str) -> Result<bool, String> {
         let (ip, key, mut boot, n) = {
             let mut inner = self.inner.lock().unwrap();
             if !inner.config.enabled || inner.busy {
-                return false;
+                return Ok(false);
             }
             let Some(ip) = inner.config.feeder.as_ref().map(|f| f.ip.clone()) else {
-                return false;
+                return Ok(false);
             };
             let Some(key) = inner.config.pair_key.clone() else {
-                return false;
+                return Ok(false);
             };
             inner.busy = true;
             let now_ms = SystemTime::now()
@@ -487,7 +493,7 @@ impl Dropper {
                 inner.error_is_offline = false;
                 inner.online = Some(true);
                 tracing::info!("Card dropper: card released ({reason}) - {} since start", inner.pulses);
-                true
+                Ok(true)
             }
             Err((msg, offline, drop_verdict)) => {
                 inner.last_drop = drop_verdict;
@@ -496,8 +502,8 @@ impl Dropper {
                 if inner.error.as_deref() != Some(msg.as_str()) {
                     tracing::error!("Card dropper: {msg}");
                 }
-                inner.error = Some(msg);
-                false
+                inner.error = Some(msg.clone());
+                Err(msg)
             }
         }
     }

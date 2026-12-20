@@ -500,6 +500,32 @@ async fn handle_station_socket(socket: WebSocket, st: AppState, peer_ip: Option<
                                         let _ = st.db.update_station_setting(station_id, key, &val);
                                     }
                                 }
+                                // The dropper could not release the next card (empty, a card
+                                // stuck): auto-capture off, the page told why
+                                "dropper_failed" => {
+                                    let why = payload
+                                        .get("error")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("the feeder did not release a card")
+                                        .chars()
+                                        .take(200)
+                                        .collect::<String>();
+                                    let _ = st.station_hub.set_auto_capture(station_id, false);
+                                    tracing::info!("Station '{station_id}': the dropper released no card: {why} - auto-capture off");
+                                    if let Ok(Some(rec)) = st.db.get_station(station_id) {
+                                        if let Some(uid) = rec.active_user_id.or(rec.owner_user_id) {
+                                            st.event_hub.emit_to_user(
+                                                &uid,
+                                                "dropper_stop",
+                                                json!({
+                                                    "station": station_id,
+                                                    "error": why,
+                                                    "message": format!("The card dropper released no card: {why}. Auto-capture is off: refill the dropper or clear the ramp, then turn Auto-Capture on again"),
+                                                }),
+                                            );
+                                        }
+                                    }
+                                }
                                 "captured" | "log" => {
                                     if let Ok(Some(rec)) = st.db.get_station(station_id) {
                                         if let Some(uid) = rec.active_user_id.or(rec.owner_user_id) {

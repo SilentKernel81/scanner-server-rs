@@ -44,8 +44,10 @@ The program has two parts: **camera stations** (find and capture the card) and *
   a stack ends the run; the back is not added. *Tests; never with a real card back on camera.*
 - **A Wi-Fi card feeder** (the card-dropper project): found on the network, paired once with
   the feeder's own key (the one set on its Wi-Fi page), one numbered request per card, waiting
-  for focus checks. *Its settings' validation is tested; pairing and a test drop live with a
-  stand-in feeder (the firmware's key checks); never with the real feeder.*
+  for focus checks. A card it cannot release (empty, a card stuck on the ramp, the feeder away)
+  switches auto-capture off, and the page says why; Auto-Capture on again releases the first
+  card. *Its settings' validation is tested; pairing, a test drop and the stop when empty live
+  with a stand-in feeder (the firmware's key checks); pairing and runs with the real feeder.*
 - **A station's settings** are in **Sharing & Stations > Stations > Settings** (for an admin,
   the owner of a personal station, whoever uses a shared one): focus checks, fast scan, stop at
   a card back, cards the same way up, debug trace, the card dropper. The Scanner page keeps what

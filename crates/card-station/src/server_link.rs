@@ -60,6 +60,42 @@ impl ServerLink {
         }
     }
 
+    /// The dropper could not release the next card of a run (empty, a card stuck, the feeder
+    /// away): auto-capture goes off, here and on the server (which tells the page why), rather
+    /// than waiting for a card that will not come. Only for the run that asked: one started
+    /// since is left alone.
+    pub fn dropper_failed(&self, scanner: &crate::scanner::SharedScanner, session: u64, why: &str) {
+        if session != self.current_session() {
+            return;
+        }
+        {
+            let mut st = scanner.state.lock().unwrap();
+            if !st.auto_capture_enabled {
+                return;
+            }
+            st.auto_capture_enabled = false;
+        }
+        self.scan_session.fetch_add(1, Ordering::Relaxed);
+        *self.drop_owed.lock().unwrap() = None;
+        tracing::warn!("Card dropper: no card released - auto-capture off");
+        self.emit("dropper_failed", json!({ "error": why }));
+    }
+
+    /// Releases the next card of a run; a failure turns auto-capture off (dropper_failed)
+    pub async fn release_next(
+        &self,
+        dropper: &crate::dropper::Dropper,
+        scanner: &crate::scanner::SharedScanner,
+        session: u64,
+        reason: &str,
+    ) {
+        match dropper.release(reason).await {
+            Ok(true) => scanner.state.lock().unwrap().awaiting_new_card = false,
+            Ok(false) => {}
+            Err(why) => self.dropper_failed(scanner, session, &why),
+        }
+    }
+
     pub fn emit(&self, event: &str, data: Value) {
         let packet = format!("42{NAMESPACE},{}", json!([event, data]));
         if let Some(tx) = self.out_tx.lock().unwrap().as_ref() {
@@ -203,10 +239,10 @@ impl ServerLink {
         if started_scanning && dropper.enabled() {
             let d = dropper.clone();
             let sc = scanner.clone();
+            let l = self.clone();
+            let sess = self.current_session();
             tokio::spawn(async move {
-                if d.pulse("scanning started").await {
-                    sc.state.lock().unwrap().awaiting_new_card = false;
-                }
+                l.release_next(&d, &sc, sess, "scanning started").await;
             });
         }
     }
@@ -688,9 +724,7 @@ impl ServerLink {
                                                 if !crate::release_after_focus(&sc, &l, sess).await {
                                                     return;
                                                 }
-                                                if d.pulse("review done").await {
-                                                    sc.state.lock().unwrap().awaiting_new_card = false;
-                                                }
+                                                l.release_next(&d, &sc, sess, "review done").await;
                                             });
                                         }
                                     }

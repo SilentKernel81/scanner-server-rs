@@ -287,9 +287,7 @@ async fn main() {
                                 if !release_after_focus(&s, &l, sess).await {
                                     return;
                                 }
-                                if d.pulse("after capture").await {
-                                    s.state.lock().unwrap().awaiting_new_card = false;
-                                }
+                                l.release_next(&d, &s, sess, "after capture").await;
                             });
                         }
                     })

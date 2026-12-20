@@ -3764,6 +3764,15 @@ function connectEvents() {
       loadScanTelemetry();
     } catch { /* ignore */ }
   });
+  // The card dropper released no card (empty, a card stuck): the station's auto-capture is off
+  S.sse.addEventListener('dropper_stop', (m) => {
+    try {
+      const ev = JSON.parse(m.data);
+      playTone('review');
+      toast(ev.message || 'The card dropper released no card: auto-capture is off', true);
+      loadStations();
+    } catch { /* ignore */ }
+  });
   // A station (the Android app) removed one of its cards, or took back its last one
   for (const name of ['tray_changed', 'review_changed']) {
     S.sse.addEventListener(name, () => {
