@@ -2597,26 +2597,38 @@ $('btn-find-feeders').onclick = async () => {
   const r = await sendStationCmd('find_feeders');
   const list = Array.isArray(r?.result) ? r.result : [];
   if (!list.length) { $('feeders-list').innerHTML = '<div class="muted">No network card feeders found on LAN.</div>'; return; }
-  $('feeders-list').innerHTML = list.map((f) => `
+  // Pairing takes the feeder's own key (the one set on its Wi-Fi page), passed through the station
+  // once and kept nowhere; the feeder then takes a key of the station's own, which only feeds cards
+  $('feeders-list').innerHTML = `
+    <div class="row" style="padding:0.35rem 0">
+      <label for="feeder-config-key">The feeder's key</label>
+      <input type="password" id="feeder-config-key" autocomplete="off" spellcheck="false" style="max-width:14rem">
+      <span class="muted">The key set on the feeder's own Wi-Fi page. Used once to pair, kept nowhere.</span>
+    </div>` + list.map((f) => `
     <div class="row-between" style="padding:0.35rem 0;border-bottom:1px solid var(--border)">
-      <span><strong>${esc(f.name || f.ip)}</strong> <span class="muted mono">${esc(f.ip)}</span> ${f.paired ? '<span class="pill">Paired</span>' : ''}</span>
-      <button class="sm primary" data-pair-ip="${esc(f.ip)}" data-pair-name="${esc(f.name || f.ip)}" data-pair-mac="${esc(f.mac || '')}">Pair &amp; Use</button>
+      <span><strong>${esc(f.name || f.ip)}</strong> <span class="muted mono">${esc(f.ip)}</span> ${f.paired ? `<span class="pill">Paired${f.station ? ` with ${esc(f.station)}` : ''}</span>` : ''}</span>
+      <button class="sm primary" data-pair-ip="${esc(f.ip)}">Pair &amp; Use</button>
     </div>`).join('');
   $('feeders-list').querySelectorAll('[data-pair-ip]').forEach((btn) => {
     btn.onclick = async () => {
-      const ip = btn.dataset.pairIp;
-      const key = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
-      const pr = await sendStationCmd('pair_feeder', [ip, key]);
-      if (pr?.ok) {
-        await sendStationSet({
-          dropper: {
-            enabled: true,
-            feeder: { ip, name: btn.dataset.pairName, mac: btn.dataset.pairMac || null },
-            pair_key: key,
-          },
-        });
-        toast(`Paired feeder ${btn.dataset.pairName}`);
-        loadStations();
+      const key = $('feeder-config-key').value;
+      if (!key) { toast("Type the feeder's key first", true); $('feeder-config-key').focus(); return; }
+      btn.disabled = true;
+      try {
+        const pr = await sendStationCmd('pair_feeder', [btn.dataset.pairIp, key]);
+        // The feeder and the key it took come from the station's answer (never made up here)
+        const paired = pr?.ok ? pr.result : null;
+        if (!paired?.feeder || !paired?.pair_key) return;
+        const st = S.stations.find((s) => s.id === S.activeStationId);
+        const cur = (st?.settings?.dropper && typeof st.settings.dropper === 'object') ? { ...st.settings.dropper } : {};
+        if (await sendStationSet({ dropper: { ...cur, enabled: true, feeder: paired.feeder, pair_key: paired.pair_key } })) {
+          $('feeder-config-key').value = '';
+          $('feeders-list').innerHTML = '';
+          toast(`Paired with ${paired.feeder.name || paired.feeder.ip}`);
+          loadStations();
+        }
+      } finally {
+        btn.disabled = false;
       }
     };
   });

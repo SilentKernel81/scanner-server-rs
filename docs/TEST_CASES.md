@@ -38,6 +38,7 @@ compare database rows, quantities, scans and batches before and after, not the p
 | ST-08 | P1 | Focus: check every N, before a run, on a sharpness drop, on drift | Lens kept sharp | Unit `focus.rs`; Live (C200) |
 | ST-09 | P1 | A card back at the end of a stack | The run stops, nothing added | Auto (picture); Never on a real camera |
 | ST-10 | P1 | A feeder: pairing, one card per capture, waiting for focus | One card each time | Stand-in only; Never with the real feeder |
+| ST-17 | P0 | Pair a feeder from Sharing & Stations: no key, a wrong key, the feeder's key; then Test Drop Card | No key: asked for it; wrong: the feeder's "wrong config key"; right: paired, the station keeps the key the feeder took (never one the page made up), the test card fed with it | Live 2026-12-19 (headless page, a test server and station on temp folders, a stand-in feeder with the firmware's key checks; Find stubbed: discovery searches the home network only) |
 | ST-11 | P2 | Server away during a run | Captures wait on disk, sent later | Live; **no test** of the station's outbox |
 | ST-12 | P2 | Debug trace dumps | Frames before and after, size capped | Unit `debug_trace.rs`; `card_gone_soon_after_capture` Never |
 | ST-13 | P1 | A capture while tracking at half resolution: corners a little off; far off (over 3% of the diagonal); no corner network | Measured again on the full-resolution frame; the tracked ones kept; kept | Unit `detector.rs` (made-up card); live frames 2026-12-19: picture similarity 0.624 -> 0.639 |
