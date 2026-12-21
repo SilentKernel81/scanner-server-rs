@@ -320,7 +320,9 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
   background: var(--bg-deep); border: 1px solid var(--border); display: block;
 }
 .qty-stepper { display: inline-flex; align-items: center; gap: 0.25rem; }
-.qty-stepper button { width: 22px; height: 22px; padding: 0; font-size: 0.82rem; border-radius: 5px; }
+.qty-stepper button { position: relative; width: 26px; height: 26px; padding: 0; font-size: 0.95rem; border-radius: 6px; }
+/* A larger place to hit than the button shows (Fitts): 6px more on every side */
+.qty-stepper button::after { content: ''; position: absolute; inset: -6px -4px; }
 .qty-stepper span { min-width: 20px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
@@ -426,7 +428,15 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 .stack-card-badge {
   position: absolute; top: 6px; right: 6px; background: rgba(15,23,42,0.88);
   color: #fff; font-size: 0.74rem; font-weight: 800; padding: 0.1rem 0.42rem; border-radius: 999px;
+  display: flex; align-items: center; gap: 0.3rem;
 }
+.stack-card { cursor: zoom-in; }
+.stack-card-badge button {
+  display: none; min-height: 0; width: 1.7rem; height: 1.7rem; padding: 0; border-radius: 999px;
+  font-size: 1rem; line-height: 1; font-weight: 800;
+}
+.stack-card:hover .stack-card-badge button, .stack-card:focus-within .stack-card-badge button { display: inline-block; }
+@media (hover: none) { .stack-card-badge button { display: inline-block; } }
 
 /* ---- Scanner Video, Tray & Review Workspace ---- */
 .video-box {
@@ -1024,3 +1034,7 @@ button.big { font-size: 1rem; min-height: 42px; padding: 0.45rem 1.05rem; }
 }
 .pic-lightbox img { max-width: 92vw; max-height: 92vh; border-radius: 14px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6); }
 img.expandable { cursor: zoom-in; }
+
+/* A deck card on its way out (count 0, the server asked) */
+.deck-row.removing, .stack-card.removing { opacity: 0.4; text-decoration: line-through; }
+.deck-grid > .skeleton { grid-column: 1 / -1; }

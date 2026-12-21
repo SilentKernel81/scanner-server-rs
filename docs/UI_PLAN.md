@@ -60,7 +60,7 @@ server (and a test station where a capture is needed), then installed.
 1 → 3 → 2 → 4 → 5. Steps 1 and 3 change how a dropper run feels and are small. Step 2 is the biggest
 change to a page you use. Steps 4 and 5 build on the CSS that 1 and 3 add.
 
-## The whole project (started 2026-12-21)
+## The whole project - done 2026-12-21 (A-E)
 The same five over every other tab. One commit per item, each tested in headless Chromium against a
 temp server with a collection and decks imported (never `~/.card-scanner` or the house server).
 

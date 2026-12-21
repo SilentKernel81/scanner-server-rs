@@ -150,7 +150,7 @@ function renderShareCollection() {
           <div class="card-tile-sub"><span><span class="rarity-dot rarity-${esc(rar)}"></span>${esc((it.set_code || '').toUpperCase())} #${esc(it.card_number || '')}</span><span>${esc(it.condition || '')}</span></div>
           ${CFG.show_locations && it.location ? `<div class="card-tile-tags"><span class="mini-tag">${esc(it.location)}</span></div>` : ''}
         </div>`;
-      tile.onclick = () => openReadOnlyCard(it);
+      tile.onclick = () => openReadOnlyCard(it, tile.querySelector('.card-tile-art img') || tile);
       grid.appendChild(tile);
     }
     wrap.innerHTML = '';
@@ -181,7 +181,7 @@ function renderShareCollection() {
         tr.onmouseenter = (e) => showHover(it.image_uri, e);
         tr.onmouseleave = hideHover;
       }
-      tr.onclick = () => openReadOnlyCard(it);
+      tr.onclick = () => openReadOnlyCard(it, tr.querySelector('img.thumb') || tr);
       tb.appendChild(tr);
     }
     wrap.innerHTML = '';
@@ -194,7 +194,23 @@ function renderShareCollection() {
   $('sh-pg-next').disabled = S.page >= totalPages;
 }
 
-function openReadOnlyCard(it) {
+// The card window grows out of the card clicked and shrinks back into it (as in the app's page)
+const REDUCED_MOTION = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+function zoomBetween(el, from, reverse = false) {
+  const to = el.getBoundingClientRect();
+  if (!from || !from.width || !to.width || REDUCED_MOTION.matches) return null;
+  const sc = Math.max(0.05, from.width / to.width);
+  const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+  const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+  const start = { transform: `translate(${dx}px, ${dy}px) scale(${sc})`, opacity: 0.2 };
+  const end = { transform: 'none', opacity: 1 };
+  return el.animate(reverse ? [end, start] : [start, end], { duration: reverse ? 180 : 240, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)', fill: 'forwards' });
+}
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && $('m-close')) $('m-close').click();
+});
+
+function openReadOnlyCard(it, origin = null) {
   hideHover();
   let back = false;
   const root = $('modal-root');
@@ -223,9 +239,24 @@ function openReadOnlyCard(it) {
         </div>
       </div>
     </div>`;
-  const close = () => { root.innerHTML = ''; };
+  const bg = $('modal-bg');
+  const box = bg.querySelector('.modal');
+  if (!REDUCED_MOTION.matches) {
+    bg.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180 });
+    zoomBetween(box, origin && origin.getBoundingClientRect());
+  }
+  const close = () => {
+    const from = origin && origin.isConnected ? origin.getBoundingClientRect() : null;
+    const a = REDUCED_MOTION.matches ? null : (from ? zoomBetween(box, from, true) : null);
+    if (!a) { if (root.contains(bg)) root.innerHTML = ''; return; }
+    bg.style.pointerEvents = 'none';
+    bg.id = '';
+    box.querySelector('#m-close').id = '';
+    bg.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: 'forwards' });
+    a.onfinish = () => { if (root.contains(bg)) root.innerHTML = ''; };
+  };
   $('m-close').onclick = close;
-  $('modal-bg').onclick = (e) => { if (e.target.id === 'modal-bg') close(); };
+  bg.onclick = (e) => { if (e.target === bg) close(); };
   if ($('m-flip')) $('m-flip').onclick = () => { back = !back; $('m-art').src = back ? it.back_image_uri : it.image_uri; };
 }
 

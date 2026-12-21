@@ -227,11 +227,11 @@ const APP_HTML: &str = r#"<!doctype html>
       <div id="col-inventory-wrap">
         <div id="col-content"><div class="empty-state">Loading your collection...</div></div>
         <div class="pager" id="col-pager" hidden>
-          <button class="sm" id="pg-first">&laquo; First</button>
-          <button class="sm" id="pg-prev">&lsaquo; Prev</button>
+          <button id="pg-first">&laquo; First</button>
+          <button id="pg-prev">&lsaquo; Prev</button>
           <span class="muted" id="pg-text"></span>
-          <button class="sm" id="pg-next">Next &rsaquo;</button>
-          <button class="sm" id="pg-last">Last &raquo;</button>
+          <button id="pg-next">Next &rsaquo;</button>
+          <button id="pg-last">Last &raquo;</button>
         </div>
       </div>
 
@@ -280,7 +280,7 @@ const APP_HTML: &str = r#"<!doctype html>
             </div>
           </div>
         </div>
-        <div class="deck-grid" id="deck-grid"></div>
+        <div class="deck-grid" id="deck-grid"><div class="skeleton" role="status" aria-label="Loading your decks"><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div></div></div>
       </div>
 
       <div id="deck-builder-view" hidden>
@@ -367,7 +367,7 @@ const APP_HTML: &str = r#"<!doctype html>
       </div>
 
       <div id="trades-panel-open">
-        <div id="trades-open-list"><div class="empty-state">Loading open trades...</div></div>
+        <div id="trades-open-list"><div class="skeleton" role="status" aria-label="Loading open trades"><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div></div></div>
       </div>
 
       <div id="trades-panel-spares" hidden>
@@ -402,7 +402,7 @@ const APP_HTML: &str = r#"<!doctype html>
       </div>
 
       <div id="trades-panel-history" hidden>
-        <div id="trades-history-list"><div class="empty-state">No confirmed trades yet.</div></div>
+        <div id="trades-history-list"><div class="skeleton" role="status" aria-label="Loading the trade history"><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div></div></div>
       </div>
 
       <div id="trades-panel-others" hidden>
@@ -418,7 +418,7 @@ const APP_HTML: &str = r#"<!doctype html>
               <input type="file" id="others-file" accept=".csv,text/csv" hidden>
             </div>
           </div>
-          <div id="others-list"><div class="empty-state">No collection imported yet.</div></div>
+          <div id="others-list"><div class="skeleton" role="status" aria-label="Loading others' collections"><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div></div></div>
         </div>
         <div class="panel" id="others-browse" hidden>
           <div class="row-between" style="margin-bottom:0.5rem">
@@ -453,7 +453,7 @@ const APP_HTML: &str = r#"<!doctype html>
               <button class="sm danger" id="buy-clear">Empty the list</button>
             </div>
           </div>
-          <div id="buy-list"><div class="empty-state">Nothing on the buy list.</div></div>
+          <div id="buy-list"><div class="skeleton" role="status" aria-label="Loading the buy list"><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div><div class="skel-row"><span class="skel skel-thumb"></span><span class="skel skel-line"></span><span class="skel skel-short"></span></div></div></div>
         </div>
       </div>
     </section>

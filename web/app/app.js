@@ -91,6 +91,14 @@ function closeExpandedPicture(now = false) {
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && $('pic-lightbox')) { ev.stopPropagation(); closeExpandedPicture(); }
 }, true);
+// Esc closes the window open (any of them: they all have a Close button)
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape' || ev.defaultPrevented || $('pic-lightbox')) return;
+  const bg = $('modal-bg');
+  if (!bg || bg.style.pointerEvents === 'none') return;
+  const btn = bg.querySelector('#m-close');
+  if (btn) { ev.preventDefault(); btn.click(); }
+});
 // A thumbnail that opens large on a click (and shows its picture on hover)
 function expandable(el, url) {
   if (!el || !url) return;
@@ -726,7 +734,7 @@ function renderCollectionSummary() {
 function updateBulkBar() {
   const n = S.selectedIds.size;
   $('bulk-bar').hidden = (n === 0);
-  if (n > 0) $('bulk-count').textContent = `${n} selected`;
+  if (n > 0) setCount($('bulk-count'), `${n} selected`);
 }
 
 function toggleSelect(id, idx, shiftKey, checked) {
@@ -815,7 +823,8 @@ function renderCollection() {
           tile.classList.toggle('selected', S.selectedIds.has(it.id));
         };
       }
-      tile.onclick = () => openCardModal(it);
+      tile.dataset.item = itemKey(it);
+      tile.onclick = () => openCardModal(it, tile.querySelector('.card-tile-art img') || tile);
       grid.appendChild(tile);
     });
     wrap.innerHTML = '';
@@ -881,7 +890,8 @@ function renderCollection() {
         tr.querySelector('.q-inc').onclick = (ev) => { ev.stopPropagation(); stepQty(it, +1); };
       }
       hoverPicture(tr.querySelector('img.thumb'), it.image_uri);
-      tr.onclick = () => openCardModal(it);
+      tr.dataset.item = itemKey(it);
+      tr.onclick = () => openCardModal(it, tr.querySelector('img.thumb') || tr);
       tbody.appendChild(tr);
     });
     wrap.innerHTML = '';
@@ -895,19 +905,33 @@ function renderCollection() {
   updateBulkBar();
 }
 
-async function stepQty(it, delta) {
-  const next = (it.quantity || 1) + delta;
+// − / + in the Collection's list: the new count at once, the server after (in order); refused: put back
+let qtyQueue = Promise.resolve();
+function stepQty(it, delta) {
+  const before = it.quantity || 1;
+  const next = before + delta;
   if (next <= 0) {
     queueUndoDelete([it]);
     return;
-  } else {
+  }
+  it.quantity = next;
+  const row = document.querySelector(`#col-content tr[data-item="${CSS.escape(itemKey(it))}"]`);
+  const n = row && row.querySelector('.qty-stepper span');
+  if (n) n.textContent = String(next);
+  const seq = it._qtySeq = (it._qtySeq || 0) + 1;
+  qtyQueue = qtyQueue.then(async () => {
     try {
       const res = await api('/api/collection/' + it.id, { method: 'PATCH', body: JSON.stringify({ quantity: next }) });
+      if (seq !== it._qtySeq) return; // a later click is on its way
       Object.assign(it, res.item);
-    } catch (e) { toast(e.message, true); return; }
-  }
-  rebuildFilterDropdowns();
-  applyFiltersAndRender();
+    } catch (e) {
+      toast(e.message, true);
+      it.quantity = before;
+    }
+    rebuildFilterDropdowns();
+    applyFiltersAndRender();
+    pulse(document.querySelector(`#col-content tr[data-item="${CSS.escape(itemKey(it))}"]`), 'row');
+  });
 }
 
 /* ---- Collection Statistics Sub-Tab ---- */
@@ -997,13 +1021,69 @@ function renderCollectionStats() {
           <div class="card-tile-name">${esc(it.card_name)}</div>
           <div class="card-tile-sub"><span>${esc((it.set_code || '').toUpperCase())}</span><span>${esc(it.finish)}</span></div>
         </div>`;
-      div.onclick = () => openCardModal(it);
+      div.dataset.item = itemKey(it);
+      div.onclick = () => openCardModal(it, div.querySelector('.card-tile-art img') || div);
       topWrap.appendChild(div);
     });
   }
 }
 
 /* ---- Card Detail & Edit Modal (with Flip + Switch Printing) ---- */
+// The card window grows out of the card clicked and shrinks back into it (expand the same element).
+// Where it came from is found again by the item's key on close: the list may have been drawn again
+let cardWindowFrom = null;
+function itemKey(it) { return String(it.id ?? it.card_id ?? it.card_name ?? ''); }
+function zoomBetween(el, from, reverse = false) {
+  const to = el.getBoundingClientRect();
+  if (!from || !from.width || !to.width || REDUCED_MOTION.matches) return null;
+  const sc = Math.max(0.05, from.width / to.width);
+  const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+  const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+  const start = { transform: `translate(${dx}px, ${dy}px) scale(${sc})`, opacity: 0.2 };
+  const end = { transform: 'none', opacity: 1 };
+  return el.animate(reverse ? [end, start] : [start, end], { duration: reverse ? 180 : 240, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)', fill: 'forwards' });
+}
+function growCardWindow() {
+  const bg = $('modal-bg');
+  const box = bg && bg.querySelector('.modal');
+  if (!box || REDUCED_MOTION.matches) return;
+  bg.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180 });
+  zoomBetween(box, cardWindowFrom && cardWindowFrom.rect);
+}
+function cardWindowOriginEl(key) {
+  return [...document.querySelectorAll(`[data-item="${CSS.escape(key)}"]`)].find((e) => e.offsetParent !== null) || null;
+}
+function cardWindowOrigin() {
+  if (!cardWindowFrom) return null;
+  const hit = cardWindowOriginEl(cardWindowFrom.key);
+  if (!hit) return null;
+  const img = hit.querySelector('.card-tile-art img, img.thumb') || hit;
+  const r = img.getBoundingClientRect();
+  return r.bottom > 0 && r.top < innerHeight ? r : null;
+}
+// changed: the card was edited - its tile or row pulses once the window is back in it
+function closeCardWindow(changed = false) {
+  const root = $('modal-root');
+  const bg = $('modal-bg');
+  modalItem = null;
+  const box = bg && bg.querySelector('.modal');
+  const from = cardWindowOrigin();
+  const key = cardWindowFrom && cardWindowFrom.key;
+  cardWindowFrom = null;
+  let finished = false;
+  const done = () => {
+    if (finished) return;
+    finished = true;
+    if (bg && root.contains(bg)) root.innerHTML = '';
+    if (changed && key) { const el = cardWindowOriginEl(key); pulse(el, el && el.tagName === 'TR' ? 'row' : 'ring'); }
+  };
+  if (!box || REDUCED_MOTION.matches) { done(); return; }
+  bg.style.pointerEvents = 'none';
+  bg.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: 'forwards' });
+  const a = from ? zoomBetween(box, from, true) : box.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(0.96)' }], { duration: 150, fill: 'forwards' });
+  if (a) a.onfinish = done; else done();
+  setTimeout(done, 400);
+}
 let modalItem = null;
 let modalShowingBack = false;
 
@@ -1028,8 +1108,9 @@ function showModalArt(view) {
   if ($('m-views')) $('m-views').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.view === (showScan ? 'scan' : 'card')));
 }
 
-async function openCardModal(it) {
+async function openCardModal(it, origin = null) {
   hideHoverPreview();
+  cardWindowFrom = { key: itemKey(it), rect: origin ? origin.getBoundingClientRect() : null };
   modalItem = it;
   modalScans = [];
   modalScanIndex = 0;
@@ -1066,7 +1147,8 @@ async function openCardModal(it) {
           </div>
         </div>
       </div>`;
-    const close = () => { root.innerHTML = ''; modalItem = null; };
+    const close = () => closeCardWindow();
+    growCardWindow();
     $('m-close').onclick = close;
     $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
     if ($('m-flip')) $('m-flip').onclick = () => { modalShowingBack = !modalShowingBack; $('m-art').src = modalShowingBack ? it.back_image_uri : it.image_uri; };
@@ -1150,7 +1232,8 @@ async function openCardModal(it) {
       </div>
     </div>`;
 
-  const close = () => { root.innerHTML = ''; modalItem = null; };
+  const close = (changed) => closeCardWindow(changed === true);
+  growCardWindow();
   $('m-close').onclick = close;
   $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
   if ($('m-flip')) {
@@ -1190,7 +1273,7 @@ async function openCardModal(it) {
         await loadCollection(true);
       }
       toast(body.split_quantity ? `${split} of ${it.quantity} copies changed` : (res.item && res.item.id !== it.id ? 'Merged with the matching entry' : 'Saved changes'));
-      close();
+      close(true);
     } catch (e) { toast(e.message, true); }
   };
 
@@ -1738,7 +1821,10 @@ async function loadDecks() {
     S.decks = res.decks || [];
     if (S.activeDeckId) openDeck(S.activeDeckId);
     else renderDeckGallery();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    toast(e.message, true);
+    if ($('deck-grid').querySelector('.skeleton')) $('deck-grid').innerHTML = `<div class="empty-state">Failed to load your decks: ${esc(e.message)}</div>`;
+  }
 }
 
 function renderDeckGallery() {
@@ -1882,6 +1968,8 @@ function renderDeckBuilder() {
 
   // Format Legality badge & expandable issue list
   const leg = det.legality;
+  // The server names the format by its id: its label is the deck's format list's
+  if (leg && !leg.format_label) leg.format_label = [...$('db-format').options].find((o) => o.value === leg.format)?.textContent || leg.format || 'this format';
   const legBtn = $('db-legality-btn');
   const legBox = $('db-legality-box');
   if (legBtn && legBox) {
@@ -1963,11 +2051,14 @@ function renderDeckBuilder() {
         const sc = document.createElement('div');
         sc.className = 'stack-card';
         sc.innerHTML = `${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : `<div style="padding:1rem;background:var(--card)">${esc(c.card_name)}</div>`}
-          <div class="stack-card-badge">&times;${c.quantity}${c.owned_quantity < c.quantity ? ' · Need ' + (c.quantity - c.owned_quantity) : ''}</div>`;
+          <div class="stack-card-badge"><button class="sc-dec" title="One copy less">−</button><span>&times;${c.quantity}${c.owned_quantity < c.quantity ? ' · Need ' + (c.quantity - c.owned_quantity) : ''}</span><button class="sc-inc" title="One copy more">+</button></div>`;
         if ((c.elsewhere || []).length) sc.title = 'Also in: ' + c.elsewhere.map((u) => `${u.deck} (${u.quantity})`).join(', ');
-        sc.onclick = () => {
-          if (confirm(`Remove 1× ${c.card_name} from deck?`)) adjustDeckCard(c, -1);
-        };
+        sc.dataset.deckCard = c.id;
+        // A click shows the card large (it used to remove a copy); − / + on its badge change the count
+        const scImg = sc.querySelector('img');
+        sc.onclick = () => { if (scImg) expandPicture(scImg, c.image_uri.replace('/normal/', '/large/')); };
+        sc.querySelector('.sc-dec').onclick = (ev) => { ev.stopPropagation(); adjustDeckCard(c, -1); };
+        sc.querySelector('.sc-inc').onclick = (ev) => { ev.stopPropagation(); adjustDeckCard(c, +1); };
         sl.appendChild(sc);
       }
       stacks.appendChild(col);
@@ -1985,6 +2076,7 @@ function renderDeckBuilder() {
         const miss = Math.max(0, c.quantity - c.owned_quantity);
         const row = document.createElement('div');
         row.className = 'deck-row';
+        row.dataset.deckCard = c.id;
         row.innerHTML = `
           <div class="qty-stepper">
             <button class="dc-dec">−</button>
@@ -2063,7 +2155,7 @@ $('btn-deck-url').onclick = () => {
 $('db-suggest').onclick = async () => {
   const det = S.activeDeckDetail;
   const paper = det.deck.kind !== 'arena';
-  modalShell('Suggestions', '<div id="sg-body" class="muted">Asking EDHREC…</div>', true);
+  modalShell('Suggestions', `<div id="sg-body"><div class="muted">Asking EDHREC…</div>${skeletonRows(6, 'Asking EDHREC')}</div>`, true);
   let res;
   try { res = await api(`/api/decks/${S.activeDeckId}/suggestions`); } catch (e) { $('sg-body').textContent = e.message; return; }
   if (res.message) { $('sg-body').textContent = res.message; return; }
@@ -2111,7 +2203,7 @@ $('db-suggest').onclick = async () => {
 /* Public decks with this commander, or of this format */
 $('db-popular').onclick = async () => {
   const kind = S.activeDeckDetail.deck.kind;
-  modalShell('Popular Decks', '<div id="pop-body" class="muted">Asking Archidekt and Moxfield…</div>', true);
+  modalShell('Popular Decks', `<div id="pop-body"><div class="muted">Asking Archidekt and Moxfield…</div>${skeletonRows(6, 'Asking Archidekt and Moxfield')}</div>`, true);
   let res;
   try { res = await api(`/api/decks/popular?deck_id=${S.activeDeckId}`); } catch (e) { $('pop-body').textContent = e.message; return; }
   const body = $('pop-body');
@@ -2162,19 +2254,41 @@ $('db-arena').onclick = async () => {
   };
 };
 
-async function adjustDeckCard(c, delta) {
+// − / + on a deck's card: the new count shows at once, the server after (one request at a time, in
+// order, so quick clicks end on the last count); the deck is drawn again from the server's answer
+// to the last click, and the row pulses. Refused: the deck as the server has it, and why
+let deckAdjustSeq = 0;
+let deckAdjustQueue = Promise.resolve();
+function deckCardEls(c) {
+  return [...document.querySelectorAll(`#db-cards [data-deck-card="${CSS.escape(String(c.id))}"]`)];
+}
+function adjustDeckCard(c, delta) {
+  if (c.quantity <= 0) return;
   const next = c.quantity + delta;
-  if (next <= 0) {
-    await api(`/api/decks/${S.activeDeckId}/cards/${c.id}`, { method: 'DELETE' });
-    openDeck(S.activeDeckId);
-  } else {
-    const res = await api(`/api/decks/${S.activeDeckId}/cards`, {
-      method: 'POST',
-      body: JSON.stringify({ card_name: c.card_name, card_id: c.card_id, quantity: next, board: c.board }),
-    });
-    S.activeDeckDetail = res.detail;
-    renderDeckBuilder();
+  c.quantity = next;
+  for (const el of deckCardEls(c)) {
+    const n = el.querySelector('.qty-stepper span, .stack-card-badge span');
+    if (n) n.textContent = el.classList.contains('stack-card') ? `×${next}` : String(next);
+    el.classList.toggle('removing', next <= 0);
   }
+  const deckId = S.activeDeckId;
+  const seq = ++deckAdjustSeq;
+  deckAdjustQueue = deckAdjustQueue.then(async () => {
+    try {
+      const res = next <= 0
+        ? await api(`/api/decks/${deckId}/cards/${c.id}`, { method: 'DELETE' })
+        : await api(`/api/decks/${deckId}/cards`, {
+          method: 'POST',
+          body: JSON.stringify({ card_name: c.card_name, card_id: c.card_id, quantity: next, board: c.board }),
+        });
+      if (seq !== deckAdjustSeq || S.activeDeckId !== deckId) return;
+      if (res && res.detail) { S.activeDeckDetail = res.detail; renderDeckBuilder(); } else await openDeck(deckId);
+      for (const el of deckCardEls(c)) pulse(el, 'row');
+    } catch (e) {
+      toast(e.message, true);
+      if (S.activeDeckId === deckId) openDeck(deckId);
+    }
+  });
 }
 
 $('db-save-meta').onclick = async () => {
@@ -4945,8 +5059,8 @@ async function loadTrades() {
       S.priceSource = res.price_source;
       S.priceSymbol = res.price_source.symbol || '$';
     }
-    $('trades-open-badge').textContent = String(TRADES.open.length);
-    $('trades-hist-badge').textContent = String(TRADES.history.length);
+    setCount($('trades-open-badge'), String(TRADES.open.length));
+    setCount($('trades-hist-badge'), String(TRADES.history.length));
     const openVal = TRADES.open.reduce((a, t) => a + (t.total_value || 0), 0);
     const openCopies = TRADES.open.reduce((a, t) => a + (t.total_copies || 0), 0);
     $('trades-summary').textContent = TRADES.open.length
@@ -4956,7 +5070,11 @@ async function loadTrades() {
     renderTradeHistory();
     if (TRADES.sub === 'spares') loadSpares();
     loadBuyList();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    toast(e.message, true);
+    // A list never loaded: why, instead of its outline
+    for (const id of ['trades-open-list', 'trades-history-list']) if ($(id) && $(id).querySelector('.skeleton')) $(id).innerHTML = `<div class="empty-state">Could not load: ${esc(e.message)}</div>`;
+  }
 }
 
 /* The export formats a trade, the buy list and the collection share (card_csv.rs) */
@@ -5254,7 +5372,11 @@ async function loadOthers() {
     OTHERS.list = res.collections || [];
     if (OTHERS.view && !OTHERS.list.some((c) => c.id === OTHERS.view.id)) closeOthers();
     renderOthersList();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    toast(e.message, true);
+    // A list never loaded: why, instead of its outline
+    for (const id of ['others-list']) if ($(id) && $(id).querySelector('.skeleton')) $(id).innerHTML = `<div class="empty-state">Could not load: ${esc(e.message)}</div>`;
+  }
 }
 
 function renderOthersList() {
@@ -5386,14 +5508,18 @@ async function loadBuyList() {
     const res = await api('/api/buy_list');
     OTHERS.buy = res.cards || [];
     renderBuyList();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    toast(e.message, true);
+    // A list never loaded: why, instead of its outline
+    for (const id of ['buy-list']) if ($(id) && $(id).querySelector('.skeleton')) $(id).innerHTML = `<div class="empty-state">Could not load: ${esc(e.message)}</div>`;
+  }
 }
 
 function renderBuyList() {
   const list = OTHERS.buy;
   const copies = list.reduce((a, c) => a + c.quantity, 0);
   const value = list.reduce((a, c) => a + (c.price || 0) * c.quantity, 0);
-  $('trades-buy-badge').textContent = String(copies);
+  setCount($('trades-buy-badge'), String(copies));
   $('buy-summary').textContent = list.length ? `· ${copies} card(s) · ${fmtMoney(value)}` : '';
   $('buy-export').innerHTML = `<option value="">Export…</option>${EXPORT_FORMATS.map(([id, label]) => `<option value="${id}">${esc(label)}</option>`).join('')}`;
   $('buy-export').hidden = !list.length;
@@ -5893,7 +6019,7 @@ async function openPrintedPrecons(closeModal) {
     const params = new URLSearchParams({ format: $('pp-fmt').value, limit: '80' });
     const q = $('pp-q').value.trim();
     if (q) params.set('q', q);
-    body.innerHTML = '<div class="muted">Loading MTGJSON&rsquo;s precons...</div>';
+    body.innerHTML = `<div class="muted">Loading MTGJSON&rsquo;s precons...</div>${skeletonRows(6, 'Loading precons')}`;
     try {
       const res = await api('/api/precons?' + params.toString());
       if (!res.precons.length) { body.innerHTML = '<div class="muted">No precon matches.</div>'; return; }
@@ -5906,7 +6032,7 @@ async function openPrintedPrecons(closeModal) {
     } catch (e) { body.innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
   };
   const view = async (file) => {
-    body.innerHTML = '<div class="muted">Loading the deck...</div>';
+    body.innerHTML = `<div class="muted">Loading the deck...</div>${skeletonRows(6, 'Loading the deck')}`;
     try {
       const res = await api(`/api/precons/${encodeURIComponent(file)}`);
       const p = res.precon;
