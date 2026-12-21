@@ -63,6 +63,8 @@ pub struct ScannerState {
 
     // Detection & settling
     pub card_detected: bool,
+    pub card_clipped: bool,
+    pub clipped_since: Option<Instant>,
     pub stable_frames: usize,
     pub awaiting_new_card: bool,
     pub card_in_focus: bool,
@@ -164,6 +166,8 @@ impl SharedScanner {
             focus_sweep_running: false,
             focus_probe_running: false,
             card_detected: false,
+            card_clipped: false,
+            clipped_since: None,
             stable_frames: 0,
             awaiting_new_card: false,
             card_in_focus: false,
@@ -232,6 +236,7 @@ impl SharedScanner {
         let st = self.state.lock().unwrap();
         json!({
             "detected": st.card_detected,
+            "clipped": st.card_clipped,
             "stable_frames": st.stable_frames,
             "required_frames": st.required_stable_frames,
             "is_stable": st.stable_frames >= st.required_stable_frames,
@@ -453,14 +458,16 @@ impl SharedScanner {
 
     /// Blocking capture loop thread. Calls `on_auto_capture()` whenever a card settles and is ready,
     /// and `on_focus_locked(pos)` whenever a focus sweep locks onto a focus position.
-    pub fn run_capture_thread<F, G>(
+    pub fn run_capture_thread<F, G, H>(
         self,
         shutdown: Arc<std::sync::atomic::AtomicBool>,
         on_auto_capture: F,
         on_focus_locked: G,
+        on_card_clipped: H,
     ) where
         F: Fn() + Send + 'static,
         G: Fn(i64) + Send + 'static,
+        H: Fn() + Send + 'static,
     {
         let neural = CornerNet::load(&self.cfg.neural, &self.cfg.top_dir);
         let detector = Arc::new(ObjectDetector::new(self.cfg.allow_landscape, neural));
@@ -788,10 +795,32 @@ impl SharedScanner {
                 detector.detect_with(&frame, prev_corners, !preview_only)
             };
             last_det = det.clone();
-            prev_corners = det.as_ref().map(|d| d.corners);
+            // Deadband anchor for CornerNet's Stage-2 refine window: feeding raw sub-pixel
+            // jitter straight back into the crop window creates a 3-frame limit-cycle wobble
+            // (~0.008–0.010 normalized move/frame) on deep stacks. Hold the anchor fixed while
+            // the card moves <= 1.5% of its height; update immediately when a card actually moves.
+            prev_corners = match (&det, prev_corners) {
+                (None, _) => None,
+                (Some(d), None) => Some(d.corners),
+                (Some(d), Some(anchor)) => {
+                    let size = d.corners[0].dist(d.corners[3]).max(1.0);
+                    let drift = d
+                        .corners
+                        .iter()
+                        .zip(anchor.iter())
+                        .map(|(a, b)| a.dist(*b) / size)
+                        .fold(0.0f32, f32::max);
+                    if drift > 0.015 {
+                        Some(d.corners)
+                    } else {
+                        Some(anchor)
+                    }
+                }
+            };
 
             // Compute sharpness on card ROI only (avoids whole-frame grayscale conversion)
             let mut trigger_capture = false;
+            let mut trigger_clipped_stop = false;
             let mut dump_reason: Option<&str> = None;
             let mut trace_info: Option<(bool, Value)> = None;
             let (sharpness, roi_luma) = match &det {
@@ -820,7 +849,8 @@ impl SharedScanner {
                 if let Some(ref d) = det {
                     let sx = prev.w as f32 / frame.w as f32;
                     let sy = prev.h as f32 / frame.h as f32;
-                    draw_quad_outline(&mut prev, &d.corners, sx, sy, [0, 230, 118]);
+                    let color = if d.clipped { [255, 165, 0] } else { [0, 230, 118] };
+                    draw_quad_outline(&mut prev, &d.corners, sx, sy, color);
                 }
                 encode_jpeg(&prev, 70)
             } else {
@@ -851,8 +881,43 @@ impl SharedScanner {
                 let mut debug_luma_delta = 0.0f32;
                 let debug_score = det.as_ref().map(|d| d.score).unwrap_or(0.0);
                 if let Some(d) = det {
+                    if d.clipped {
+                        // Half-dropped / hanging card extending outside the camera frame: never
+                        // count stability or auto-capture it. If it stays jammed for > 4 s during
+                        // auto-capture, stop cleanly and alert the user.
+                        st.missing_frames = 0;
+                        st.card_detected = false;
+                        st.card_clipped = true;
+                        st.stable_frames = 0;
+                        st.jitter_misses = 0;
+                        st.settled_history.clear();
+                        st.settled_corners = None;
+                        st.card_in_focus = false;
+                        st.last_roi_luma = None;
+                        st.last_detection = Some(d);
+                        let can_stop = st.auto_capture_enabled
+                            && !st.awaiting_new_card
+                            && !st.card_under_review
+                            && !st.capture_pending
+                            && !st.focus_sweep_running
+                            && !st.focus_probe_running;
+                        if can_stop {
+                            let since = *st.clipped_since.get_or_insert(now);
+                            if now.duration_since(since) >= Duration::from_secs(4) {
+                                st.clipped_since = None;
+                                trigger_clipped_stop = true;
+                                if debug_on {
+                                    dump_reason = Some("card_clipped");
+                                }
+                            }
+                        } else {
+                            st.clipped_since = None;
+                        }
+                    } else {
                     st.missing_frames = 0;
                     st.card_detected = true;
+                    st.card_clipped = false;
+                    st.clipped_since = None;
                     st.card_in_focus = sharpness >= self.cfg.min_sharpness;
 
                     let still = if let Some(prev_c) = st.settled_corners {
@@ -940,8 +1005,11 @@ impl SharedScanner {
                             trigger_capture = true;
                         }
                     }
+                    }
                 } else {
                     st.card_detected = false;
+                    st.card_clipped = false;
+                    st.clipped_since = None;
                     st.stable_frames = 0;
                     st.jitter_misses = 0;
                     st.settled_history.clear();
@@ -980,6 +1048,7 @@ impl SharedScanner {
                         && st.stable_frames < st.required_stable_frames;
                     trace_info = Some((waiting, json!({
                         "card_detected": st.card_detected,
+                        "card_clipped": st.card_clipped,
                         "in_focus": st.card_in_focus,
                         "stable_frames": st.stable_frames,
                         "required_stable_frames": st.required_stable_frames,
@@ -1001,7 +1070,9 @@ impl SharedScanner {
                 trace.waiting(waiting, info);
             }
 
-            if trigger_capture {
+            if trigger_clipped_stop {
+                on_card_clipped();
+            } else if trigger_capture {
                 on_auto_capture();
             }
         }

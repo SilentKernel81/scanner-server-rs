@@ -4101,6 +4101,7 @@ function ensureReviewKeys() {
 // The dropper's error (card-station dropper.rs) as a short title and what to do
 function dropperStopText(err) {
   const then = 'then turn Auto-Capture on.';
+  if (/clipped|not drop completely|frame edge/i.test(err)) return ['Card did not drop flat', `Remove it (or put it back in the feeder), ${then}`];
   if (/magazine empty|no card seen/i.test(err)) return ['Dropper empty', `Refill it, ${then}`];
   if (/did not answer|did not finish/i.test(err)) return ['Dropper not answering', `Check its power and Wi-Fi, ${then}`];
   if (/key/i.test(err)) return ['Dropper refused the key', 'Pair it again in Sharing & Stations.'];

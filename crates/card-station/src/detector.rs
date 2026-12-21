@@ -18,6 +18,8 @@ pub struct Detection {
     pub bbox: (usize, usize, usize, usize),
     pub corners: [Point; 4],
     pub score: f32,
+    /// True when the card extends outside the camera frame (e.g. half-dropped / hanging on tray wall).
+    pub clipped: bool,
 }
 
 pub struct ObjectDetector {
@@ -112,11 +114,12 @@ impl ObjectDetector {
                 return None;
             }
             if let Some((corners, score)) = found {
-                if let Some(ordered) = self.plausible_neural(corners, score, rgb) {
+                if let Some((ordered, clipped)) = self.plausible_neural_checked(corners, score, rgb) {
                     return Some(Detection {
                         bbox: bbox_from_corners(&ordered, rgb.w, rgb.h),
                         corners: ordered,
                         score,
+                        clipped,
                     });
                 }
             }
@@ -126,8 +129,10 @@ impl ObjectDetector {
 
     /// The network's corners, ordered, when they are a card: sure enough (score 0.5), convex,
     /// near-rectangular under perspective (rejects 1-corner hallucinations), a card's shape
-    /// (within 25%), upright unless landscape is allowed, within frame bounds, and not the whole picture.
-    fn plausible_neural(&self, corners: [Point; 4], score: f32, rgb: &ImgRgb) -> Option<[Point; 4]> {
+    /// (within 25%), upright unless landscape is allowed, and not the whole picture.
+    /// Returns `(ordered, clipped)` where `clipped = true` if any corner extends more than 3%
+    /// outside the frame (up to 20% — catches half-dropped cards hanging off the tray edge).
+    fn plausible_neural_checked(&self, corners: [Point; 4], score: f32, rgb: &ImgRgb) -> Option<([Point; 4], bool)> {
         if score < 0.5 || corners.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
             return None;
         }
@@ -155,17 +160,36 @@ impl ObjectDetector {
         }
         let ratio = w.max(h) / w.min(h);
         let landscape_ok = self.allow_landscape || h >= w;
-        let pad_x = rgb.w as f32 * 0.15;
-        let pad_y = rgb.h as f32 * 0.15;
-        let in_bounds = ordered.iter().all(|p| {
-            p.x >= -pad_x && p.x <= rgb.w as f32 + pad_x && p.y >= -pad_y && p.y <= rgb.h as f32 + pad_y
+        let max_pad_x = rgb.w as f32 * 0.20;
+        let max_pad_y = rgb.h as f32 * 0.20;
+        let near_frame = ordered.iter().all(|p| {
+            p.x >= -max_pad_x
+                && p.x <= rgb.w as f32 + max_pad_x
+                && p.y >= -max_pad_y
+                && p.y <= rgb.h as f32 + max_pad_y
         });
-        (landscape_ok
-            && in_bounds
+        if !(landscape_ok
+            && near_frame
             && (ratio - CARD_ASPECT_RATIO).abs() / CARD_ASPECT_RATIO < 0.25
             && is_rectangular(&ordered, 0.25, 22.0)
             && !is_whole_picture(&ordered, rgb.w, rgb.h))
-            .then_some(ordered)
+        {
+            return None;
+        }
+        let tight_pad_x = rgb.w as f32 * 0.03;
+        let tight_pad_y = rgb.h as f32 * 0.03;
+        let fully_in_bounds = ordered.iter().all(|p| {
+            p.x >= -tight_pad_x
+                && p.x <= rgb.w as f32 + tight_pad_x
+                && p.y >= -tight_pad_y
+                && p.y <= rgb.h as f32 + tight_pad_y
+        });
+        Some((ordered, !fully_in_bounds))
+    }
+
+    fn plausible_neural(&self, corners: [Point; 4], score: f32, rgb: &ImgRgb) -> Option<[Point; 4]> {
+        let (ordered, clipped) = self.plausible_neural_checked(corners, score, rgb)?;
+        (!clipped).then_some(ordered)
     }
 
     /// The card's corners measured again on the full-resolution capture frame, when live tracking ran
@@ -274,6 +298,7 @@ impl ObjectDetector {
             bbox: bbox_from_corners(&full_corners, rgb.w, rgb.h),
             corners: full_corners,
             score: 0.9,
+            clipped: false,
         })
     }
 }
@@ -349,5 +374,35 @@ mod capture_refine_tests {
         // No network: the tracked corners as they were
         let plain = ObjectDetector::new(false, None);
         assert_eq!(worst_error(&plain.refine_for_capture(&full, off), &off), 0.0);
+    }
+
+    #[test]
+    fn half_dropped_card_extending_outside_frame_is_flagged_clipped() {
+        let det = ObjectDetector::new(false, None);
+        let frame = ImgRgb::new(544, 704);
+        // Fully seated card inside the tray -> not clipped
+        let seated = [
+            Point::new(62.0, 64.0),
+            Point::new(492.0, 64.0),
+            Point::new(492.0, 652.0),
+            Point::new(62.0, 652.0),
+        ];
+        let (_, clipped) = det
+            .plausible_neural_checked(seated, 0.99, &frame)
+            .expect("seated card should be plausible");
+        assert!(!clipped);
+
+        // Card hanging 12% past the right frame edge -> plausible geometry, but clipped=true
+        let hanging = [
+            Point::new(180.0, 64.0),
+            Point::new(610.0, 64.0),
+            Point::new(610.0, 652.0),
+            Point::new(180.0, 652.0),
+        ];
+        let (_, clipped) = det
+            .plausible_neural_checked(hanging, 0.99, &frame)
+            .expect("hanging card should still be recognized as clipped");
+        assert!(clipped);
+        assert!(det.plausible_neural(hanging, 0.99, &frame).is_none());
     }
 }

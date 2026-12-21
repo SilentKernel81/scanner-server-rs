@@ -309,6 +309,8 @@ async fn main() {
                 let up_cb = uploader.clone();
                 let lnk_cb = link.clone();
                 let lnk_focus = link.clone();
+                let lnk_clip = link.clone();
+                let sc_clip = scanner.clone();
                 let dr_cb = dropper.clone();
                 let stop_flag = cam_shutdown.clone();
                 cam_thread = Some(std::thread::spawn(move || {
@@ -358,6 +360,14 @@ async fn main() {
                         },
                         move |pos| {
                             lnk_focus.emit("setting", json!({"key": "focus_value", "value": pos}));
+                        },
+                        move || {
+                            let session = lnk_clip.current_session();
+                            lnk_clip.dropper_failed(
+                                &sc_clip,
+                                session,
+                                "card did not drop completely into the tray (clipped at frame edge)",
+                            );
                         },
                     );
                 }));
