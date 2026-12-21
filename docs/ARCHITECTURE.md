@@ -106,7 +106,7 @@ CREATE TABLE server_settings (
     value_json     TEXT NOT NULL
 );
 
--- Also: api_tokens (hashed, per user, read-only unless allow_writes), pending_captures (the
+-- Also: api_tokens (hashed, per user, read-only; allow_writes: deck writes and the Arena import only), pending_captures (the
 -- durable capture queue), station_captures + station_capture_counters (one record per capture
 -- a station sent: its number, its answer; see PORTING_PLAN.md Phase 2). The full definitions
 -- are in crates/card-server/src/db.rs.

@@ -23,6 +23,8 @@ compare database rows, quantities, scans and batches before and after, not the p
 | SEC-01 | P0 | A POST from another origin, another port, `Origin: null`; a cross-site API GET | 403, nothing written | Auto `operations`; Live (curl) |
 | SEC-02 | P1 | Stations, API clients, a link into a share page from another site | Pass | Auto `operations` |
 | SEC-03 | P2 | A reverse proxy without `X-Forwarded-Host` | Browser writes refused (documented) | Never |
+| SEC-04 | P0 | Another user's personal station token connecting as an existing station's id (the station socket) | Refused ("This station token is not for this station"), the station's connection, name and settings untouched; the token still makes its own station | Auto `station_hub_and_ocr` (mutation-checked) |
+| SEC-05 | P0 | A "Read + Deck Edits" API token: add, bulk delete or import cards, a share, a backup, a trade; a deck's cards | Every write but decks (and the Arena import) refused 403; deck cards change | Auto `trades_prices_decks_api` (mutation-checked); the Arena import through it: **Never** (card-mcp's own tests only) |
 
 ## 2. Stations and capture
 
@@ -57,6 +59,9 @@ compare database rows, quantities, scans and batches before and after, not the p
 | ST-14 | P2 | Sharing & Stations lists the stations; Camera settings of an online station | The setup page on the machine it connected from (the server's address when on the server's computer, IPv4-mapped addresses too); offline: none | Auto `station_hub::setup_page_tests`, `station_hub_and_ocr`; Live (headless, a station connected over Socket.IO) |
 | ST-15 | P0 | Capture clicked with no station, an offline one, or one with no camera chosen; then a camera chosen | Each click ignored with the reason (the station refuses too, never keeps it); after the camera is chosen one click is one capture, none replayed; a second click while one is taken refused | Live 2026-12-19 (test station on temp folders, the webcam; headless page) |
 | ST-16 | P1 | A camera listing a control the V4L library cannot read (a laptop's built-in camera) | Opens without a focus control; the station keeps running | Live 2026-12-19 (/dev/video0) |
+| ST-22 | P0 | A station reconnects before its old connection closes; then the old one closes; a station silent for 45 s | The station stays connected (only its own connection ends its registration); a silent one is let go | Auto `station_hub_and_ocr` (mutation-checked); the 45 s silence: **Never** |
+| ST-23 | P0 | A capture over 2 MB (the card at quality 95 with a debug frame) | Taken (the route takes up to 32 MB; it was "malformed multipart", final to the station) | Auto `station_captures` (mutation-checked). The station still drops a capture the server refuses for good (the pictures kept, never sent again): **open** |
+| ST-24 | P1 | The live preview only (auto-capture off): every other frame searched; no outline search when the network is sure there is no card; Capture clicked | The outline on the preview follows the card; a capture waits (300 ms at most) for a frame searched in full and cuts the card out | Unit `detector.rs` (a card the network sees is found either way); the reuse, the wait and the cost on the real camera: **Never** (synthetic: a no-card frame 22.4 -> 13.2 ms) |
 
 ## 3. Reading
 

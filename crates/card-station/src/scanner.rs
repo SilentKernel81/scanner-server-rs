@@ -805,7 +805,9 @@ impl SharedScanner {
             {
                 let mut st = self.state.lock().unwrap();
                 st.frame_id += 1;
-                st.detection_fresh = !reused;
+                // Fresh: searched in full on this frame (a preview-only search that found nothing
+                // left the outline out: a capture waits for a full one)
+                st.detection_fresh = !reused && (!preview_only || det.is_some());
                 let fid = st.frame_id;
                 st.half_res = use_half;
                 st.latest_raw_mjpg = if cam.is_mjpg { Some(raw) } else { None };
