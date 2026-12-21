@@ -8,6 +8,7 @@ use card_server::reading::decide::{
     STRONG_MIN_SIMILARITY,
 };
 use card_server::reading::foil_marker::{find_foil_model, fixed_crop, FoilMarker};
+use card_server::reading::ft_index::{find_ft_model, FtEmbedder, FtIndex};
 use card_server::reading::image_index::{hash_card, rotate_180, ImageIndex};
 use card_server::reading::set_symbol::ShieldIndex;
 use card_server::reading::{ReadOptions, ReadOutcome, ReadingEngine};
@@ -373,6 +374,32 @@ fn live_image_index_shields_and_foil_net_integration() {
                     prob.is_finite() && (0.0..=1.0).contains(&prob),
                     "invalid foil probability: {prob}"
                 );
+            }
+        }
+
+        // Verify ft_net.onnx + ft_emb_i8_v1 gallery rank the same card #1 in both orientations
+        if index_dir.join("ft_manifest.json").is_file() {
+            if let Some(ft_model_path) = find_ft_model() {
+                if card_cv::ort_loader::find_ort_dylib().is_some() {
+                    let ft_idx = FtIndex::load(&index_dir).expect("load real ft index");
+                    assert!(ft_idx.len() > 100_000, "expected full ft index, got {}", ft_idx.len());
+                    let ft_emb = FtEmbedder::load(&ft_model_path).expect("load ft_net.onnx");
+                    let (ft0, _) = ft_idx
+                        .search_oriented(&ft_emb, &rgb, 5, false)
+                        .expect("ft search upright");
+                    assert!(!ft0.rotated, "upright sample card should not report ft rotated");
+                    assert_eq!(ft0.matches[0].id, s0.candidates[0].id);
+                    assert!(
+                        ft0.matches[0].similarity > 0.70,
+                        "expected strong ft cosine similarity, got {}",
+                        ft0.matches[0].similarity
+                    );
+                    let (ft180, _) = ft_idx
+                        .search_oriented(&ft_emb, &rgb_180, 5, false)
+                        .expect("ft search rotated");
+                    assert!(ft180.rotated, "180°-rotated sample card should report ft rotated");
+                    assert_eq!(ft180.matches[0].id, s0.candidates[0].id);
+                }
             }
         }
 

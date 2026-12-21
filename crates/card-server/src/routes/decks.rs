@@ -45,18 +45,46 @@ pub struct CreateDeckReq {
     pub exact_set: Option<bool>,
     /// A Moxfield or Archidekt deck to start from (its name and format when none is given)
     pub url: Option<String>,
+    /// EDHREC average deck commander name(s) (1 commander or 2 partners)
+    pub average: Option<Vec<String>>,
 }
 
-/// A new deck, empty or from another site's deck (`url`). The site is asked before anything is
-/// written, and outside the maintenance gate (exempt in `maintenance`): only the write takes it.
+/// A new deck, empty, from another site's deck (`url`), or from EDHREC's average deck (`average`).
+/// External sites are asked before anything is written and outside the maintenance gate.
 pub async fn create_deck(
     State(st): State<AppState>,
     auth: AuthUser,
     Json(req): Json<CreateDeckReq>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let site = match req.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-        Some(url) => Some(st.recommend.deck_from_url(url).await?),
-        None => None,
+    let avg_cmds: Vec<String> = req
+        .average
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let site = if !avg_cmds.is_empty() {
+        let entries = st
+            .recommend
+            .average_deck(&avg_cmds)
+            .await?
+            .ok_or_else(|| {
+                ApiError::not_found(format!(
+                    "EDHREC has no average deck for {}",
+                    avg_cmds.join(" // ")
+                ))
+            })?;
+        Some(crate::recommendations::SiteDeck {
+            name: format!("{} (EDHREC Average)", avg_cmds.join(" / ")),
+            format: Some("commander".into()),
+            entries,
+        })
+    } else {
+        match req.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            Some(url) => Some(st.recommend.deck_from_url(url).await?),
+            None => None,
+        }
     };
     let format = match (&site, req.format.as_deref().map(str::trim).filter(|f| !f.is_empty())) {
         (_, Some(f)) => f.to_ascii_lowercase(),

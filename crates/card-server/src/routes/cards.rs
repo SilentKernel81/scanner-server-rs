@@ -887,3 +887,440 @@ pub async fn admin_support_bundle(
     )
         .into_response())
 }
+
+/* ---- Android Standalone Picture Index Download ---- */
+
+#[derive(Debug, Deserialize)]
+struct DownloadManifest {
+    descriptor: String,
+    generation: String,
+    count: usize,
+    hash_bytes: usize,
+    #[serde(default)]
+    built: String,
+    hashes: String,
+    ids: String,
+    #[serde(default)]
+    hashes_sha256: String,
+    #[serde(default)]
+    ids_sha256: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct IndexDownloadFileQuery {
+    pub generation: Option<String>,
+    pub version: Option<String>,
+}
+
+struct CachedPrintingsTable {
+    key: (String, String),
+    bytes: Vec<u8>,
+    sha256: String,
+}
+
+static PRINTINGS_TABLE_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<CachedPrintingsTable>>> =
+    std::sync::OnceLock::new();
+
+fn sha256_hex_bytes(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(data);
+    format!("{:x}", h.finalize())
+}
+
+fn verify_station_token(st: &AppState, headers: &axum::http::HeaderMap) -> bool {
+    let raw = headers
+        .get("X-Station-Token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    if raw.is_empty() {
+        return false;
+    }
+    let hashed = crate::auth::hash_token(raw);
+    matches!(st.db.resolve_station_token(&hashed), Ok(Some(_)))
+}
+
+fn load_download_manifest(st: &AppState) -> Option<(DownloadManifest, std::path::PathBuf)> {
+    if st.reading.health().image_index_count == 0 {
+        return None;
+    }
+    let dir = st.data_dir.join("image_index");
+    let raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+    let manifest: DownloadManifest = serde_json::from_str(&raw).ok()?;
+    Some((manifest, dir))
+}
+
+fn safe_single_filename(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && std::path::Path::new(name)
+            .file_name()
+            .and_then(|f| f.to_str())
+            == Some(name)
+}
+
+fn clean_tsv_field(s: &str) -> String {
+    s.replace(['\t', '\n', '\r'], " ")
+}
+
+/// Build (or return cached) deterministic gzipped `printings.tsv.gz` (`mtime = 0`), matching
+/// legacy `image_index.printings_table` and `mtg-scanner-android/IndexDownload.kt`.
+fn build_or_cached_printings_table(
+    st: &AppState,
+    manifest: &DownloadManifest,
+    index_dir: &std::path::Path,
+) -> Result<(Vec<u8>, String), String> {
+    let db_path = st.data_dir.join("cards_database.db");
+    let db_stamp = std::fs::metadata(&db_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| format!("{}:{}", d.as_secs(), d.subsec_nanos()))
+        .unwrap_or_default();
+    let cache_key = (manifest.generation.clone(), db_stamp);
+    let cache = PRINTINGS_TABLE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap();
+        if let Some(ref c) = *guard {
+            if c.key == cache_key {
+                return Ok((c.bytes.clone(), c.sha256.clone()));
+            }
+        }
+    }
+
+    if !safe_single_filename(&manifest.ids) {
+        return Err("invalid ids filename in manifest".into());
+    }
+    let ids_raw = std::fs::read_to_string(index_dir.join(&manifest.ids))
+        .map_err(|e| format!("read ids: {e}"))?;
+    let facts = st.cards_db.printing_facts();
+
+    let mut tsv = String::with_capacity(manifest.count * 80);
+    tsv.push_str("id\tset\tnumber\toracle_id\tfinishes\tname\treleased_at\tframe\n");
+    for printing_id in ids_raw.split_whitespace() {
+        if let Some(f) = facts.get(printing_id) {
+            tsv.push_str(&clean_tsv_field(printing_id));
+            tsv.push('\t');
+            tsv.push_str(&clean_tsv_field(&f.set_code.to_ascii_lowercase()));
+            tsv.push('\t');
+            tsv.push_str(&clean_tsv_field(&f.collector_number));
+            tsv.push('\t');
+            tsv.push_str(&clean_tsv_field(&f.oracle_id));
+            tsv.push('\t');
+            tsv.push_str(&clean_tsv_field(&f.finishes));
+            tsv.push('\t');
+            tsv.push_str(&clean_tsv_field(&f.name));
+            tsv.push('\t');
+            tsv.push_str(&clean_tsv_field(&f.released_at));
+            tsv.push('\t');
+            tsv.push_str(&clean_tsv_field(&f.frame));
+            tsv.push('\n');
+        }
+    }
+
+    use flate2::{Compression, GzBuilder};
+    use std::io::Write;
+    let mut enc = GzBuilder::new()
+        .mtime(0)
+        .write(Vec::new(), Compression::default());
+    enc.write_all(tsv.as_bytes())
+        .map_err(|e| format!("gzip write: {e}"))?;
+    let gz_bytes = enc.finish().map_err(|e| format!("gzip finish: {e}"))?;
+    let sha = sha256_hex_bytes(&gz_bytes);
+
+    {
+        let mut guard = cache.lock().unwrap();
+        *guard = Some(CachedPrintingsTable {
+            key: cache_key,
+            bytes: gz_bytes.clone(),
+            sha256: sha.clone(),
+        });
+    }
+    Ok((gz_bytes, sha))
+}
+
+fn serve_resumable_bytes(
+    bytes: Vec<u8>,
+    content_type: &str,
+    download_name: &str,
+    etag: &str,
+    req_headers: &axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    let quoted_etag = format!("\"{etag}\"");
+    if let Some(inm) = req_headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        if inm.trim() == quoted_etag || inm.trim() == etag {
+            return (
+                StatusCode::NOT_MODIFIED,
+                [
+                    (header::ETAG, quoted_etag),
+                    (header::CACHE_CONTROL, "no-cache".to_string()),
+                ],
+            )
+                .into_response();
+        }
+    }
+    let total = bytes.len();
+    if let Some(range_hdr) = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some(spec) = range_hdr.trim().strip_prefix("bytes=") {
+            let first = spec.split(',').next().unwrap_or("").trim();
+            if let Some((start_s, end_s)) = first.split_once('-') {
+                let parsed = if start_s.is_empty() {
+                    end_s.parse::<usize>().ok().filter(|&n| n > 0).map(|suffix| {
+                        let start = total.saturating_sub(suffix);
+                        (start, total.saturating_sub(1))
+                    })
+                } else {
+                    start_s.parse::<usize>().ok().and_then(|start| {
+                        let end = if end_s.is_empty() {
+                            total.saturating_sub(1)
+                        } else {
+                            end_s.parse::<usize>().ok()?.min(total.saturating_sub(1))
+                        };
+                        (start < total && start <= end).then_some((start, end))
+                    })
+                };
+                match parsed {
+                    Some((start, end)) => {
+                        let slice = bytes[start..=end].to_vec();
+                        return (
+                            StatusCode::PARTIAL_CONTENT,
+                            [
+                                (header::CONTENT_TYPE, content_type.to_string()),
+                                (
+                                    header::CONTENT_DISPOSITION,
+                                    format!("attachment; filename=\"{download_name}\""),
+                                ),
+                                (header::ETAG, quoted_etag),
+                                (header::CACHE_CONTROL, "no-cache".to_string()),
+                                (header::ACCEPT_RANGES, "bytes".to_string()),
+                                (
+                                    header::CONTENT_RANGE,
+                                    format!("bytes {start}-{end}/{total}"),
+                                ),
+                                (header::CONTENT_LENGTH, slice.len().to_string()),
+                            ],
+                            slice,
+                        )
+                            .into_response();
+                    }
+                    None => {
+                        return (
+                            StatusCode::RANGE_NOT_SATISFIABLE,
+                            [(header::CONTENT_RANGE, format!("bytes */{total}"))],
+                        )
+                            .into_response();
+                    }
+                }
+            }
+        }
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{download_name}\""),
+            ),
+            (header::ETAG, quoted_etag),
+            (header::CACHE_CONTROL, "no-cache".to_string()),
+            (header::ACCEPT_RANGES, "bytes".to_string()),
+            (header::CONTENT_LENGTH, total.to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// `GET /api/image_index/download`: listing of the current picture index generation +
+/// `printings.tsv.gz` for standalone clients (`mtg-scanner-android`). Requires `X-Station-Token`.
+pub async fn image_index_download(
+    State(st): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    if !verify_station_token(&st, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "success": false, "message": "Wrong or missing station token" })),
+        )
+            .into_response();
+    }
+    let Some((manifest, folder)) = load_download_manifest(&st) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "message": "This server has no picture index (Admin > Card Data & Prices)" })),
+        )
+            .into_response();
+    };
+    if !safe_single_filename(&manifest.hashes) || !safe_single_filename(&manifest.ids) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "message": "Invalid manifest file names" })),
+        )
+            .into_response();
+    }
+    let hashes_size = std::fs::metadata(folder.join(&manifest.hashes))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let ids_size = std::fs::metadata(folder.join(&manifest.ids))
+        .map(|m| m.len())
+        .unwrap_or(0);
+
+    let st_clone = st.clone();
+    let folder_clone = folder.clone();
+    let gen = manifest.generation.clone();
+    let table_res = tokio::task::spawn_blocking(move || {
+        let Some((m, _)) = load_download_manifest(&st_clone) else {
+            return Err("index unavailable".into());
+        };
+        build_or_cached_printings_table(&st_clone, &m, &folder_clone)
+    })
+    .await;
+    let (table_bytes, table_sha) = match table_res {
+        Ok(Ok(pair)) => pair,
+        _ => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "success": false, "message": "Failed to build printings table" })),
+            )
+                .into_response();
+        }
+    };
+
+    let build = st.index_updater.status();
+    let cat = st.catalog_updater.status();
+    Json(json!({
+        "success": true,
+        "descriptor": manifest.descriptor,
+        "generation": gen,
+        "count": manifest.count,
+        "hash_bytes": manifest.hash_bytes,
+        "built": manifest.built,
+        "building": {
+            "running": build.running,
+            "done": build.done,
+            "total": build.total,
+        },
+        "card_data_updating": cat.running,
+        "files": [
+            {
+                "kind": "hashes",
+                "bytes": hashes_size,
+                "sha256": manifest.hashes_sha256,
+                "url": format!("/api/image_index/download/hashes?generation={}", manifest.generation),
+            },
+            {
+                "kind": "ids",
+                "bytes": ids_size,
+                "sha256": manifest.ids_sha256,
+                "url": format!("/api/image_index/download/ids?generation={}", manifest.generation),
+            },
+            {
+                "kind": "printings",
+                "bytes": table_bytes.len(),
+                "sha256": table_sha,
+                "url": format!("/api/image_index/download/printings?generation={}&version={}", manifest.generation, table_sha),
+            }
+        ]
+    }))
+    .into_response()
+}
+
+/// `GET /api/image_index/download/{kind}`: serve `hashes`, `ids`, or `printings` of the current
+/// generation, with Range resume + ETag + 409 stale-generation protection.
+pub async fn image_index_download_file(
+    State(st): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(kind): Path<String>,
+    Query(query): Query<IndexDownloadFileQuery>,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    if !verify_station_token(&st, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "success": false, "message": "Wrong or missing station token" })),
+        )
+            .into_response();
+    }
+    if !matches!(kind.as_str(), "hashes" | "ids" | "printings") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "message": "No such file" })),
+        )
+            .into_response();
+    }
+    let Some((manifest, folder)) = load_download_manifest(&st) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "message": "This server has no picture index" })),
+        )
+            .into_response();
+    };
+    if query.generation.as_deref() != Some(manifest.generation.as_str()) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "success": false,
+                "message": "The index was rebuilt - ask for /api/image_index/download again",
+                "generation": manifest.generation,
+            })),
+        )
+            .into_response();
+    }
+    if kind == "printings" {
+        let st_clone = st.clone();
+        let folder_clone = folder.clone();
+        let table_res = tokio::task::spawn_blocking(move || {
+            let Some((m, _)) = load_download_manifest(&st_clone) else {
+                return Err("index unavailable".into());
+            };
+            build_or_cached_printings_table(&st_clone, &m, &folder_clone)
+        })
+        .await;
+        let Ok(Ok((bytes, sha))) = table_res else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "success": false, "message": "Failed to build printings table" })),
+            )
+                .into_response();
+        };
+        if query.version.as_deref() != Some(sha.as_str()) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "success": false,
+                    "message": "The printings table changed - ask for /api/image_index/download again",
+                    "version": sha,
+                })),
+            )
+                .into_response();
+        }
+        return serve_resumable_bytes(bytes, "application/gzip", "printings.tsv.gz", &sha, &headers);
+    }
+
+    let (name, sha) = if kind == "hashes" {
+        (&manifest.hashes, &manifest.hashes_sha256)
+    } else {
+        (&manifest.ids, &manifest.ids_sha256)
+    };
+    if !safe_single_filename(name) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "message": "No such file" })),
+        )
+            .into_response();
+    }
+    let Ok(bytes) = std::fs::read(folder.join(name)) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "message": "Index file missing" })),
+        )
+            .into_response();
+    };
+    serve_resumable_bytes(bytes, "application/octet-stream", name, sha, &headers)
+}

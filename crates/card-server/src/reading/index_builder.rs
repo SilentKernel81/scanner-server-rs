@@ -5,6 +5,7 @@
 
 use crate::cards_db::{CardsDb, IndexableCard};
 use crate::reading::engine::ReadingEngine;
+use crate::reading::ft_index::{quantize_embedding, write_ft_index_generation, FtIndex, FT_DIM};
 use crate::reading::image_index::{
     hash_card, ImageIndex, DESCRIPTOR as HASH_DESCRIPTOR, HASH_BYTES, MANIFEST_NAME as HASH_MANIFEST,
 };
@@ -351,64 +352,87 @@ async fn run_incremental_sync(
     let index_dir = data_dir.join("image_index");
 
     // Snapshot existing indices + catalog gaps off the async executor
-    let (mut front_entries, mut back_entries, mut shield_entries, todo_front, todo_back) =
-        tokio::task::spawn_blocking({
-            let index_dir = index_dir.clone();
-            let cards_db = cards_db.clone();
-            move || {
-                let existing_img = ImageIndex::load(&index_dir);
-                let existing_sh = ShieldIndex::load(&index_dir);
+    let has_ft_net = reading.ft_embedder().is_some();
+    let (
+        mut front_entries,
+        mut back_entries,
+        mut shield_entries,
+        mut ft_entries,
+        ft_active,
+        todo_front,
+        todo_back,
+    ) = tokio::task::spawn_blocking({
+        let index_dir = index_dir.clone();
+        let cards_db = cards_db.clone();
+        move || {
+            let existing_img = ImageIndex::load(&index_dir);
+            let existing_sh = ShieldIndex::load(&index_dir);
+            let existing_ft = if has_ft_net {
+                FtIndex::load(&index_dir)
+            } else {
+                None
+            };
+            let ft_active = existing_ft.is_some();
 
-                let front_entries = existing_img
-                    .as_ref()
-                    .map(|i| i.export_front_entries())
-                    .unwrap_or_default();
-                let back_entries = existing_img
-                    .as_ref()
-                    .map(|i| i.export_back_entries())
-                    .unwrap_or_default();
-                let shield_entries = existing_sh
-                    .as_ref()
-                    .map(|s| s.export_entries())
-                    .unwrap_or_default();
+            let front_entries = existing_img
+                .as_ref()
+                .map(|i| i.export_front_entries())
+                .unwrap_or_default();
+            let back_entries = existing_img
+                .as_ref()
+                .map(|i| i.export_back_entries())
+                .unwrap_or_default();
+            let shield_entries = existing_sh
+                .as_ref()
+                .map(|s| s.export_entries())
+                .unwrap_or_default();
+            let ft_entries = existing_ft
+                .as_ref()
+                .map(|f| f.export_entries())
+                .unwrap_or_default();
 
-                let have_front: HashSet<&str> =
-                    front_entries.iter().map(|(id, _)| id.as_str()).collect();
-                let have_back: HashSet<&str> =
-                    back_entries.iter().map(|(id, _)| id.as_str()).collect();
-                let have_shield: HashSet<&str> =
-                    shield_entries.iter().map(|(id, _)| id.as_str()).collect();
+            let have_front: HashSet<&str> =
+                front_entries.iter().map(|(id, _)| id.as_str()).collect();
+            let have_back: HashSet<&str> =
+                back_entries.iter().map(|(id, _)| id.as_str()).collect();
+            let have_shield: HashSet<&str> =
+                shield_entries.iter().map(|(id, _)| id.as_str()).collect();
+            let have_ft: HashSet<&str> =
+                ft_entries.iter().map(|(id, _)| id.as_str()).collect();
 
-                let catalog = cards_db.list_indexable_cards();
-                // Each front download can satisfy missing front hash and/or missing shield patch
-                let mut todo_front: Vec<(IndexableCard, bool, bool)> = Vec::new();
-                let mut todo_back: Vec<(String, String)> = Vec::new();
+            let catalog = cards_db.list_indexable_cards();
+            // Each front download can satisfy missing front hash, shield patch, and/or ft embedding
+            let mut todo_front: Vec<(IndexableCard, bool, bool, bool)> = Vec::new();
+            let mut todo_back: Vec<(String, String)> = Vec::new();
 
-                for c in catalog {
-                    let miss_f = !have_front.contains(c.id.as_str());
-                    let miss_s = needs_shield(&c) && !have_shield.contains(c.id.as_str());
-                    if miss_f || miss_s {
-                        todo_front.push((c.clone(), miss_f, miss_s));
-                    }
-                    if !c.back_image_uri.is_empty() && !have_back.contains(c.id.as_str()) {
-                        todo_back.push((c.id, c.back_image_uri));
-                    }
+            for c in catalog {
+                let miss_f = !have_front.contains(c.id.as_str());
+                let miss_s = needs_shield(&c) && !have_shield.contains(c.id.as_str());
+                let miss_ft = ft_active && !have_ft.contains(c.id.as_str());
+                if miss_f || miss_s || miss_ft {
+                    todo_front.push((c.clone(), miss_f, miss_s, miss_ft));
                 }
-
-                (
-                    front_entries,
-                    back_entries,
-                    shield_entries,
-                    todo_front,
-                    todo_back,
-                )
+                if !c.back_image_uri.is_empty() && !have_back.contains(c.id.as_str()) {
+                    todo_back.push((c.id, c.back_image_uri));
+                }
             }
-        })
-        .await
-        .map_err(|e| format!("index scan panicked: {e}"))?;
 
-    let missing_front = todo_front.iter().filter(|(_, mf, _)| *mf).count();
-    let missing_shields = todo_front.iter().filter(|(_, _, ms)| *ms).count();
+            (
+                front_entries,
+                back_entries,
+                shield_entries,
+                ft_entries,
+                ft_active,
+                todo_front,
+                todo_back,
+            )
+        }
+    })
+    .await
+    .map_err(|e| format!("index scan panicked: {e}"))?;
+
+    let missing_front = todo_front.iter().filter(|(_, mf, _, _)| *mf).count();
+    let missing_shields = todo_front.iter().filter(|(_, _, ms, _)| *ms).count();
     let missing_back = todo_back.len();
     let total_downloads = todo_front.len() + todo_back.len();
 
@@ -444,6 +468,7 @@ async fn run_incremental_sync(
     let mut added_front = 0usize;
     let mut added_back = 0usize;
     let mut added_shields = 0usize;
+    let mut added_ft = 0usize;
     let mut failed = 0usize;
 
     let mut front_idx_map: HashMap<String, usize> = front_entries
@@ -452,13 +477,14 @@ async fn run_incremental_sync(
         .map(|(i, (id, _))| (id.clone(), i))
         .collect();
 
-    for (card, miss_f, miss_s) in todo_front {
+    for (card, miss_f, miss_s, miss_ft) in todo_front {
         // Polite Scryfall pacing (~9 req/s)
         tokio::time::sleep(Duration::from_millis(110)).await;
         match client.get(&card.image_uri).send().await {
             Ok(resp) if resp.status().is_success() => match resp.bytes().await {
                 Ok(bytes) => {
                     let frame = card.frame.clone();
+                    let r_emb = reading.clone();
                     let processed = tokio::task::spawn_blocking(move || {
                         let rgb = decode_rgb_bytes(&bytes)?;
                         let fp = if miss_f { Some(hash_card(&rgb)) } else { None };
@@ -467,13 +493,21 @@ async fn run_incremental_sync(
                         } else {
                             None
                         };
-                        Some((fp, sh))
+                        let ft_vec: Option<[i8; FT_DIM]> = if miss_ft {
+                            r_emb
+                                .ft_embedder()
+                                .and_then(|e| e.embed(&rgb).ok())
+                                .map(|v| quantize_embedding(&v))
+                        } else {
+                            None
+                        };
+                        Some((fp, sh, ft_vec))
                     })
                     .await
                     .ok()
                     .flatten();
 
-                    if let Some((fp_opt, sh_opt)) = processed {
+                    if let Some((fp_opt, sh_opt, ft_opt)) = processed {
                         if let Some(fp) = fp_opt {
                             front_idx_map.insert(card.id.clone(), front_entries.len());
                             front_entries.push((card.id.clone(), fp));
@@ -482,6 +516,10 @@ async fn run_incremental_sync(
                         if let Some(sh) = sh_opt {
                             shield_entries.push((card.id.clone(), sh));
                             added_shields += 1;
+                        }
+                        if let Some(fv) = ft_opt {
+                            ft_entries.push((card.id.clone(), fv));
+                            added_ft += 1;
                         }
                     } else {
                         failed += 1;
@@ -533,17 +571,21 @@ async fn run_incremental_sync(
         st.failed = failed;
     }
 
-    if added_front > 0 || added_back > 0 || added_shields > 0 {
+    if added_front > 0 || added_back > 0 || added_shields > 0 || added_ft > 0 {
         status.lock().unwrap().phase = "Writing SHA-256 verified manifests & hot-reloading...".into();
         let dir_write = index_dir.clone();
         let write_img = added_front > 0 || added_back > 0;
         let write_sh = added_shields > 0;
+        let write_ft = ft_active && added_ft > 0;
         tokio::task::spawn_blocking(move || -> Result<(), String> {
             if write_img {
                 write_image_index_generation(&dir_write, &front_entries, &back_entries)?;
             }
             if write_sh {
                 write_shield_index_generation(&dir_write, &shield_entries)?;
+            }
+            if write_ft {
+                write_ft_index_generation(&dir_write, &ft_entries)?;
             }
             Ok(())
         })
@@ -559,6 +601,6 @@ async fn run_incremental_sync(
     }
 
     Ok(format!(
-        "Synced +{added_front} fronts, +{added_back} backs, +{added_shields} shields ({failed} failed)"
+        "Synced +{added_front} fronts, +{added_back} backs, +{added_shields} shields, +{added_ft} embeddings ({failed} failed)"
     ))
 }

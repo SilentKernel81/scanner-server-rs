@@ -300,6 +300,14 @@ impl Recommendations {
         parse_commander_cards(&page, &slug).map(Some)
     }
 
+    /// EDHREC's average deck for a commander (or partner pair), or None when EDHREC has none.
+    pub async fn average_deck(&self, commanders: &[String]) -> Result<Option<Vec<SiteEntry>>, Unavailable> {
+        let Some(page) = self.edhrec_page("average-decks", commanders).await? else {
+            return Ok(None);
+        };
+        parse_average_deck(&page).map(Some)
+    }
+
     // -- Archidekt / Moxfield -----------------------------------------------
 
     /// Most viewed public decks with a commander, with a card in a format (Archidekt only:
@@ -679,6 +687,93 @@ pub fn parse_moxfield_search(page: &Value, limit: usize) -> Option<Vec<PopularDe
         .collect()
 }
 
+pub fn parse_average_deck(page: &Value) -> Result<Vec<SiteEntry>, Unavailable> {
+    let err = || Unavailable("EDHREC's data has changed - the average deck is not available".into());
+    let deck = page.get("deck").ok_or_else(err)?;
+    let mut entries = Vec::new();
+    // Shape A (legacy recommendations.py): {"deck": {"commander": [...], "cards": {"cat": [["Name", 1], ...]}}}
+    if let Some(obj) = deck.as_object() {
+        let commanders = obj.get("commander").and_then(Value::as_array).ok_or_else(err)?;
+        for c in commanders {
+            let name = c.as_str().ok_or_else(err)?.trim();
+            if !name.is_empty() {
+                entries.push(SiteEntry {
+                    name: name.to_string(),
+                    quantity: 1,
+                    board: "commander".into(),
+                    scryfall_id: None,
+                });
+            }
+        }
+        let cards_map = obj.get("cards").and_then(Value::as_object).ok_or_else(err)?;
+        for list in cards_map.values() {
+            let arr = list.as_array().ok_or_else(err)?;
+            for item in arr {
+                let pair = item.as_array().ok_or_else(err)?;
+                if pair.len() < 2 {
+                    return Err(err());
+                }
+                let name = pair[0].as_str().ok_or_else(err)?.trim();
+                let qty = pair[1]
+                    .as_i64()
+                    .or_else(|| pair[1].as_str().and_then(|s| s.parse::<i64>().ok()))
+                    .ok_or_else(err)?;
+                if !name.is_empty() && qty > 0 {
+                    entries.push(SiteEntry {
+                        name: name.to_string(),
+                        quantity: qty,
+                        board: "main".into(),
+                        scryfall_id: None,
+                    });
+                }
+            }
+        }
+        return Ok(entries);
+    }
+    // Shape B (newer EDHREC JSON): {"deck": ["1 Sol Ring", ...], "container": {"json_dict": {"card": {"name": "..."}}}}
+    if let Some(lines) = deck.as_array() {
+        let mut cmd_names: Vec<String> = Vec::new();
+        if let Some(c) = page.pointer("/container/json_dict/card/name").and_then(Value::as_str) {
+            if !c.trim().is_empty() {
+                cmd_names.push(c.trim().to_string());
+            }
+        }
+        for c in &cmd_names {
+            entries.push(SiteEntry {
+                name: c.clone(),
+                quantity: 1,
+                board: "commander".into(),
+                scryfall_id: None,
+            });
+        }
+        for line in lines {
+            let Some(s) = line.as_str().map(str::trim) else {
+                continue;
+            };
+            if let Some((q_s, name)) = s.split_once(' ') {
+                if let Ok(qty) = q_s.parse::<i64>() {
+                    let nm = name.trim();
+                    if !nm.is_empty()
+                        && qty > 0
+                        && !cmd_names.iter().any(|c| c.eq_ignore_ascii_case(nm))
+                    {
+                        entries.push(SiteEntry {
+                            name: nm.to_string(),
+                            quantity: qty,
+                            board: "main".into(),
+                            scryfall_id: None,
+                        });
+                    }
+                }
+            }
+        }
+        if !entries.is_empty() {
+            return Ok(entries);
+        }
+    }
+    Err(err())
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SiteEntry {
     pub name: String,
@@ -795,5 +890,33 @@ mod tests {
         assert!(matches!(deck_url_id("https://archidekt.com/decks/26180042/bears"), Some(DeckId::Archidekt(id)) if id == "26180042"));
         assert!(deck_url_id("https://evil.example/decks/1").is_none());
         assert!(deck_url_id("https://archidekt.com/decks/../../x").is_none());
+    }
+
+    #[test]
+    fn parses_edhrec_average_deck_shapes() {
+        // Legacy dict shape
+        let legacy = json!({
+            "deck": {
+                "commander": ["Atraxa, Praetors' Voice"],
+                "cards": {
+                    "creatures": [["Birds of Paradise", 1], ["Deepglow Skate", 1]],
+                    "lands": [["Forest", 4], ["Command Tower", 1]]
+                }
+            }
+        });
+        let entries = parse_average_deck(&legacy).expect("legacy average deck");
+        assert!(entries.iter().any(|e| e.board == "commander" && e.name == "Atraxa, Praetors' Voice"));
+        assert!(entries.iter().any(|e| e.board == "main" && e.name == "Forest" && e.quantity == 4));
+        assert_eq!(entries.len(), 5);
+
+        // Newer line-list shape
+        let lines = json!({
+            "container": { "json_dict": { "card": { "name": "Krenko, Mob Boss" } } },
+            "deck": ["1 Krenko, Mob Boss", "1 Sol Ring", "32 Mountain"]
+        });
+        let entries2 = parse_average_deck(&lines).expect("line-list average deck");
+        assert!(entries2.iter().any(|e| e.board == "commander" && e.name == "Krenko, Mob Boss"));
+        assert!(entries2.iter().any(|e| e.board == "main" && e.name == "Mountain" && e.quantity == 32));
+        assert_eq!(entries2.len(), 3);
     }
 }

@@ -2144,6 +2144,36 @@ async function deckFromUrl(url, kind) {
   openDeck(r.deck.id);
 }
 
+$('btn-deck-average').onclick = () => {
+  modalShell('New Deck from EDHREC Average', `
+    <p class="muted" style="margin-top:0">Import EDHREC's average Commander deck for any commander (plus optional partner).</p>
+    <input id="avg-cmd1" style="width:100%" placeholder="Commander name (e.g. Atraxa, Praetors' Voice)">
+    <input id="avg-cmd2" style="width:100%;margin-top:0.5rem" placeholder="Partner / Background (optional)">
+    <div class="row" style="margin-top:0.75rem">
+      <select id="avg-kind"><option value="paper">Paper deck</option><option value="arena" ${S.deckKind === 'arena' ? 'selected' : ''}>MTG Arena deck</option></select>
+      <button class="primary" id="avg-go">Import Average Deck</button>
+    </div>`);
+  $('avg-cmd1').focus();
+  $('avg-go').onclick = async () => {
+    const c1 = $('avg-cmd1').value.trim();
+    const c2 = $('avg-cmd2').value.trim();
+    if (!c1) return;
+    const cmds = c2 ? [c1, c2] : [c1];
+    $('avg-go').disabled = true;
+    try {
+      const r = await api('/api/decks', { method: 'POST', body: JSON.stringify({ average: cmds, kind: $('avg-kind').value }) });
+      closeModal();
+      const unk = (r.unknown || []).length ? ` (${r.unknown.length} unrecognised)` : '';
+      toast(`Imported "${r.deck.name}" (${r.added} cards)${unk}`);
+      await loadDecks();
+      openDeck(r.deck.id);
+    } catch (e) {
+      toast(e.message, true);
+      $('avg-go').disabled = false;
+    }
+  };
+};
+
 $('btn-deck-url').onclick = () => {
   modalShell('New Deck from a URL', `
     <p class="muted" style="margin-top:0">The address of a public Moxfield or Archidekt deck. Its name and format come with it.</p>
@@ -4790,9 +4820,13 @@ async function loadReadingConfig() {
     if ($('rd-premodern')) $('rd-premodern').checked = r.premodern_tiebreak !== false;
     if ($('rd-use-ocr')) $('rd-use-ocr').checked = r.use_ocr !== false;
     if ($('reading-idx-summary')) {
+      const ftTxt = ix.ft_net_available && ix.ft_index_count
+        ? ` · FtNet ${(ix.ft_index_count || 0).toLocaleString()} ready ✓`
+        : '';
       $('reading-idx-summary').textContent =
-        `Index loaded: ${(ix.image_index_count || 0).toLocaleString()} fronts, ${(ix.image_index_backs || 0).toLocaleString()} DFC backs, ${(ix.shield_index_count || 0).toLocaleString()} pre-modern shields · FoilNet ${ix.foil_net_available ? 'ready ✓' : 'missing'}.`;
+        `Index loaded: ${(ix.image_index_count || 0).toLocaleString()} fronts, ${(ix.image_index_backs || 0).toLocaleString()} DFC backs, ${(ix.shield_index_count || 0).toLocaleString()} pre-modern shields · FoilNet ${ix.foil_net_available ? 'ready ✓' : 'missing'}${ftTxt}.`;
     }
+    loadReadingReport();
     if ($('rd-ocr-pill')) {
       const ok = res.ort_available && res.ocr_bundle_available;
       $('rd-ocr-pill').className = 'pill ' + (ok ? '' : 'warn');
@@ -4907,22 +4941,202 @@ if ($('btn-idx-import')) {
   };
 }
 
+let visionAiState = null;
+
+function syncVisionAiProviderUi() {
+  const p = $('ai-provider').value;
+  const savedKeys = (visionAiState && visionAiState.saved_key_providers) || [];
+  const pModels = (visionAiState && visionAiState.provider_models) || {};
+  const hasKey = savedKeys.includes(p) || (visionAiState && visionAiState.provider === p && visionAiState.has_api_key);
+  $('ai-key-status').textContent = p === 'ollama' || p === 'none'
+    ? '(not required)'
+    : (hasKey ? '(saved ✓)' : '(not set)');
+  if ($('btn-ai-clear-key')) $('btn-ai-clear-key').hidden = !(hasKey && p !== 'ollama' && p !== 'none');
+  if (pModels[p] !== undefined && (!$('ai-model').value || visionAiState?.provider !== p)) {
+    $('ai-model').value = pModels[p] || '';
+  }
+  if ($('btn-ai-models')) {
+    $('btn-ai-models').textContent = p === 'ollama' ? 'Detect Ollama Models' : 'Load Models';
+  }
+}
+
+function syncModelSelect(models, currentVal, defaultModel) {
+  const pick = $('ai-model-pick');
+  const inp = $('ai-model');
+  if (!pick || !inp) return;
+  const p = $('ai-provider').value;
+  if (!p || p === 'none') {
+    pick.innerHTML = '<option value="">— Select a provider first —</option>';
+    pick.disabled = true;
+    inp.hidden = true;
+    return;
+  }
+  pick.disabled = false;
+  const cur = (currentVal || '').trim();
+  const opts = [];
+  if (defaultModel) {
+    opts.push(`<option value="">Default (${esc(defaultModel)})</option>`);
+  }
+  for (const m of models) {
+    opts.push(`<option value="${esc(m)}">${esc(m)}</option>`);
+  }
+  opts.push('<option value="__custom__">Custom model…</option>');
+  pick.innerHTML = opts.join('');
+
+  if (!cur) {
+    pick.value = '';
+    inp.value = '';
+    inp.hidden = true;
+  } else if (models.includes(cur)) {
+    pick.value = cur;
+    inp.value = cur;
+    inp.hidden = true;
+  } else {
+    pick.value = '__custom__';
+    inp.value = cur;
+    inp.hidden = false;
+  }
+}
+
+if ($('ai-model-pick')) {
+  $('ai-model-pick').onchange = () => {
+    const v = $('ai-model-pick').value;
+    const inp = $('ai-model');
+    if (v === '__custom__') {
+      inp.hidden = false;
+      inp.focus();
+    } else {
+      inp.value = v;
+      inp.hidden = true;
+    }
+  };
+}
+
+async function loadVisionAiModels(showToast = false) {
+  const p = $('ai-provider').value;
+  const note = $('ai-models-note');
+  const btn = $('btn-ai-models');
+  if (!p || p === 'none') {
+    syncModelSelect([], '', '');
+    if (note) note.textContent = '';
+    if (showToast) toast('Select a provider first', true);
+    return;
+  }
+  const baseUrl = encodeURIComponent(($('ai-url').value || '').trim());
+  if (showToast && btn) btn.disabled = true;
+  if (showToast && note) note.textContent = 'Loading models…';
+  try {
+    const res = await api(`/api/admin/vision-ai/models?provider=${encodeURIComponent(p)}&base_url=${baseUrl}`);
+    const models = res.models || [];
+    syncModelSelect(models, $('ai-model').value, res.default_model || '');
+    if (note) {
+      if (res.discovery_error) {
+        note.textContent = `${res.discovery_error} — showing ${models.length} default(s)`;
+      } else if (res.discovered) {
+        note.textContent = `Loaded ${models.length} model(s) live from ${p}`;
+      } else {
+        note.textContent = `${models.length} suggested model(s) (save an API key to query ${p} live)`;
+      }
+    }
+    if (showToast) {
+      if (res.discovery_error) {
+        toast(res.discovery_error, true);
+      } else {
+        toast(`Loaded ${models.length} model(s) for ${p}`);
+      }
+      $('ai-model-pick')?.focus();
+    }
+  } catch (e) {
+    if (note) note.textContent = e.message;
+    if (showToast) toast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function loadVisionAiConfig() {
   try {
     const res = await api('/api/admin/vision-ai');
     const v = res.vision_ai || {};
+    visionAiState = v;
     $('ai-provider').value = v.provider || 'none';
     $('ai-model').value = v.model || '';
     $('ai-url').value = v.base_url || '';
     $('ai-enabled').checked = !!v.enabled;
-    $('ai-key-status').textContent = v.has_api_key ? '(saved ✓)' : '(not set)';
     $('ai-key').value = '';
+    if ($('ai-prompt')) $('ai-prompt').value = v.prompt || v.default_prompt || '';
+    if ($('ai-prompt-badge')) {
+      $('ai-prompt-badge').textContent = v.prompt_is_custom ? 'Custom' : 'Default';
+      $('ai-prompt-badge').className = 'pill ' + (v.prompt_is_custom ? '' : 'muted');
+    }
+    if ($('ai-test-status')) $('ai-test-status').textContent = '';
+    syncVisionAiProviderUi();
+    loadVisionAiModels(false);
     if ($('ov-ai')) {
       $('ov-ai').textContent = v.enabled && v.provider !== 'none'
         ? `Search with AI: ${v.provider}`
         : 'Search with AI: Off';
     }
   } catch { /* ignore */ }
+}
+
+if ($('ai-provider')) {
+  $('ai-provider').onchange = () => {
+    const p = $('ai-provider').value;
+    const pModels = (visionAiState && visionAiState.provider_models) || {};
+    $('ai-model').value = pModels[p] || '';
+    $('ai-key').value = '';
+    if ($('ai-test-status')) $('ai-test-status').textContent = '';
+    syncVisionAiProviderUi();
+    loadVisionAiModels(false);
+  };
+}
+if ($('btn-ai-models')) $('btn-ai-models').onclick = () => loadVisionAiModels(true);
+if ($('btn-ai-clear-key')) {
+  $('btn-ai-clear-key').onclick = async () => {
+    const p = $('ai-provider').value;
+    if (!confirm(`Clear saved API key for ${p}?`)) return;
+    try {
+      await api('/api/admin/vision-ai', { method: 'PATCH', body: JSON.stringify({ provider: p, clear_api_key: true }) });
+      toast(`Cleared API key for ${p}`);
+      loadVisionAiConfig();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+if ($('btn-ai-reset-prompt')) {
+  $('btn-ai-reset-prompt').onclick = async () => {
+    try {
+      await api('/api/admin/vision-ai', { method: 'PATCH', body: JSON.stringify({ reset_prompt: true }) });
+      toast('Prompt reset to default');
+      loadVisionAiConfig();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+if ($('btn-test-ai')) {
+  $('btn-test-ai').onclick = async () => {
+    const statusEl = $('ai-test-status');
+    const btn = $('btn-test-ai');
+    btn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Testing...';
+    try {
+      const body = {
+        provider: $('ai-provider').value,
+        model: $('ai-model').value.trim(),
+        base_url: $('ai-url').value.trim(),
+      };
+      const key = $('ai-key').value.trim();
+      if (key) body.api_key = key;
+      const res = await api('/api/admin/vision-ai/test', { method: 'POST', body: JSON.stringify(body) });
+      const t = res.test || {};
+      if (statusEl) statusEl.textContent = `✓ ${t.detail || 'OK'} (${t.latency_ms || 0} ms)`;
+      toast(t.detail || 'Provider verified');
+    } catch (e) {
+      if (statusEl) statusEl.textContent = `✗ ${e.message}`;
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
 }
 
 $('btn-save-ai').onclick = async () => {
@@ -4935,11 +5149,78 @@ $('btn-save-ai').onclick = async () => {
     };
     const key = $('ai-key').value.trim();
     if (key) body.api_key = key;
+    if ($('ai-prompt')) body.prompt = $('ai-prompt').value;
     await api('/api/admin/vision-ai', { method: 'PATCH', body: JSON.stringify(body) });
     toast('Vision AI settings saved');
     loadVisionAiConfig();
   } catch (e) { toast(e.message, true); }
 };
+
+/* ---- Admin Reading Report ---- */
+async function loadReadingReport() {
+  const box = $('reading-report-body');
+  if (!box) return;
+  const limit = Number($('rr-limit')?.value ?? 500);
+  try {
+    const res = await api(`/api/admin/reading/report?limit=${limit}`);
+    const r = res.report || {};
+    if (!r.total_reads) {
+      box.innerHTML = '<div class="muted">No reading records in log yet.</div>';
+      return;
+    }
+    const fmtMap = (obj) => {
+      const entries = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]);
+      if (!entries.length) return '<span class="muted">none</span>';
+      return entries.map(([k, v]) => `<span class="pill muted">${esc(k)}: <strong>${v}</strong></span>`).join(' ');
+    };
+    const st = r.steps || {};
+    const stepParts = [`pic ${st.picture_p50 || 0} ms`, `strip ${st.strip_p50 || 0} ms`];
+    if (st.ft_count) stepParts.push(`ft ${st.ft_p50 || 0} ms (${st.ft_count})`);
+    if (st.ocr_count) stepParts.push(`ocr ${st.ocr_p50 || 0} ms (${st.ocr_count})`);
+    const pickTxt = r.review_picks
+      ? `${r.review_top1_agreed}/${r.review_picks} (${Math.round(100 * r.review_top1_agreed / r.review_picks)}%)`
+      : '—';
+    const notableRows = (r.notable || []).map((x) => {
+      const card = x.name ? `${esc(x.name)}${x.set ? ` (${esc(x.set.toUpperCase())}${x.number ? ` #${esc(x.number)}` : ''})` : ''}` : '<span class="muted">—</span>';
+      const sim = x.similarity != null ? x.similarity.toFixed(3) : '—';
+      return `<tr>
+        <td><span class="pill ${x.kind === 'matched' ? '' : 'warn'}">${esc(x.kind)}</span></td>
+        <td>${esc(x.reader || '—')}</td>
+        <td>${card}</td>
+        <td>${esc(x.finish || '—')}${x.finish_source ? ` <span class="muted">(${esc(x.finish_source)})</span>` : ''}</td>
+        <td>${sim}</td>
+        <td>${x.elapsed_ms} ms</td>
+        <td class="muted" style="font-size:0.78rem">${esc(x.reason || '')}</td>
+      </tr>`;
+    }).join('');
+    box.innerHTML = `
+      <div class="row" style="gap:0.6rem;flex-wrap:wrap;margin-bottom:0.65rem">
+        <span class="pill">Reads: <strong>${r.total_reads.toLocaleString()}</strong></span>
+        <span class="pill">Match Rate: <strong>${r.match_rate_pct}%</strong> (${r.matched_count} matched / ${r.review_count} review${r.card_back_count ? ` / ${r.card_back_count} back` : ''})</span>
+        <span class="pill muted">Latency: <strong>p50 ${r.median_ms} ms</strong> · p95 ${r.p95_ms} ms · max ${r.max_ms} ms</span>
+        <span class="pill muted">Steps: ${stepParts.join(' · ')}</span>
+        <span class="pill muted">Review Top-1 Agreement: ${pickTxt}</span>
+      </div>
+      <div style="margin-bottom:0.45rem"><strong style="font-size:0.82rem">Readers:</strong> ${fmtMap(r.by_reader)}</div>
+      <div style="margin-bottom:0.45rem"><strong style="font-size:0.82rem">Finishes:</strong> ${fmtMap(r.by_finish)} <span class="muted" style="margin-left:0.4rem">Sources:</span> ${fmtMap(r.by_finish_source)}</div>
+      ${Object.keys(r.by_refused || {}).length ? `<div style="margin-bottom:0.55rem"><strong style="font-size:0.82rem">Review / Refusal Reasons:</strong> ${fmtMap(r.by_refused)}</div>` : ''}
+      ${notableRows ? `
+        <details style="margin-top:0.5rem">
+          <summary class="muted" style="cursor:pointer">Recent Reviews &amp; Fallback Rescues (${r.notable.length})</summary>
+          <div style="overflow-x:auto;margin-top:0.4rem">
+            <table class="data-table" style="width:100%;font-size:0.82rem">
+              <thead><tr><th>Kind</th><th>Reader</th><th>Card</th><th>Finish</th><th>Sim</th><th>Time</th><th>Note</th></tr></thead>
+              <tbody>${notableRows}</tbody>
+            </table>
+          </div>
+        </details>` : ''}
+    `;
+  } catch (e) {
+    box.innerHTML = `<div class="muted">Could not load reading report: ${esc(e.message)}</div>`;
+  }
+}
+if ($('rr-limit')) $('rr-limit').onchange = loadReadingReport;
+if ($('btn-rr-refresh')) $('btn-rr-refresh').onclick = loadReadingReport;
 
 /* ============================================================================
    SECTION B / C / D: UNDO TOAST, BATCHES, TRADES, PRECONS, MCP TOKENS, PRICES

@@ -41,7 +41,8 @@ fn phone_reader(reader: &str) -> Value {
         // The full-card OCR read it (legacy's name for that reader)
         "ocr" => json!("light-ocr"),
         // The collector line settled a tie between pictures
-        "tiebreak" => json!("picture+strip"),
+        "tiebreak" | "ft+strip" | "ft+tiebreak" => json!("picture+strip"),
+        "ft" => json!("picture"),
         other => json!(other),
     }
 }

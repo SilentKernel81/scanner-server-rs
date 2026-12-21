@@ -275,6 +275,7 @@ const APP_HTML: &str = r#"<!doctype html>
             </div>
             <div class="row">
               <button id="btn-deck-ideas" title="Precons, the commanders your collection builds, and decks that play a card, ranked by what you own">What Can I Build?</button>
+              <button id="btn-deck-average" title="Start a Commander deck from EDHREC's average deck for a commander">+ EDHREC Average</button>
               <button id="btn-deck-url" title="Start a deck from a public Moxfield or Archidekt deck">+ From URL</button>
               <button class="primary" id="btn-new-deck">+ New Deck</button>
             </div>
@@ -810,14 +811,43 @@ const APP_HTML: &str = r#"<!doctype html>
                     <option value="ollama">Local Ollama</option>
                   </select>
                 </div>
-                <div class="field"><label>Model (optional default)</label><input id="ai-model" placeholder="e.g. gemini-2.5-flash"></div>
+                <div class="field"><label>Model <button type="button" id="btn-ai-models" style="margin-left:0.4rem;padding:0.1rem 0.45rem;font-size:0.75rem">Load Models</button></label>
+                  <select id="ai-model-pick"></select>
+                  <input id="ai-model" placeholder="Custom model id (e.g. gemini-2.5-flash)" style="margin-top:0.35rem" hidden>
+                  <div id="ai-models-note" class="muted" style="font-size:0.76rem;margin-top:0.2rem"></div>
+                </div>
                 <div class="field"><label>Base URL (Ollama / custom)</label><input id="ai-url" placeholder="http://127.0.0.1:11434"></div>
-                <div class="field"><label>API Key <span id="ai-key-status" class="muted"></span></label><input id="ai-key" type="password" placeholder="Leave blank to keep saved key"></div>
+                <div class="field"><label>API Key <span id="ai-key-status" class="muted"></span> <button type="button" id="btn-ai-clear-key" style="margin-left:0.35rem;padding:0.1rem 0.4rem;font-size:0.72rem" hidden>Clear</button></label><input id="ai-key" type="password" placeholder="Leave blank to keep saved key"></div>
               </div>
+              <details style="margin-top:0.7rem">
+                <summary class="muted" style="cursor:pointer">Custom Prompt <span id="ai-prompt-badge" class="pill muted" style="margin-left:0.4rem">Default</span></summary>
+                <textarea id="ai-prompt" rows="4" style="width:100%;margin-top:0.45rem;font-family:monospace;font-size:0.82rem"></textarea>
+                <div class="row" style="margin-top:0.4rem">
+                  <button type="button" id="btn-ai-reset-prompt">Reset Prompt to Default</button>
+                </div>
+              </details>
               <div class="row" style="margin-top:0.85rem">
                 <label class="chip-toggle"><input type="checkbox" id="ai-enabled"><span>Offer Search with AI</span></label>
+                <button type="button" id="btn-test-ai">Test Provider</button>
                 <button class="primary" id="btn-save-ai">Save Vision AI Settings</button>
+                <span id="ai-test-status" class="muted" style="font-size:0.84rem"></span>
               </div>
+            </div>
+
+            <div class="panel">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:0.5rem">
+                <h2 style="margin:0">Reading Report &amp; Session Analytics</h2>
+                <div class="row">
+                  <select id="rr-limit">
+                    <option value="100">Last 100 reads</option>
+                    <option value="500" selected>Last 500 reads</option>
+                    <option value="2000">Last 2,000 reads</option>
+                    <option value="0">All recent log</option>
+                  </select>
+                  <button id="btn-rr-refresh">Refresh</button>
+                </div>
+              </div>
+              <div id="reading-report-body"><div class="muted">Loading reading report...</div></div>
             </div>
           </div>
 

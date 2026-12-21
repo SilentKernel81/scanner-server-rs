@@ -361,3 +361,251 @@ async fn admins_export_and_import_through_the_routes() {
     let as_bob = Request::builder().uri("/api/admin/index/export").header("cookie", &bob).body(Body::empty()).unwrap();
     assert_eq!(send(&app, as_bob).await.0, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn android_index_download_reading_report_and_vision_ai_routes() {
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+
+    let d = Dir::new("android-dl");
+    let state = AppState::open(&d.0).unwrap();
+    let app = build_router(state.clone());
+
+    // Bootstrap admin & create a station token
+    let boot = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/bootstrap")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"username":"admin","display_name":"Admin","password":"secretpassword123"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = boot
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let (tok_code, tok_body) = send(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/station-tokens")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"name":"android-phone","scope":"personal"}"#))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(tok_code, StatusCode::CREATED, "{}", String::from_utf8_lossy(&tok_body));
+    let tok_json: Value = serde_json::from_slice(&tok_body).unwrap();
+    let station_token = tok_json["token"].as_str().unwrap().to_string();
+
+    // 1. Android index download: 401 without token, 404 before any index exists
+    assert_eq!(
+        send(&app, Request::builder().uri("/api/image_index/download").body(Body::empty()).unwrap())
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .uri("/api/image_index/download")
+                .header("X-Station-Token", &station_token)
+                .body(Body::empty())
+                .unwrap()
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Publish a small index & reload ReadingEngine
+    let files = sample(12, 9);
+    publish(&d.index(), &files);
+    state.reading.reload(&d.0, &state.cards_db);
+
+    let (code, body) = send(
+        &app,
+        Request::builder()
+            .uri("/api/image_index/download")
+            .header("X-Station-Token", &station_token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let listing: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(listing["count"], 12);
+    assert_eq!(listing["descriptor"], "phash_rgb_v1");
+    let listed_files = listing["files"].as_array().unwrap();
+    assert_eq!(listed_files.len(), 3);
+
+    // Stale generation -> 409 Conflict
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .uri("/api/image_index/download/hashes?generation=stale-gen")
+                .header("X-Station-Token", &station_token)
+                .body(Body::empty())
+                .unwrap()
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+
+    // Full download + Range resume for hashes
+    let hashes_url = listed_files[0]["url"].as_str().unwrap();
+    let hashes_sha = listed_files[0]["sha256"].as_str().unwrap();
+    let (hcode, hbytes) = send(
+        &app,
+        Request::builder()
+            .uri(hashes_url)
+            .header("X-Station-Token", &station_token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(hcode, StatusCode::OK);
+    assert_eq!(sha(&hbytes), hashes_sha);
+
+    let (pcode, pbytes) = send(
+        &app,
+        Request::builder()
+            .uri(hashes_url)
+            .header("X-Station-Token", &station_token)
+            .header("Range", "bytes=0-15")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(pcode, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(pbytes.len(), 16);
+    assert_eq!(&pbytes[..], &hbytes[..16]);
+
+    // Printings gzipped TSV download + stale version 409
+    let pr_url = listed_files[2]["url"].as_str().unwrap();
+    let pr_sha = listed_files[2]["sha256"].as_str().unwrap();
+    let (pr_code, pr_gz) = send(
+        &app,
+        Request::builder()
+            .uri(pr_url)
+            .header("X-Station-Token", &station_token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(pr_code, StatusCode::OK);
+    assert_eq!(sha(&pr_gz), pr_sha);
+    let mut tsv = String::new();
+    GzDecoder::new(&pr_gz[..]).read_to_string(&mut tsv).unwrap();
+    assert!(
+        tsv.starts_with("id\tset\tnumber\toracle_id\tfinishes\tname\treleased_at\tframe\n"),
+        "unexpected printings header: {tsv:?}"
+    );
+    let gen = listing["generation"].as_str().unwrap();
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .uri(format!("/api/image_index/download/printings?generation={gen}&version=wrong"))
+                .header("X-Station-Token", &station_token)
+                .body(Body::empty())
+                .unwrap()
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+
+    // 2. Reading Report route summarizes reading.jsonl accurately
+    let log_dir = d.0.join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    std::fs::write(
+        log_dir.join("reading.jsonl"),
+        concat!(
+            r#"{"ts":1,"kind":"matched","reader":"picture+strip","name":"Sol Ring","set":"cmd","number":"1","finish":"regular","finish_source":"symbol","elapsed_ms":120,"ms":{"picture":8,"strip":60,"ocr":0}}"#, "\n",
+            r#"{"ts":2,"kind":"matched","reader":"ft+strip","name":"Foil Card","set":"ltr","number":"2","finish":"foil","finish_source":"network","elapsed_ms":210,"ms":{"picture":9,"strip":70,"ft":18,"ocr":0}}"#, "\n",
+            r#"{"ts":3,"kind":"review","reason":"low_lead","elapsed_ms":260,"capture_id":"c3","candidates":[{"id":"id-a"}],"ms":{"picture":8,"strip":80,"ocr":55}}"#, "\n",
+            r#"{"ts":4,"kind":"review_pick","capture_id":"c3","chosen":"id-a"}"#, "\n"
+        ),
+    )
+    .unwrap();
+    let (rc, rbody) = send(
+        &app,
+        Request::builder()
+            .uri("/api/admin/reading/report?limit=100")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(rc, StatusCode::OK, "{}", String::from_utf8_lossy(&rbody));
+    let rj: Value = serde_json::from_slice(&rbody).unwrap();
+    assert_eq!(rj["report"]["total_reads"], 3);
+    assert_eq!(rj["report"]["matched_count"], 2);
+    assert_eq!(rj["report"]["review_count"], 1);
+    assert_eq!(rj["report"]["by_reader"]["ft+strip"], 1);
+    assert_eq!(rj["report"]["steps"]["ft_count"], 1);
+    assert_eq!(rj["report"]["review_picks"], 1);
+    assert_eq!(rj["report"]["review_top1_agreed"], 1);
+
+    // 3. Vision AI provider management routes (models list + per-provider keys + custom prompt/reset)
+    let (mc, mbody) = send(
+        &app,
+        Request::builder()
+            .uri("/api/admin/vision-ai/models?provider=openai")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(mc, StatusCode::OK);
+    let mj: Value = serde_json::from_slice(&mbody).unwrap();
+    assert!(mj["models"].as_array().unwrap().iter().any(|m| m == "gpt-4o-mini"));
+
+    let (pc, pbody) = send(
+        &app,
+        Request::builder()
+            .method("PATCH")
+            .uri("/api/admin/vision-ai")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"provider":"openai","api_key":"sk-test-123","model":"gpt-4o","prompt":"Custom MTG prompt"}"#))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(pc, StatusCode::OK, "{}", String::from_utf8_lossy(&pbody));
+    let pj: Value = serde_json::from_slice(&pbody).unwrap();
+    assert_eq!(pj["vision_ai"]["has_api_key"], true);
+    assert_eq!(pj["vision_ai"]["prompt_is_custom"], true);
+    assert_eq!(pj["vision_ai"]["prompt"], "Custom MTG prompt");
+
+    let (rc2, rbody2) = send(
+        &app,
+        Request::builder()
+            .method("PATCH")
+            .uri("/api/admin/vision-ai")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"reset_prompt":true}"#))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(rc2, StatusCode::OK);
+    let rj2: Value = serde_json::from_slice(&rbody2).unwrap();
+    assert_eq!(rj2["vision_ai"]["prompt_is_custom"], false);
+}

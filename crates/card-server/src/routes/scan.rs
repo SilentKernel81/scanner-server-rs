@@ -1056,7 +1056,10 @@ pub struct UpdateVisionAiReq {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub api_key: Option<String>,
+    pub clear_api_key: Option<bool>,
     pub base_url: Option<String>,
+    pub prompt: Option<String>,
+    pub reset_prompt: Option<bool>,
 }
 
 pub async fn admin_update_vision_ai(
@@ -1075,20 +1078,167 @@ pub async fn admin_update_vision_ai(
                 "provider must be none, openai, gemini, anthropic, or ollama",
             ));
         }
-        cfg.provider = p_low;
+        cfg.provider = p_low.clone();
+        // Sync active api_key/model fields to the newly selected provider's saved values
+        cfg.api_key = cfg.api_keys.get(&p_low).cloned().unwrap_or_default();
+        if req.model.is_none() {
+            cfg.model = cfg.models.get(&p_low).cloned().unwrap_or_default();
+        }
     }
     if let Some(m) = req.model {
+        let trimmed = m.trim().to_string();
+        cfg.model = trimmed.clone();
+        if !cfg.provider.is_empty() && cfg.provider != "none" {
+            if trimmed.is_empty() {
+                cfg.models.remove(&cfg.provider);
+            } else {
+                cfg.models.insert(cfg.provider.clone(), trimmed);
+            }
+        }
+    }
+    if let Some(u) = req.base_url {
+        cfg.base_url = u.trim().to_string();
+    }
+    if req.clear_api_key == Some(true) {
+        let p = cfg.provider.clone();
+        cfg.clear_provider_key(&p);
+    } else if let Some(k) = req.api_key {
+        if !k.trim().is_empty() {
+            let p = cfg.provider.clone();
+            cfg.set_provider_key(&p, &k);
+        }
+    }
+    if req.reset_prompt == Some(true) {
+        cfg.prompt.clear();
+    } else if let Some(pr) = req.prompt {
+        let trimmed = pr.trim();
+        if trimmed.is_empty() || trimmed == vision_ai::DEFAULT_MTG_PROMPT.trim() {
+            cfg.prompt.clear();
+        } else {
+            cfg.prompt = trimmed.to_string();
+        }
+    }
+    cfg.save(&st.db)?;
+    Ok(Json(json!({ "success": true, "vision_ai": cfg.to_public() })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct VisionAiModelsQuery {
+    pub provider: Option<String>,
+    pub base_url: Option<String>,
+}
+
+pub async fn admin_list_vision_ai_models(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+    Query(q): Query<VisionAiModelsQuery>,
+) -> impl IntoResponse {
+    let saved = VisionAiConfig::load(&st.db);
+    let provider = q
+        .provider
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| saved.provider.clone());
+    let base_url = q
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&saved.base_url);
+
+    let mut discovered = false;
+    let mut discovery_error: Option<String> = None;
+    let saved_key = saved
+        .api_keys
+        .get(&provider)
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| (saved.provider == provider && !saved.api_key.trim().is_empty()).then_some(saved.api_key.as_str()))
+        .unwrap_or("");
+
+    let models = if provider == "ollama" || !saved_key.is_empty() {
+        match vision_ai::discover_provider_models(&provider, base_url, saved_key).await {
+            Ok(list) if !list.is_empty() => {
+                discovered = true;
+                list
+            }
+            Ok(_) => vision_ai::curated_models(&provider),
+            Err(e) => {
+                discovery_error = Some(e);
+                vision_ai::curated_models(&provider)
+            }
+        }
+    } else {
+        vision_ai::curated_models(&provider)
+    };
+    Json(json!({
+        "success": true,
+        "provider": provider,
+        "default_model": vision_ai::default_model_for(&provider),
+        "models": models,
+        "discovered": discovered,
+        "discovery_error": discovery_error,
+    }))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct TestVisionAiReq {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+}
+
+pub async fn admin_test_vision_ai(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+    Json(req): Json<TestVisionAiReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut cfg = VisionAiConfig::load(&st.db);
+    if let Some(p) = req.provider.filter(|s| !s.trim().is_empty()) {
+        let p_low = p.trim().to_ascii_lowercase();
+        cfg.provider = p_low.clone();
+        cfg.api_key = cfg.api_keys.get(&p_low).cloned().unwrap_or_default();
+        cfg.model = cfg.models.get(&p_low).cloned().unwrap_or_default();
+    }
+    if let Some(m) = req.model.filter(|s| !s.trim().is_empty()) {
         cfg.model = m.trim().to_string();
     }
     if let Some(u) = req.base_url {
         cfg.base_url = u.trim().to_string();
     }
-    // Only overwrite api_key when a non-empty value is explicitly supplied (or cleared via "")
-    if let Some(k) = req.api_key {
-        if !k.trim().is_empty() {
-            cfg.api_key = k.trim().to_string();
-        }
+    if let Some(k) = req.api_key.filter(|s| !s.trim().is_empty()) {
+        let p = cfg.provider.clone();
+        cfg.set_provider_key(&p, &k);
     }
-    cfg.save(&st.db)?;
-    Ok(Json(json!({ "success": true, "vision_ai": cfg.to_public() })))
+    match vision_ai::test_provider(&cfg).await {
+        Ok(res) => Ok(Json(json!({ "success": true, "test": res }))),
+        Err(e) => Err(ApiError::bad_request(e)),
+    }
+}
+
+/* ---- Admin Reading Report ---- */
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ReadingReportQuery {
+    pub limit: Option<usize>,
+}
+
+pub async fn admin_reading_report(
+    State(st): State<AppState>,
+    _admin: AdminUser,
+    Query(q): Query<ReadingReportQuery>,
+) -> impl IntoResponse {
+    let limit = q.limit.unwrap_or(500).min(10_000);
+    let reading = st.reading.clone();
+    let report = tokio::task::spawn_blocking(move || reading.reading_report(limit))
+        .await
+        .unwrap_or_default();
+    Json(json!({
+        "success": true,
+        "limit": limit,
+        "health": st.reading.health(),
+        "report": report,
+    }))
 }

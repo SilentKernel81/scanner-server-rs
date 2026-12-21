@@ -56,6 +56,9 @@ done
 
 step "Bundle the models and ONNX Runtime"
 cp "$ROOT/models/corner_net.onnx" "$ROOT/models/foil_net.onnx" "$BIN/"
+if [ -f "$ROOT/models/ft_net.onnx" ]; then
+    cp "$ROOT/models/ft_net.onnx" "$BIN/"
+fi
 cp -L "$RUNTIME/libonnxruntime.so.1" "$BIN/"
 if [ -f "$RUNTIME/libonnxruntime_providers_webgpu.so" ]; then
     cp -L "$RUNTIME/libonnxruntime_providers_webgpu.so" "$BIN/"

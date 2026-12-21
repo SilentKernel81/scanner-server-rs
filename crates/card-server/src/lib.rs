@@ -53,6 +53,8 @@ async fn health(State(st): State<AppState>) -> Json<serde_json::Value> {
         "index_covers_catalog": rh.index_covers_catalog,
         "shield_index_count": rh.shield_index_count,
         "foil_net_available": rh.foil_net_available,
+        "ft_index_count": rh.ft_index_count,
+        "ft_net_available": rh.ft_net_available,
         "pending_captures": st.db.pending_capture_count(),
     }))
 }
@@ -434,6 +436,18 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::scan::admin_get_vision_ai).patch(routes::scan::admin_update_vision_ai),
         )
         .route(
+            "/api/admin/vision-ai/models",
+            get(routes::scan::admin_list_vision_ai_models),
+        )
+        .route(
+            "/api/admin/vision-ai/test",
+            post(routes::scan::admin_test_vision_ai),
+        )
+        .route(
+            "/api/admin/reading/report",
+            get(routes::scan::admin_reading_report),
+        )
+        .route(
             "/api/stations/{id}/video_feed",
             get(routes::stations::video_feed),
         )
@@ -454,6 +468,15 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/stations/{id}/undo",
             post(routes::stations::undo_station_capture),
+        )
+        // Android standalone picture index download (station-token authenticated, resumable)
+        .route(
+            "/api/image_index/download",
+            get(routes::cards::image_index_download),
+        )
+        .route(
+            "/api/image_index/download/{kind}",
+            get(routes::cards::image_index_download_file),
         )
         .route(
             "/api/admin/stations/{id}/owner",

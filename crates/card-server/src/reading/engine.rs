@@ -18,6 +18,7 @@ use crate::reading::decide::{
 use crate::reading::foil_marker::{
     find_foil_model, fixed_crop, set_line_crop, strip_of, title_strip_of, FoilMarker, STRIP,
 };
+use crate::reading::ft_index::{find_ft_model, FtEmbedder, FtIndex};
 use crate::reading::image_index::{rotate_180, ImageIndex, ImageMatch, OrientationSearch};
 use crate::reading::set_symbol::{
     bottom_strip_of, classify_border, core_set_symbol_crop, has_list_planeswalker_symbol,
@@ -40,6 +41,12 @@ pub const MARKER_FROM: &str = "2023-06-23";
 pub const MARKER_FRAME: &str = "2015";
 pub const TIE_MAX_CANDIDATES: usize = 25;
 const LOG_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
+// Calibrated cosine thresholds for the fine-tuned MobileNetV3 (ft_net.onnx) second-opinion fallback
+const FT_STRONG_MIN_SIM: f64 = 0.62;
+const FT_IMAGE_MIN_SIM: f64 = 0.70;
+const FT_AGREE_BELOW: f64 = 0.06;
+const FT_IMAGE_LEAD: f64 = 0.06;
+const FT_LEAD_WAIVES_NAME: f64 = 0.14;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReadingHealth {
@@ -49,6 +56,8 @@ pub struct ReadingHealth {
     pub index_covers_catalog: bool,
     pub shield_index_count: usize,
     pub foil_net_available: bool,
+    pub ft_index_count: usize,
+    pub ft_net_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -61,6 +70,52 @@ pub struct ReadingTelemetry {
     pub median_ms: u64,
     pub p95_ms: u64,
     pub last_read: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ReadingReportSteps {
+    pub picture_p50: u64,
+    pub strip_p50: u64,
+    pub ft_p50: Option<u64>,
+    pub ft_count: usize,
+    pub ocr_p50: Option<u64>,
+    pub ocr_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReadingReportItem {
+    pub ts: u64,
+    pub kind: String,
+    pub reader: String,
+    pub name: String,
+    pub set: String,
+    pub number: String,
+    pub finish: String,
+    pub finish_source: String,
+    pub similarity: Option<f64>,
+    pub elapsed_ms: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ReadingReport {
+    pub total_reads: usize,
+    pub matched_count: usize,
+    pub review_count: usize,
+    pub card_back_count: usize,
+    pub match_rate_pct: f64,
+    pub by_reader: HashMap<String, usize>,
+    pub by_finish: HashMap<String, usize>,
+    pub by_finish_source: HashMap<String, usize>,
+    pub by_refused: HashMap<String, usize>,
+    pub median_ms: u64,
+    pub p95_ms: u64,
+    pub max_ms: u64,
+    pub avg_ms: f64,
+    pub steps: ReadingReportSteps,
+    pub review_picks: usize,
+    pub review_top1_agreed: usize,
+    pub notable: Vec<ReadingReportItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -186,6 +241,8 @@ impl TraceOcr {
 pub struct TraceTimes {
     pub picture: u64,
     pub strip: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ft: Option<u64>,
     pub ocr: u64,
 }
 
@@ -234,6 +291,7 @@ pub fn read_record(outcome: &ReadOutcome, trace: Option<&ReadTrace>) -> Value {
 struct IndexSnapshot {
     image_index: Option<ImageIndex>,
     shield_index: Option<ShieldIndex>,
+    ft_index: Option<FtIndex>,
     known_sets: HashSet<String>,
     missing_from_index: usize,
     index_covers: bool,
@@ -258,10 +316,19 @@ impl IndexSnapshot {
             None => (0, false),
         };
         let shield_index = ShieldIndex::load(&index_dir);
+        let ft_index = FtIndex::load(&index_dir);
+        if let Some(ref fti) = ft_index {
+            tracing::info!(
+                "Loaded ft embedding index ({} printings, built={})",
+                fti.len(),
+                fti.built
+            );
+        }
         let known_sets = cards_db.known_set_codes();
         Self {
             image_index,
             shield_index,
+            ft_index,
             known_sets,
             missing_from_index,
             index_covers,
@@ -272,13 +339,15 @@ impl IndexSnapshot {
 pub struct ReadingEngine {
     indices: RwLock<Arc<IndexSnapshot>>,
     foil_net: Option<FoilMarker>,
+    ft_embedder: Option<FtEmbedder>,
     log_path: PathBuf,
     log_lock: Mutex<()>,
 }
 
 impl ReadingEngine {
-    /// Load binary indices (`data/image_index/`) and ONNX foil classifier (`foil_net.onnx`)
-    /// once at startup. Missing indices degrade gracefully rather than blocking server start.
+    /// Load binary indices (`data/image_index/`), ONNX foil classifier (`foil_net.onnx`),
+    /// and optional second-opinion embedding network (`ft_net.onnx`) once at startup.
+    /// Missing indices degrade gracefully rather than blocking server start.
     pub fn load(data_dir: &Path, cards_db: &CardsDb) -> Self {
         let snap = Arc::new(IndexSnapshot::load(data_dir, cards_db));
         let foil_net = find_foil_model().and_then(|p| match FoilMarker::load(&p) {
@@ -288,16 +357,35 @@ impl ReadingEngine {
                 None
             }
         });
+        let ft_embedder = if snap.ft_index.is_some() {
+            find_ft_model().and_then(|p| match FtEmbedder::load(&p) {
+                Ok(net) => {
+                    tracing::info!("Loaded ft embedding network from {}", p.display());
+                    Some(net)
+                }
+                Err(e) => {
+                    tracing::warn!("ft embedding network disabled: {e}");
+                    None
+                }
+            })
+        } else {
+            None
+        };
         let log_path = data_dir.join("logs").join("reading.jsonl");
         Self {
             indices: RwLock::new(snap),
             foil_net,
+            ft_embedder,
             log_path,
             log_lock: Mutex::new(()),
         }
     }
 
-    /// Hot-reload `ImageIndex` and `ShieldIndex` from disk and swap atomically with zero downtime.
+    pub fn ft_embedder(&self) -> Option<&FtEmbedder> {
+        self.ft_embedder.as_ref()
+    }
+
+    /// Hot-reload `ImageIndex`, `ShieldIndex`, and `FtIndex` from disk and swap atomically.
     pub fn reload(&self, data_dir: &Path, cards_db: &CardsDb) -> ReadingHealth {
         let next = Arc::new(IndexSnapshot::load(data_dir, cards_db));
         {
@@ -306,10 +394,11 @@ impl ReadingEngine {
         }
         let h = self.health();
         tracing::info!(
-            "Hot-reloaded reading indices ({} printings, {} backs, {} shields, missing={})",
+            "Hot-reloaded reading indices ({} printings, {} backs, {} shields, {} ft, missing={})",
             h.image_index_count,
             h.image_index_backs,
             h.shield_index_count,
+            h.ft_index_count,
             h.missing_from_index
         );
         h
@@ -328,6 +417,8 @@ impl ReadingEngine {
             index_covers_catalog: snap.index_covers,
             shield_index_count: snap.shield_index.as_ref().map(|s| s.len()).unwrap_or(0),
             foil_net_available: self.foil_net.is_some(),
+            ft_index_count: snap.ft_index.as_ref().map(|f| f.len()).unwrap_or(0),
+            ft_net_available: self.ft_embedder.is_some(),
         }
     }
 
@@ -401,6 +492,186 @@ impl ReadingEngine {
             }
             Value::Object(shown)
         });
+        out
+    }
+
+    /// Detailed summary of recent reads from `data/logs/reading.jsonl` for the Reading Report UI.
+    /// Reads up to the last 2 MB of the log so even large histories stay instant.
+    pub fn reading_report(&self, limit: usize) -> ReadingReport {
+        let mut out = ReadingReport::default();
+        let Ok(mut file) = std::fs::File::open(&self.log_path) else {
+            return out;
+        };
+        if let Ok(meta) = file.metadata() {
+            const MAX_TAIL: u64 = 2 * 1024 * 1024;
+            if meta.len() > MAX_TAIL {
+                let _ = file.seek(SeekFrom::End(-(MAX_TAIL as i64)));
+            }
+        }
+        let reader = BufReader::new(file);
+        let mut reads: Vec<Value> = Vec::new();
+        let mut picks: Vec<Value> = Vec::new();
+        for line in reader.lines().map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            match v.get("kind").and_then(Value::as_str) {
+                Some("matched" | "review" | "card_back") => reads.push(v),
+                Some("review_pick") => picks.push(v),
+                _ => {}
+            }
+        }
+        let slice = if limit > 0 && reads.len() > limit {
+            &reads[reads.len() - limit..]
+        } else {
+            &reads[..]
+        };
+
+        let mut times = Vec::with_capacity(slice.len());
+        let mut pic_ms = Vec::new();
+        let mut strip_ms = Vec::new();
+        let mut ft_ms = Vec::new();
+        let mut ocr_ms = Vec::new();
+        let mut by_capture: HashMap<String, String> = HashMap::new();
+        let mut notable = Vec::new();
+
+        for v in slice {
+            out.total_reads += 1;
+            let em = v.get("elapsed_ms").and_then(Value::as_u64).unwrap_or(0);
+            times.push(em);
+            if let Some(ms) = v.get("ms") {
+                if let Some(x) = ms.get("picture").and_then(Value::as_u64) {
+                    pic_ms.push(x);
+                }
+                if let Some(x) = ms.get("strip").and_then(Value::as_u64).filter(|&x| x > 0) {
+                    strip_ms.push(x);
+                }
+                if let Some(x) = ms.get("ft").and_then(Value::as_u64) {
+                    ft_ms.push(x);
+                }
+                if let Some(x) = ms.get("ocr").and_then(Value::as_u64).filter(|&x| x > 0) {
+                    ocr_ms.push(x);
+                }
+            }
+            if let (Some(cid), Some(top_id)) = (
+                v.get("capture_id").and_then(Value::as_str),
+                v.pointer("/candidates/0/id").and_then(Value::as_str),
+            ) {
+                by_capture.insert(cid.to_string(), top_id.to_string());
+            }
+
+            let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
+            let rdr = v.get("reader").and_then(Value::as_str).unwrap_or("");
+            let fin = v.get("finish").and_then(Value::as_str).unwrap_or("");
+            let fsrc = v.get("finish_source").and_then(Value::as_str).unwrap_or("");
+            let refused = v
+                .get("refused")
+                .and_then(Value::as_str)
+                .or_else(|| v.get("reason").and_then(Value::as_str))
+                .unwrap_or("");
+
+            match kind {
+                "matched" => {
+                    out.matched_count += 1;
+                    *out.by_reader
+                        .entry(if rdr.is_empty() { "unknown" } else { rdr }.to_string())
+                        .or_insert(0) += 1;
+                    if !fin.is_empty() {
+                        *out.by_finish.entry(fin.to_string()).or_insert(0) += 1;
+                    }
+                    if !fsrc.is_empty() {
+                        *out.by_finish_source.entry(fsrc.to_string()).or_insert(0) += 1;
+                    }
+                }
+                "review" => {
+                    out.review_count += 1;
+                    let key = if refused.is_empty() { "unspecified" } else { refused };
+                    *out.by_refused.entry(key.to_string()).or_insert(0) += 1;
+                }
+                "card_back" => out.card_back_count += 1,
+                _ => {}
+            }
+
+            let is_notable = kind != "matched"
+                || fin == "unknown"
+                || matches!(rdr, "ocr" | "tiebreak" | "ft" | "ft+strip" | "ft+tiebreak");
+            if is_notable {
+                notable.push(ReadingReportItem {
+                    ts: v.get("ts").and_then(Value::as_u64).unwrap_or(0),
+                    kind: kind.to_string(),
+                    reader: rdr.to_string(),
+                    name: v
+                        .get("name")
+                        .or_else(|| v.get("ocr_name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    set: v
+                        .get("set")
+                        .or_else(|| v.get("ocr_set"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    number: v
+                        .get("number")
+                        .or_else(|| v.get("ocr_number"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    finish: fin.to_string(),
+                    finish_source: fsrc.to_string(),
+                    similarity: v.get("similarity").and_then(Value::as_f64),
+                    elapsed_ms: em,
+                    reason: refused.to_string(),
+                });
+            }
+        }
+
+        // Review picks joined to the reads in this window
+        for p in picks {
+            let Some(cid) = p.get("capture_id").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(top_id) = by_capture.get(cid) {
+                out.review_picks += 1;
+                if p.get("chosen").and_then(Value::as_str) == Some(top_id.as_str()) {
+                    out.review_top1_agreed += 1;
+                }
+            }
+        }
+
+        let denom = out.matched_count + out.review_count;
+        if denom > 0 {
+            out.match_rate_pct = ((out.matched_count as f64 * 1000.0) / denom as f64).round() / 10.0;
+        }
+        let median_of = |v: &mut Vec<u64>| -> u64 {
+            if v.is_empty() {
+                0
+            } else {
+                v.sort_unstable();
+                v[v.len() / 2]
+            }
+        };
+        if !times.is_empty() {
+            let sum: u64 = times.iter().sum();
+            out.avg_ms = ((sum as f64 / times.len() as f64) * 10.0).round() / 10.0;
+            times.sort_unstable();
+            out.median_ms = times[times.len() / 2];
+            out.max_ms = *times.last().unwrap_or(&0);
+            let p95_idx = ((times.len() - 1) as f64 * 0.95).round() as usize;
+            out.p95_ms = times[p95_idx];
+        }
+        out.steps = ReadingReportSteps {
+            picture_p50: median_of(&mut pic_ms),
+            strip_p50: median_of(&mut strip_ms),
+            ft_count: ft_ms.len(),
+            ft_p50: (!ft_ms.is_empty()).then(|| median_of(&mut ft_ms)),
+            ocr_count: ocr_ms.len(),
+            ocr_p50: (!ocr_ms.is_empty()).then(|| median_of(&mut ocr_ms)),
+        };
+        notable.reverse();
+        notable.truncate(25);
+        out.notable = notable;
         out
     }
 
@@ -904,6 +1175,301 @@ impl ReadingEngine {
                     };
                 }
             }
+        }
+
+        // 3b. Hybrid second-opinion learned embedding fallback (`ft_net.onnx` + `ft_emb_i8_v1`):
+        // Runs ONLY when pHash did not reach a confident match (0 ms overhead on the ~98% fast path).
+        if let (Some(ft_idx), Some(ft_emb)) = (&snap.ft_index, &self.ft_embedder) {
+                let ft_step = Instant::now();
+                if let Ok((ft_search, ft_query)) =
+                    ft_idx.search_oriented(ft_emb, &work_rgb, 10, opts.cards_same_way)
+                {
+                    trace.ms.ft = Some(ft_step.elapsed().as_millis() as u64);
+                    let ft_rgb = if ft_search.rotated {
+                        rotate_180(&work_rgb)
+                    } else {
+                        work_rgb.clone()
+                    };
+                    let ft_turned = if ft_search.rotated { !read_turned } else { read_turned };
+                    let mut ft_strip = strip_read.clone();
+                    let mut ft_strip_net = strip_net;
+                    let mut ft_left_frac = set_line_left_frac;
+                    if ft_search.rotated && ocr_available && !saw_a_set_line(&ft_strip, ft_strip_net)
+                    {
+                        if let Ok((s2, n2, l2)) =
+                            self.read_strip_evidence(&ft_rgb, ocr, known_opt, &mut provider_used)
+                        {
+                            if saw_a_set_line(&s2, n2) {
+                                ft_strip = s2;
+                                ft_strip_net = n2;
+                                ft_left_frac = l2;
+                            }
+                        }
+                    }
+
+                    let ft_top5_slice = &ft_search.matches[..ft_search.matches.len().min(5)];
+                    let (ft_top5_cands, ft_top5_cards) = enrich_candidates(ft_top5_slice, cards_db);
+                    // Upgrade Review candidates if ft found a much stronger visual match than pHash
+                    let phash_best = top_visual_candidates.first().map(|c| c.similarity).unwrap_or(0.0);
+                    let ft_best = ft_search.matches.first().map(|m| m.similarity).unwrap_or(0.0);
+                    if ft_best >= 0.65 && phash_best < 0.45 {
+                        top_visual_candidates =
+                            self.build_visual_candidates(ft_top5_slice, cards_db);
+                    }
+
+                    // Candidate-guided 1-char set-code repair against ft's top-5
+                    if !ft_strip.set_code.is_empty()
+                        && !ft_strip.collector_number.is_empty()
+                        && !snap.known_sets.is_empty()
+                        && !snap.known_sets.contains(&ft_strip.set_code)
+                    {
+                        let norm_num = plain_number(&ft_strip.collector_number).to_ascii_lowercase();
+                        if let Some(c) = ft_top5_cands.iter().find(|c| {
+                            !c.number.is_empty()
+                                && plain_number(&c.number).to_ascii_lowercase() == norm_num
+                                && is_set_code_ocr_neighbor(&ft_strip.set_code, &c.set)
+                        }) {
+                            ft_strip.set_code = c.set.to_ascii_lowercase();
+                        }
+                    }
+
+                    let ft_strip_ev = StripEvidence {
+                        number: ft_strip.collector_number.clone(),
+                        set: ft_strip.set_code.clone(),
+                    };
+                    let mut ft_dec = decide_printing(
+                        &ft_top5_cands,
+                        Some(&ft_strip_ev),
+                        FT_AGREE_BELOW,
+                        FT_IMAGE_LEAD,
+                    );
+                    let mut ft_card = ft_dec
+                        .printing_id
+                        .as_deref()
+                        .and_then(|id| ft_top5_cards.get(id).cloned());
+                    let mut ft_reader = if ft_dec.path == "strong" {
+                        "ft+strip"
+                    } else {
+                        "ft"
+                    };
+
+                    // Expand Rule A2 beyond top-5 via ft cosine similarity (including wider gap
+                    // when the strip-named printing shares exact oracle_id with ft rank #1).
+                    if ft_dec.path != "strong"
+                        && !ft_strip.set_code.is_empty()
+                        && !ft_strip.collector_number.is_empty()
+                        && !ft_top5_cands.is_empty()
+                    {
+                        if let Some(named) = cards_db
+                            .printing_named_by_line(&ft_strip.set_code, &ft_strip.collector_number)
+                        {
+                            let same_oracle = !named.oracle_id.is_empty()
+                                && ft_top5_cands[0].oracle_id == named.oracle_id;
+                            let max_gap = if same_oracle { 0.10 } else { FT_AGREE_BELOW };
+                            if let Some(sim) = ft_idx.similarity_for(&named.id, &ft_query) {
+                                let best = ft_top5_cands[0].similarity;
+                                if sim >= FT_STRONG_MIN_SIM && best - sim < max_gap {
+                                    let lead = (ft_top5_cands.len() > 1)
+                                        .then(|| best - ft_top5_cands[1].similarity);
+                                    ft_dec = crate::reading::decide::PrintingDecision {
+                                        path: "strong".into(),
+                                        printing_id: Some(named.id.clone()),
+                                        similarity: Some(sim),
+                                        lead,
+                                    };
+                                    ft_card = Some(named);
+                                    ft_reader = "ft+strip";
+                                }
+                            }
+                        }
+                    }
+
+                    // Check The List (`plst`) counterpart on ft matches
+                    if matches!(ft_dec.path.as_str(), "strong" | "image") {
+                        if let Some(ref card) = ft_card {
+                            if !card.set_code.eq_ignore_ascii_case("plst") {
+                                if let Some(plst_card) =
+                                    cards_db.plst_counterpart(&card.set_code, &card.collector_number)
+                                {
+                                    let left_frac =
+                                        (card.frame == "2015").then_some(ft_left_frac).flatten();
+                                    if has_list_planeswalker_symbol(&ft_rgb, &card.frame, left_frac)
+                                        == Some(true)
+                                    {
+                                        ft_dec.printing_id = Some(plst_card.id.clone());
+                                        ft_card = Some(plst_card);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let ft_alone = ft_dec.path == "image";
+                    let mut ft_strip_names = if ft_alone && snap.index_covers && ft_card.is_some() {
+                        snap.image_index.as_ref().and_then(|idx| {
+                            strip_names_status(
+                                idx,
+                                cards_db,
+                                &ft_strip,
+                                ft_dec.printing_id.as_deref().unwrap_or(""),
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    if ft_strip_names.as_deref() == Some("unknown") && ocr_available {
+                        let garbled_set = !snap.known_sets.is_empty()
+                            && !snap.known_sets.contains(&ft_strip.set_code);
+                        let garbled_num =
+                            ft_strip.collector_number == "0" || ft_strip.collector_number.len() > 4;
+                        if garbled_set || garbled_num {
+                            ft_strip_names = None;
+                        }
+                    }
+
+                    let mut ft_verdict = accept_printing(
+                        &ft_dec,
+                        &AcceptFacts {
+                            accept_image_alone: snap.index_covers,
+                            index_covers: Some(snap.index_covers),
+                            in_data: ft_card.is_some(),
+                            strip_names: ft_strip_names,
+                            ocr_on: ocr_available,
+                        },
+                        FT_IMAGE_MIN_SIM,
+                        FT_STRONG_MIN_SIM,
+                    );
+
+                    // Pre-modern / Core Set / List tiebreak on ft candidates when glare broke pHash
+                    if !(ft_verdict.accepted || ft_verdict.needs_ocr)
+                        && ft_dec.path == "review"
+                        && ft_search.orientation_sure
+                        && ft_best >= FT_STRONG_MIN_SIM
+                    {
+                        if let Some((tie_dec, tie_card)) = self.try_premodern_tiebreak(
+                            snap.shield_index.as_ref(),
+                            &ft_rgb,
+                            &ft_search.matches,
+                            cards_db,
+                            if ocr_available { Some(ocr) } else { None },
+                        ) {
+                            let tie_strip_names = if snap.index_covers {
+                                snap.image_index.as_ref().and_then(|idx| {
+                                    strip_names_status(
+                                        idx,
+                                        cards_db,
+                                        &ft_strip,
+                                        tie_dec.printing_id.as_deref().unwrap_or(""),
+                                    )
+                                })
+                            } else {
+                                None
+                            };
+                            let tie_printing_dec = crate::reading::decide::PrintingDecision {
+                                path: tie_dec.path.clone(),
+                                printing_id: tie_dec.printing_id.clone(),
+                                similarity: tie_dec.similarity,
+                                lead: tie_dec.lead,
+                            };
+                            let tie_verdict = accept_printing(
+                                &tie_printing_dec,
+                                &AcceptFacts {
+                                    accept_image_alone: snap.index_covers,
+                                    index_covers: Some(snap.index_covers),
+                                    in_data: true,
+                                    strip_names: tie_strip_names,
+                                    ocr_on: ocr_available,
+                                },
+                                FT_IMAGE_MIN_SIM,
+                                FT_STRONG_MIN_SIM,
+                            );
+                            if tie_verdict.accepted || tie_verdict.needs_ocr {
+                                ft_dec = tie_printing_dec;
+                                ft_card = Some(tie_card);
+                                ft_verdict = tie_verdict;
+                                ft_reader = "ft+tiebreak";
+                            }
+                        }
+                    }
+
+                    let mut ft_ocr_cache: Option<Option<ParsedCardText>> = None;
+                    if ft_verdict.needs_ocr {
+                        if let Some(ref card) = ft_card {
+                            let step = Instant::now();
+                            let parsed = if ft_search.rotated {
+                                get_or_run_ocr(
+                                    &mut ft_ocr_cache,
+                                    &ft_rgb,
+                                    ocr,
+                                    known_opt,
+                                    &mut provider_used,
+                                )
+                            } else {
+                                get_or_run_ocr(
+                                    &mut full_ocr_cache,
+                                    &ft_rgb,
+                                    ocr,
+                                    known_opt,
+                                    &mut provider_used,
+                                )
+                            };
+                            trace.ms.ocr += step.elapsed().as_millis() as u64;
+                            trace.ocr = Some(TraceOcr::of(parsed.as_ref()));
+                            let facts =
+                                build_ocr_confirm_facts(parsed.as_ref(), card, cards_db, &ft_strip);
+                            let conf = confirm_by_ocr(&facts, ft_dec.lead, FT_LEAD_WAIVES_NAME);
+                            if let Some(o) = trace.ocr.as_mut() {
+                                o.confirmed = Some(conf.accepted);
+                            }
+                            if conf.accepted {
+                                ft_verdict.accepted = true;
+                                ft_verdict.needs_ocr = false;
+                            }
+                        }
+                    }
+
+                    if ft_verdict.accepted {
+                        if let Some(card) = ft_card {
+                            let ft_fixed_net = if !ft_search.rotated {
+                                fixed_net
+                            } else {
+                                self.foil_net.as_ref().and_then(|net| {
+                                    fixed_crop(&ft_rgb).and_then(|c| net.probability(&c).ok())
+                                })
+                            };
+                            let ft_foil_net = combine_foil_probs(ft_strip_net, ft_fixed_net);
+                            let finish_dec = self.compute_finish(
+                                &card,
+                                &ft_rgb,
+                                &ft_strip,
+                                ft_foil_net,
+                                ocr_available,
+                                ft_search.orientation_sure,
+                            );
+                            let parsed_opt = if ft_search.rotated {
+                                ft_ocr_cache.as_ref().and_then(|o| o.as_ref())
+                            } else {
+                                full_ocr_cache.as_ref().and_then(|o| o.as_ref())
+                            };
+                            trace.path = Some(ft_dec.path.clone());
+                            trace.refused = None;
+                            return ReadOutcome::Matched {
+                                card,
+                                finish: finish_dec.finish,
+                                finish_source: finish_dec.source,
+                                reader: ft_reader.to_string(),
+                                similarity: ft_dec.similarity.map(round4),
+                                lead: ft_dec.lead.map(round4),
+                                rotated: ft_turned,
+                                ocr_name: parsed_opt.map(|p| p.name.clone()).unwrap_or_default(),
+                                ocr_set: ft_strip.set_code.clone(),
+                                ocr_number: ft_strip.collector_number.clone(),
+                                provider: provider_used,
+                                elapsed_ms: t0.elapsed().as_millis() as u64,
+                            };
+                        }
+                    }
+                }
         }
 
         // 4. OCR fallback (cross-checked against ImageIndex when present), merging zoomed strip_read

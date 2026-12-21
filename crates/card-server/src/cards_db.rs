@@ -1340,6 +1340,64 @@ fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Compact per-printing metadata shipped alongside the picture index to standalone clients
+/// (`GET /api/image_index/download/printings` -> `printings.tsv.gz`).
+#[derive(Debug, Clone)]
+pub struct PrintingFact {
+    pub name: String,
+    pub set_code: String,
+    pub collector_number: String,
+    pub oracle_id: String,
+    pub finishes: String,
+    pub released_at: String,
+    pub frame: String,
+}
+
+impl CardsDb {
+    /// Load minimal printing metadata for every card in `cards_database.db`.
+    pub fn printing_facts(&self) -> HashMap<String, PrintingFact> {
+        let mut out = HashMap::new();
+        let Some(conn) = self.open_ro() else {
+            return out;
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, COALESCE(name,''), COALESCE(set_code,''), COALESCE(collector_number,''),
+                    COALESCE(oracle_id,''), COALESCE(finishes,''), COALESCE(released_at,''), COALESCE(frame,'')
+             FROM cards",
+        ) else {
+            return out;
+        };
+        if let Ok(rows) = stmt.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let name: String = r.get(1)?;
+            let set_code: String = r.get(2)?;
+            let collector_number: String = r.get(3)?;
+            let oracle_id: String = r.get(4)?;
+            let raw_finishes: String = r.get(5)?;
+            let released_at: String = r.get(6)?;
+            let frame: String = r.get(7)?;
+            let finishes = parse_finishes(&raw_finishes).join(",");
+            Ok((
+                id,
+                PrintingFact {
+                    name,
+                    set_code,
+                    collector_number,
+                    oracle_id,
+                    finishes,
+                    released_at,
+                    frame,
+                },
+            ))
+        }) {
+            for (id, fact) in rows.flatten() {
+                out.insert(id, fact);
+            }
+        }
+        out
+    }
+}
+
 fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
     let raw_finishes: String = r.get(22)?;
     let raw_leg: String = r.get(25)?;
