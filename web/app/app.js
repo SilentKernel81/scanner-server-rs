@@ -2667,7 +2667,7 @@ async function loadStations() {
     const sel = $('station-select');
     sel.innerHTML = S.stations.map((s) => {
       const online = !!s.connected;
-      const tag = s.owner_user_id ? 'Personal' : (s.active_user_id ? `Shared · ${s.active_display_name || 'Claimed'}` : 'Shared · Available');
+      const tag = s.owner_user_id ? 'Personal' : (s.active_user_id ? `Shared · ${esc(s.active_display_name || 'Claimed')}` : 'Shared · Available');
       return `<option value="${esc(s.id)}">${esc(s.name)} (${tag}) ${online ? '●' : '○'}</option>`;
     }).join('') || '<option value="">No stations paired</option>';
     if (S.stations.length) {
