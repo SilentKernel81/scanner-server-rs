@@ -209,6 +209,53 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     let hello_ack = ws.next().await.unwrap().unwrap().into_text().unwrap();
     assert!(hello_ack.starts_with("43/station,1["), "got {hello_ack}");
 
+    // Bob's own personal token cannot connect as Alice's station (its id is guessable): refused,
+    // and Alice's connection stays hers
+    {
+        let bob_tok: Value = http
+            .post(format!("{base}/api/station-tokens"))
+            .header("cookie", &bob_ck)
+            .json(&json!({ "label": "Bob Cam" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let raw_bob_tok = bob_tok["token"].as_str().unwrap().to_string();
+        let (mut evil, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+        let _open = evil.next().await.unwrap().unwrap();
+        evil.send(Message::Text(
+            format!("40/station,{}", json!({"id": "alice-cam", "name": "Taken", "token": raw_bob_tok})).into(),
+        ))
+        .await
+        .unwrap();
+        let resp = evil.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(resp.starts_with("44/station"), "Bob's token as alice-cam: expected 44/station, got {resp}");
+        // Bob's token still makes his own station
+        let (mut own, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+        let _open = own.next().await.unwrap().unwrap();
+        own.send(Message::Text(
+            format!("40/station,{}", json!({"id": "bob-cam", "name": "Bob Desk", "token": raw_bob_tok})).into(),
+        ))
+        .await
+        .unwrap();
+        let ok = own.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(ok.starts_with("40/station"), "Bob's own station: got {ok}");
+        let list: Value = http
+            .get(format!("{base}/api/stations"))
+            .header("cookie", &alice_ck)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let cam = list["stations"].as_array().unwrap().iter().find(|s| s["id"] == "alice-cam").unwrap().clone();
+        assert_eq!(cam["name"], "Alice Desk", "{cam}");
+        assert_eq!(cam["connected"], true, "{cam}");
+    }
+
     // status while nobody watches preview -> preview: false
     ws.send(Message::Text(
         "42/station,2[\"status\",{\"state\":{\"camera_type\":\"usb\"},\"detection\":{\"detected\":false}}]".into(),

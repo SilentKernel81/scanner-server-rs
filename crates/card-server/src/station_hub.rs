@@ -402,6 +402,19 @@ async fn handle_station_socket(socket: WebSocket, st: AppState, peer_ip: Option<
                                     break;
                                 }
                             };
+                            // A personal token is for its owner's stations only (as an upload's,
+                            // routes/stations.rs): never another's station id, which is guessable
+                            // (a computer's name) - it would take its place, its commands and settings
+                            if let Ok(Some(existing)) = st.db.get_station(&station_id) {
+                                if !crate::routes::stations::token_entitled(&token_owner, &existing) {
+                                    tracing::warn!("Station '{station_id}': refused a token that is not for it");
+                                    let _ = out_tx.send(format!(
+                                        "44{NAMESPACE},{}",
+                                        json!({"message": "This station token is not for this station"})
+                                    ));
+                                    break;
+                                }
+                            }
                             if let Err(e) = st.db.upsert_station(&station_id, &station_name, token_owner.as_deref()) {
                                 tracing::error!("Station upsert failed for {station_id}: {e}");
                                 let _ = out_tx.send(format!("44{NAMESPACE},{}", json!({"message": "server error"})));

@@ -485,7 +485,7 @@ fn station_token_owner(st: &AppState, headers: &HeaderMap) -> Result<Option<Stri
 /// Whether a token may act for a station: a shared (admin-issued) token for any station, a
 /// personal token only for its own owner's stations. Without this, one user's token could send
 /// cards into - or remove cards from - another user's workspace through their station.
-fn token_entitled(token_owner: &Option<String>, station: &StationRecord) -> bool {
+pub(crate) fn token_entitled(token_owner: &Option<String>, station: &StationRecord) -> bool {
     match token_owner {
         None => true,
         Some(user) => station.owner_user_id.as_deref() == Some(user.as_str()),
