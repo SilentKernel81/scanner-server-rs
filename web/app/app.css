@@ -996,16 +996,18 @@ button.big { font-size: 1rem; min-height: 42px; padding: 0.45rem 1.05rem; }
 
 /* Stage the focus (showScanAlert): what stopped scanning, over the Scanner page, the rest dimmed */
 .scan-alert {
-  position: sticky; top: 0.5rem; z-index: 20; display: flex; align-items: center; gap: 0.9rem;
-  margin-bottom: 0.8rem; padding: 0.8rem 1rem; border-radius: 10px;
+  position: sticky; top: 0.5rem; z-index: 20; display: flex; align-items: center; gap: 0.6rem;
+  margin-bottom: 0.6rem; padding: 0.35rem 0.5rem 0.35rem 0.8rem; border-radius: 8px;
   background: #3a2a06; border: 1px solid var(--warn); color: var(--text-strong);
   box-shadow: 0 10px 30px rgba(2, 6, 23, 0.6);
 }
 .scan-alert[hidden] { display: none; }
 .scan-alert-text { flex: 1; min-width: 0; }
-.scan-alert-text strong { font-size: 1.05rem; }
-.scan-alert-text div { color: #fde68a; font-size: 0.9rem; margin-top: 0.15rem; }
-.scan-alert button.ghost { font-size: 1.3rem; padding: 0.1rem 0.5rem; }
+.scan-alert-text { font-size: 0.9rem; }
+.scan-alert-text strong { margin-right: 0.5rem; }
+.scan-alert-text div { display: inline; color: #fde68a; }
+.scan-alert #scan-alert-actions { flex-wrap: nowrap; }
+.scan-alert button.ghost { font-size: 1.1rem; padding: 0 0.4rem; }
 #scan-grid { transition: opacity 0.25s, filter 0.25s; }
 #scan-grid.dimmed { opacity: 0.55; filter: saturate(0.6); }
 #scan-grid.dimmed:hover { opacity: 0.85; }

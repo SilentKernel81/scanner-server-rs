@@ -3936,6 +3936,16 @@ function ensureReviewKeys() {
    A banner over the Scanner page that stays until it is dealt with (unlike a toast), with the next
    step as a button; the rest of the page dims a little. Gone when auto-capture is on again, or
    dismissed. `kind` keeps one per cause: a newer one replaces it. */
+// The dropper's error (card-station dropper.rs) as a short title and what to do
+function dropperStopText(err) {
+  const then = 'then turn Auto-Capture on.';
+  if (/magazine empty|no card seen/i.test(err)) return ['Dropper empty', `Refill it, ${then}`];
+  if (/did not answer|did not finish/i.test(err)) return ['Dropper not answering', `Check its power and Wi-Fi, ${then}`];
+  if (/key/i.test(err)) return ['Dropper refused the key', 'Pair it again in Sharing & Stations.'];
+  if (/restarted/i.test(err)) return ['Dropper restarted', `Look at the pile, ${then}`];
+  const why = err ? err.charAt(0).toUpperCase() + err.slice(1) + '. ' : '';
+  return ['Dropper released no card', `${why}Clear the ramp, ${then}`];
+}
 function showScanAlert(kind, title, msg, actions = []) {
   const box = $('scan-alert');
   if (!box) return;
@@ -4033,8 +4043,8 @@ function connectEvents() {
     try {
       const ev = JSON.parse(m.data);
       playTone('review');
-      showScanAlert('card_back', 'Auto-capture paused: a card back was seen',
-        ev.message || 'Turn the card over (or take it away), then turn Auto-Capture on again.',
+      showScanAlert('card_back', 'Card back seen',
+        'Turn the card over or take it away, then turn Auto-Capture on.',
         [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) }]);
       loadStations();
       loadScanTelemetry();
@@ -4045,8 +4055,8 @@ function connectEvents() {
     try {
       const ev = JSON.parse(m.data);
       playTone('review');
-      showScanAlert('dropper', 'The card dropper released no card',
-        `${ev.error ? ev.error.charAt(0).toUpperCase() + ev.error.slice(1) + '. ' : ''}Auto-capture is off: refill the dropper or clear the ramp, then turn it on again (it releases the first card).`,
+      const [title, msg] = dropperStopText(ev.error || '');
+      showScanAlert('dropper', title, msg,
         [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) }]);
       loadStations();
     } catch { /* ignore */ }
@@ -4061,8 +4071,8 @@ function connectEvents() {
         loadStations();
         if (scanning) {
           playTone('review');
-          showScanAlert('offline', 'The camera station went offline while scanning',
-            'Scanning stopped. Check that the station program is running and the camera is plugged in; this goes away when the station is back.');
+          showScanAlert('offline', 'Station offline',
+            'Check the station program and the camera; this clears when it is back.');
         }
       }, 5000));
     } catch { /* ignore */ }
@@ -4088,8 +4098,8 @@ function connectEvents() {
       const ev = JSON.parse(m.data);
       playTone('review');
       if (ev.action === 'pause') {
-        showScanAlert('duplicate', 'Auto-capture paused: the same card twice',
-          ev.message || 'A card was read twice in a row.',
+        showScanAlert('duplicate', `Same card twice${ev.card_name ? `: ${ev.card_name} (${String(ev.set_code || '').toUpperCase()} #${ev.collector_number || ''})` : ''}`,
+          'Auto-capture paused. Check the review, then turn it on again.',
           [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) },
            { label: 'Open Review', run: openReviewPanel }]);
         loadStations();
