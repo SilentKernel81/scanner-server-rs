@@ -66,6 +66,13 @@ impl UsbCamera {
         Ok(buf.to_vec())
     }
 
+    /// The next frame, copied out only if `want` (asked once it arrived) says so: most frames are
+    /// skipped by the pacing, about a megabyte each
+    pub fn next_raw_if(&mut self, want: impl FnOnce() -> bool) -> Result<Option<Vec<u8>>, String> {
+        let (buf, _meta) = self.stream.next().map_err(|e| e.to_string())?;
+        Ok(want().then(|| buf.to_vec()))
+    }
+
     pub fn drain_one(&mut self) -> Result<(), String> {
         let _ = self.stream.next().map_err(|e| e.to_string())?;
         Ok(())

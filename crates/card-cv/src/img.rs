@@ -120,17 +120,27 @@ impl ImgRgb {
 
     /// Fast integer 2x2 box downsample (4x fewer pixels, zero float math).
     pub fn downsample_2x(&self) -> Self {
-        let dw = (self.w / 2).max(1);
-        let dh = (self.h / 2).max(1);
+        self.downsample_2x_region(0, 0, (self.w / 2).max(1), (self.h / 2).max(1))
+    }
+
+    /// `downsample_2x(...).crop(left, top, w, h)` without halving the part cropped away, nor the
+    /// copy: the region is given in the halved picture's pixels (clamped to it)
+    pub fn downsample_2x_region(&self, left: usize, top: usize, w: usize, h: usize) -> Self {
+        let left = left.min((self.w / 2).max(1));
+        let top = top.min((self.h / 2).max(1));
+        let dw = w.min((self.w / 2).max(1) - left);
+        let dh = h.min((self.h / 2).max(1) - top);
         let mut out = vec![0u8; dw * dh * 3];
         let row_stride = self.w * 3;
         for y in 0..dh {
-            let r0 = (y * 2) * row_stride;
-            let r1 = (y * 2 + 1).min(self.h - 1) * row_stride;
+            let sy = top + y;
+            let r0 = ((sy * 2).min(self.h - 1)) * row_stride;
+            let r1 = (sy * 2 + 1).min(self.h - 1) * row_stride;
             let dst_row = y * dw * 3;
             for x in 0..dw {
-                let x0 = x * 6;
-                let x1 = ((x * 2 + 1).min(self.w - 1)) * 3;
+                let sx = left + x;
+                let x0 = ((sx * 2).min(self.w - 1)) * 3;
+                let x1 = ((sx * 2 + 1).min(self.w - 1)) * 3;
                 let di = dst_row + x * 3;
                 for c in 0..3 {
                     let sum = self.data[r0 + x0 + c] as u32
@@ -206,41 +216,76 @@ pub fn resize_area_rgb(src: &ImgRgb, dst_w: usize, dst_h: usize) -> ImgRgb {
     if dst_w >= src.w || dst_h >= src.h {
         return resize_bilinear_rgb(src, dst_w, dst_h);
     }
+    let spans = |n: usize, scale: f32, max: usize| -> Vec<(isize, isize)> {
+        (0..n)
+            .map(|i| {
+                let from = (i as f32 * scale) as usize;
+                let to = (((i + 1) as f32 * scale).ceil() as usize).min(max);
+                (from as isize, to as isize - 1)
+            })
+            .collect()
+    };
+    let xs = spans(dst_w, src.w as f32 / dst_w as f32, src.w);
+    let ys = spans(dst_h, src.h as f32 / dst_h as f32, src.h);
+    box_average(src, &xs, &ys)
+}
+
+/// Each output pixel (x, y) is the rounded mean of the source pixels in columns `xs[x]` and rows
+/// `ys[y]` (first..=last; outside the picture: its edge pixel again). A source row's sums over the
+/// columns are made once and shared by the output rows that overlap it.
+fn box_average(src: &ImgRgb, xs: &[(isize, isize)], ys: &[(isize, isize)]) -> ImgRgb {
+    let (dst_w, dst_h) = (xs.len(), ys.len());
     let mut out = ImgRgb::new(dst_w, dst_h);
-    let scale_x = src.w as f32 / dst_w as f32;
-    let scale_y = src.h as f32 / dst_h as f32;
-
-    for y in 0..dst_h {
-        let fy0 = y as f32 * scale_y;
-        let fy1 = (y + 1) as f32 * scale_y;
-        let iy0 = fy0 as usize;
-        let iy1 = (fy1.ceil() as usize).min(src.h);
-        for x in 0..dst_w {
-            let fx0 = x as f32 * scale_x;
-            let fx1 = (x + 1) as f32 * scale_x;
-            let ix0 = fx0 as usize;
-            let ix1 = (fx1.ceil() as usize).min(src.w);
-
-            let mut acc0 = 0u32;
-            let mut acc1 = 0u32;
-            let mut acc2 = 0u32;
-            let mut cnt = 0u32;
-            for sy in iy0..iy1 {
-                let row = sy * src.w;
-                for sx in ix0..ix1 {
-                    let i = (row + sx) * 3;
-                    acc0 += src.data[i] as u32;
-                    acc1 += src.data[i + 1] as u32;
-                    acc2 += src.data[i + 2] as u32;
-                    cnt += 1;
+    if src.w == 0 || src.h == 0 || dst_w == 0 {
+        return out;
+    }
+    let (max_x, max_y) = (src.w as isize - 1, src.h as isize - 1);
+    let count = |&(a, b): &(isize, isize)| (b - a + 1).max(0) as usize;
+    // One slot per row a box can span: rows next to each other never share a slot
+    let slots = ys.iter().map(count).max().unwrap_or(0).max(1);
+    let mut held = vec![usize::MAX; slots];
+    let mut sums = vec![0u32; slots * dst_w * 3];
+    let mut acc = vec![0u32; dst_w * 3];
+    for (y, yr) in ys.iter().enumerate() {
+        acc.fill(0);
+        for py in yr.0..=yr.1 {
+            let row = py.clamp(0, max_y) as usize;
+            let slot = row % slots;
+            let line = &mut sums[slot * dst_w * 3..(slot + 1) * dst_w * 3];
+            if held[slot] != row {
+                held[slot] = row;
+                let px = &src.data[row * src.w * 3..(row + 1) * src.w * 3];
+                for (o, &(x0, x1)) in line.chunks_exact_mut(3).zip(xs) {
+                    let mut t = [0u32; 3];
+                    if x0 >= 0 && x1 <= max_x && x0 <= x1 {
+                        for p in px[x0 as usize * 3..(x1 as usize + 1) * 3].chunks_exact(3) {
+                            t[0] += p[0] as u32;
+                            t[1] += p[1] as u32;
+                            t[2] += p[2] as u32;
+                        }
+                    } else {
+                        for x in x0..=x1 {
+                            let i = x.clamp(0, max_x) as usize * 3;
+                            t[0] += px[i] as u32;
+                            t[1] += px[i + 1] as u32;
+                            t[2] += px[i + 2] as u32;
+                        }
+                    }
+                    o.copy_from_slice(&t);
                 }
             }
-            let dst_i = (y * dst_w + x) * 3;
+            for (a, v) in acc.iter_mut().zip(line.iter()) {
+                *a += *v;
+            }
+        }
+        let rows = count(yr);
+        let dst = &mut out.data[y * dst_w * 3..(y + 1) * dst_w * 3];
+        for ((d, a), xr) in dst.chunks_exact_mut(3).zip(acc.chunks_exact(3)).zip(xs) {
+            let cnt = (rows * count(xr)) as u32;
             if cnt > 0 {
-                let half = cnt / 2;
-                out.data[dst_i] = ((acc0 + half) / cnt) as u8;
-                out.data[dst_i + 1] = ((acc1 + half) / cnt) as u8;
-                out.data[dst_i + 2] = ((acc2 + half) / cnt) as u8;
+                for c in 0..3 {
+                    d[c] = ((a[c] + cnt / 2) / cnt) as u8;
+                }
             }
         }
     }
@@ -422,45 +467,20 @@ pub fn warp_window_replicate(
     let tx = win_w as f64 / 2.0 - scale * cx;
     let ty = win_h as f64 / 2.0 - scale * cy;
     let inv_scale = 1.0 / scale;
-    let mut out = ImgRgb::new(win_w, win_h);
+    let mut out;
 
     if scale < 0.99 {
-        // Fast integer box filter for downscaling (matches INTER_AREA quality for CornerNet)
+        // Integer box filter for downscaling (matches INTER_AREA quality for CornerNet)
         let r = (inv_scale * 0.5).max(0.5);
-        let max_x = src.w as isize - 1;
-        let max_y = src.h as isize - 1;
-        for y in 0..win_h {
-            let sy_c = (y as f64 - ty) * inv_scale;
-            let y0 = (sy_c - r).floor() as isize;
-            let y1 = (sy_c + r).ceil() as isize;
-            for x in 0..win_w {
-                let sx_c = (x as f64 - tx) * inv_scale;
-                let x0 = (sx_c - r).floor() as isize;
-                let x1 = (sx_c + r).ceil() as isize;
-                let mut acc0 = 0u32;
-                let mut acc1 = 0u32;
-                let mut acc2 = 0u32;
-                let mut cnt = 0u32;
-                for py in y0..=y1 {
-                    let cy = py.clamp(0, max_y) as usize;
-                    let row = cy * src.w;
-                    for px in x0..=x1 {
-                        let cx = px.clamp(0, max_x) as usize;
-                        let i = (row + cx) * 3;
-                        acc0 += src.data[i] as u32;
-                        acc1 += src.data[i + 1] as u32;
-                        acc2 += src.data[i + 2] as u32;
-                        cnt += 1;
-                    }
-                }
-                let dst_i = (y * win_w + x) * 3;
-                let half = cnt / 2;
-                out.data[dst_i] = ((acc0 + half) / cnt) as u8;
-                out.data[dst_i + 1] = ((acc1 + half) / cnt) as u8;
-                out.data[dst_i + 2] = ((acc2 + half) / cnt) as u8;
-            }
-        }
+        let span = |i: usize, t: f64| {
+            let c = (i as f64 - t) * inv_scale;
+            ((c - r).floor() as isize, (c + r).ceil() as isize)
+        };
+        let xs: Vec<_> = (0..win_w).map(|x| span(x, tx)).collect();
+        let ys: Vec<_> = (0..win_h).map(|y| span(y, ty)).collect();
+        out = box_average(src, &xs, &ys);
     } else {
+        out = ImgRgb::new(win_w, win_h);
         for y in 0..win_h {
             let sy = (y as f64 - ty) * inv_scale;
             let iy = sy.floor() as isize;
@@ -724,4 +744,189 @@ pub fn erode_box(src: &ImgGray, radius: usize) -> ImgGray {
 
 pub fn morph_close(src: &ImgGray, radius: usize) -> ImgGray {
     erode_box(&dilate_box(src, radius), radius)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(w: usize, h: usize) -> ImgRgb {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let data = (0..w * h * 3)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 32) as u8
+            })
+            .collect();
+        ImgRgb { w, h, data }
+    }
+
+    /// The station halves only the cropped part of its frame: the same pixels as halving it all
+    /// and cropping after
+    #[test]
+    fn halving_a_region_is_halving_then_cropping() {
+        for (w, h) in [(64, 48), (65, 47), (2, 2), (1, 5)] {
+            let img = noise(w, h);
+            let half = img.downsample_2x();
+            for (l, t, rw, rh) in [(0, 0, half.w, half.h), (3, 5, 20, 11), (half.w / 2, 0, half.w, 3), (half.w - 1, half.h - 1, 1, 1)] {
+                let l = l.min(half.w);
+                let t = t.min(half.h);
+                let want = half.crop(l, t, rw, rh);
+                let got = img.downsample_2x_region(l, t, rw, rh);
+                assert_eq!((got.w, got.h), (want.w, want.h), "{w}x{h} region {l},{t} {rw}x{rh}");
+                assert!(got.data == want.data, "{w}x{h} region {l},{t} {rw}x{rh}: pixels differ");
+            }
+        }
+    }
+
+    /// Timing on the camera's size (2560x1440, the user's crop); run with --release --ignored
+    #[test]
+    #[ignore]
+    fn time_halving_the_cropped_region() {
+        let img = noise(2560, 1440);
+        let (hw, hh) = (1280usize, 720usize);
+        let (l, t) = ((0.2611 * hw as f64).round() as usize, 0);
+        let (rw, rh) = ((0.6863 * hw as f64).round() as usize - l, (0.9777 * hh as f64).round() as usize);
+        let n = 40;
+        let s = std::time::Instant::now();
+        let mut a = 0usize;
+        for _ in 0..n {
+            a += img.downsample_2x().crop(l, t, rw, rh).data.len();
+        }
+        let old = s.elapsed() / n;
+        let s = std::time::Instant::now();
+        let mut b = 0usize;
+        for _ in 0..n {
+            b += img.downsample_2x_region(l, t, rw, rh).data.len();
+        }
+        let new = s.elapsed() / n;
+        assert_eq!(a, b);
+        println!("halve + crop: {old:?}, region: {new:?}");
+    }
+
+    /// The box filter as it was, pixel by pixel: the reference for `warp_window_replicate`
+    fn window_reference(src: &ImgRgb, cx: f64, cy: f64, height: f64, win_w: usize, win_h: usize) -> ImgRgb {
+        let scale = win_h as f64 / height;
+        let tx = win_w as f64 / 2.0 - scale * cx;
+        let ty = win_h as f64 / 2.0 - scale * cy;
+        let inv_scale = 1.0 / scale;
+        let mut out = ImgRgb::new(win_w, win_h);
+        // Fast integer box filter for downscaling (matches INTER_AREA quality for CornerNet)
+        let r = (inv_scale * 0.5).max(0.5);
+        let max_x = src.w as isize - 1;
+        let max_y = src.h as isize - 1;
+        for y in 0..win_h {
+            let sy_c = (y as f64 - ty) * inv_scale;
+            let y0 = (sy_c - r).floor() as isize;
+            let y1 = (sy_c + r).ceil() as isize;
+            for x in 0..win_w {
+                let sx_c = (x as f64 - tx) * inv_scale;
+                let x0 = (sx_c - r).floor() as isize;
+                let x1 = (sx_c + r).ceil() as isize;
+                let mut acc0 = 0u32;
+                let mut acc1 = 0u32;
+                let mut acc2 = 0u32;
+                let mut cnt = 0u32;
+                for py in y0..=y1 {
+                    let cy = py.clamp(0, max_y) as usize;
+                    let row = cy * src.w;
+                    for px in x0..=x1 {
+                        let cx = px.clamp(0, max_x) as usize;
+                        let i = (row + cx) * 3;
+                        acc0 += src.data[i] as u32;
+                        acc1 += src.data[i + 1] as u32;
+                        acc2 += src.data[i + 2] as u32;
+                        cnt += 1;
+                    }
+                }
+                let dst_i = (y * win_w + x) * 3;
+                let half = cnt / 2;
+                out.data[dst_i] = ((acc0 + half) / cnt) as u8;
+                out.data[dst_i + 1] = ((acc1 + half) / cnt) as u8;
+                out.data[dst_i + 2] = ((acc2 + half) / cnt) as u8;
+            }
+        }
+        out
+    }
+
+    /// The area resize as it was: the reference for `resize_area_rgb`
+    fn area_reference(src: &ImgRgb, dst_w: usize, dst_h: usize) -> ImgRgb {
+    let mut out = ImgRgb::new(dst_w, dst_h);
+    let scale_x = src.w as f32 / dst_w as f32;
+    let scale_y = src.h as f32 / dst_h as f32;
+
+    for y in 0..dst_h {
+        let fy0 = y as f32 * scale_y;
+        let fy1 = (y + 1) as f32 * scale_y;
+        let iy0 = fy0 as usize;
+        let iy1 = (fy1.ceil() as usize).min(src.h);
+        for x in 0..dst_w {
+            let fx0 = x as f32 * scale_x;
+            let fx1 = (x + 1) as f32 * scale_x;
+            let ix0 = fx0 as usize;
+            let ix1 = (fx1.ceil() as usize).min(src.w);
+
+            let mut acc0 = 0u32;
+            let mut acc1 = 0u32;
+            let mut acc2 = 0u32;
+            let mut cnt = 0u32;
+            for sy in iy0..iy1 {
+                let row = sy * src.w;
+                for sx in ix0..ix1 {
+                    let i = (row + sx) * 3;
+                    acc0 += src.data[i] as u32;
+                    acc1 += src.data[i + 1] as u32;
+                    acc2 += src.data[i + 2] as u32;
+                    cnt += 1;
+                }
+            }
+            let dst_i = (y * dst_w + x) * 3;
+            if cnt > 0 {
+                let half = cnt / 2;
+                out.data[dst_i] = ((acc0 + half) / cnt) as u8;
+                out.data[dst_i + 1] = ((acc1 + half) / cnt) as u8;
+                out.data[dst_i + 2] = ((acc2 + half) / cnt) as u8;
+            }
+        }
+    }
+    out
+}
+
+    #[test]
+    fn box_filters_give_the_same_pixels_as_the_plain_loops() {
+        let img = noise(544, 704);
+        // The whole frame (borders above and below), a card inside, one over the edge, small ones
+        for (cx, cy, h) in [(272.0, 352.0, 906.7), (270.3, 350.9, 611.37), (40.2, 690.7, 700.0), (500.0, 10.0, 330.5), (-300.0, 352.0, 900.0)] {
+            let (got, ..) = warp_window_replicate(&img, cx, cy, h, 192, 320);
+            assert!(got.data == window_reference(&img, cx, cy, h, 192, 320).data, "window at {cx},{cy} height {h}");
+        }
+        for (w, h) in [(309, 400), (100, 703), (543, 20), (1, 1)] {
+            assert!(resize_area_rgb(&img, w, h).data == area_reference(&img, w, h).data, "resize to {w}x{h}");
+        }
+    }
+
+    /// Timing of the box filters against the plain loops; run with --release --ignored
+    #[test]
+    #[ignore]
+    fn time_box_filters() {
+        let img = noise(544, 704);
+        let time = |f: &dyn Fn() -> usize| {
+            let s = std::time::Instant::now();
+            let n: usize = (0..60).map(|_| f()).sum();
+            assert!(n > 0);
+            s.elapsed() / 60
+        };
+        println!(
+            "window: {:?} -> {:?}",
+            time(&|| window_reference(&img, 272.0, 352.0, 906.7, 192, 320).data.len()),
+            time(&|| warp_window_replicate(&img, 272.0, 352.0, 906.7, 192, 320).0.data.len()),
+        );
+        println!(
+            "resize to 400 high: {:?} -> {:?}",
+            time(&|| area_reference(&img, 309, 400).data.len()),
+            time(&|| resize_area_rgb(&img, 309, 400).data.len()),
+        );
+    }
 }

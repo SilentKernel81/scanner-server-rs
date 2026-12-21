@@ -684,8 +684,13 @@ impl SharedScanner {
                 search_skipped = true;
             }
 
-            let raw = match cam.next_raw() {
-                Ok(b) => b,
+            let mut now = Instant::now();
+            let raw = match cam.next_raw_if(|| {
+                now = Instant::now();
+                !next_process_at.is_some_and(|next_at| now + pacing_slack < next_at)
+            }) {
+                Ok(Some(b)) => b,
+                Ok(None) => continue,
                 Err(e) => {
                     tracing::warn!("Camera read error ({e}) - reopening");
                     camera = None;
@@ -696,27 +701,27 @@ impl SharedScanner {
                 }
             };
 
-            let now = Instant::now();
             let target_interval = if auto_cap_on {
                 active_interval
             } else {
                 preview_only_interval
             };
-            if let Some(next_at) = next_process_at {
-                if now + pacing_slack < next_at {
-                    continue;
-                }
-            }
             next_process_at = Some(now + target_interval);
 
             let Some(decoded) = decode_frame(&raw, cam.width, cam.height, cam.is_mjpg) else {
                 continue;
             };
             let use_half = cam.is_mjpg && decoded.w >= 1920;
-            let whole = if use_half {
-                decoded.downsample_2x()
+            // At half resolution only the cropped part is halved (the rest was halved, then
+            // thrown away by the crop's copy); the whole picture is kept only for a camera without
+            // MJPEG (with MJPEG, the whole picture asked for is the camera's own JPEG)
+            let (whole, cropped) = if use_half {
+                let (hw, hh) = ((decoded.w / 2).max(1), (decoded.h / 2).max(1));
+                let (l, t, w, h) = crop_rect(hw, hh, self.cfg.crop);
+                (None, decoded.downsample_2x_region(l, t, w, h))
             } else {
-                decoded
+                let cropped = apply_crop(&decoded, self.cfg.crop);
+                (Some(decoded), cropped)
             };
 
             let (rotation, enable_det, preview_wanted, debug_on, stable_now, capture_asked) = {
@@ -724,7 +729,6 @@ impl SharedScanner {
                 (st.rotation, st.enable_detection, st.preview_wanted, st.debug_trace_enabled, st.stable_frames, st.capture_pending || st.manual_capture_running)
             };
 
-            let cropped = apply_crop(&whole, self.cfg.crop);
             let frame = if rotation != 0 {
                 cropped.rotate_cw(rotation)
             } else {
@@ -811,7 +815,7 @@ impl SharedScanner {
                 let fid = st.frame_id;
                 st.half_res = use_half;
                 st.latest_raw_mjpg = if cam.is_mjpg { Some(raw) } else { None };
-                st.whole_frame = Some(whole);
+                st.whole_frame = whole;
                 st.current_frame = Some(frame);
                 if let Some(jpg) = preview_jpeg {
                     st.latest_preview_jpeg = Some((fid, jpg));
@@ -1145,17 +1149,27 @@ impl Lens for CamLens<'_> {
 }
 
 fn apply_crop(img: &ImgRgb, crop: Option<[f64; 4]>) -> ImgRgb {
-    let Some([x1, y1, x2, y2]) = crop else {
-        return img.clone();
-    };
-    let left = (x1 * img.w as f64).round() as usize;
-    let top = (y1 * img.h as f64).round() as usize;
-    let right = (x2 * img.w as f64).round() as usize;
-    let bottom = (y2 * img.h as f64).round() as usize;
-    if right.saturating_sub(left) < 32 || bottom.saturating_sub(top) < 32 {
+    let (l, t, w, h) = crop_rect(img.w, img.h, crop);
+    if (l, t, w, h) == (0, 0, img.w, img.h) {
         return img.clone();
     }
-    img.crop(left, top, right - left, bottom - top)
+    img.crop(l, t, w, h)
+}
+
+/// The crop's rectangle (left, top, width, height) in a w x h picture: all of it with no crop, or
+/// one under 32 pixels
+fn crop_rect(w: usize, h: usize, crop: Option<[f64; 4]>) -> (usize, usize, usize, usize) {
+    let Some([x1, y1, x2, y2]) = crop else {
+        return (0, 0, w, h);
+    };
+    let left = (x1 * w as f64).round() as usize;
+    let top = (y1 * h as f64).round() as usize;
+    let right = (x2 * w as f64).round() as usize;
+    let bottom = (y2 * h as f64).round() as usize;
+    if right.saturating_sub(left) < 32 || bottom.saturating_sub(top) < 32 {
+        return (0, 0, w, h);
+    }
+    (left, top, right - left, bottom - top)
 }
 
 fn draw_quad_outline(img: &mut ImgRgb, corners: &[Point; 4], sx: f32, sy: f32, color: [u8; 3]) {
