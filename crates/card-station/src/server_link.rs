@@ -30,6 +30,9 @@ pub struct ServerLink {
     auto_capture_rev: Arc<Mutex<Option<Value>>>,
     scan_session: Arc<AtomicU64>,
     drop_owed: Arc<Mutex<Option<(String, u64)>>>,
+    /// Preview pictures queued and not yet written: one at most (on a slow link the newest waits
+    /// its turn instead of a queue of old ones growing)
+    previews_queued: Arc<AtomicU64>,
 }
 
 impl ServerLink {
@@ -43,6 +46,7 @@ impl ServerLink {
             auto_capture_rev: Arc::new(Mutex::new(None)),
             scan_session: Arc::new(AtomicU64::new(0)),
             drop_owed: Arc::new(Mutex::new(None)),
+            previews_queued: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -110,7 +114,9 @@ impl ServerLink {
             json!(["preview", {"jpeg": {"_placeholder": true, "num": 0}}])
         );
         if let Some(tx) = self.out_tx.lock().unwrap().as_ref() {
-            let _ = tx.send(OutMsg::BinaryPair(header, jpeg));
+            if tx.send(OutMsg::BinaryPair(header, jpeg)).is_ok() {
+                self.previews_queued.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -555,6 +561,8 @@ impl ServerLink {
         let (mut write, mut read) = ws_stream.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<OutMsg>();
         *self.out_tx.lock().unwrap() = Some(tx.clone());
+        self.previews_queued.store(0, Ordering::Relaxed);
+        let queued = self.previews_queued.clone();
 
         let writer = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -565,6 +573,8 @@ impl ServerLink {
                         }
                     }
                     OutMsg::BinaryPair(hdr, bin) => {
+                        // Never below 0 (a reconnect set it to 0 while this one was still writing)
+                        let _ = queued.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)));
                         if write.send(Message::Text(hdr.into())).await.is_err() {
                             break;
                         }
@@ -581,11 +591,32 @@ impl ServerLink {
         let mut preview_tick = tokio::time::interval(Duration::from_millis(PREVIEW_INTERVAL_MS));
         let mut probe_tick = tokio::time::interval(Duration::from_secs(5));
         let mut last_sent_preview_id = 0u64;
+        // The server pings every 25 s: nothing heard for 50 s is a server gone without closing
+        // (asleep, unplugged): the connection is dropped and made again, not kept for minutes
+        let mut last_heard = std::time::Instant::now();
+        let mut silence_tick = tokio::time::interval(Duration::from_secs(5));
+        // The status: 5 a second while the camera works (the page's live state, a preview asked
+        // for), once a second while it rests
+        let mut last_status = std::time::Instant::now() - Duration::from_secs(10);
 
         loop {
             tokio::select! {
                 _ = shutdown.changed() => break,
+                _ = silence_tick.tick() => {
+                    if last_heard.elapsed() > Duration::from_secs(50) {
+                        tracing::warn!("Nothing from the server for 50 s: connecting again");
+                        break;
+                    }
+                }
                 _ = status_tick.tick(), if ns_connected => {
+                    let resting = {
+                        let st = scanner.state.lock().unwrap();
+                        !st.preview_wanted && !st.auto_capture_enabled && !st.capture_pending && !st.manual_capture_running
+                    };
+                    if resting && last_status.elapsed() < Duration::from_secs(1) {
+                        continue;
+                    }
+                    last_status = std::time::Instant::now();
                     let link = self.clone();
                     let sc = scanner.clone();
                     let dr = dropper.clone();
@@ -604,7 +635,7 @@ impl ServerLink {
                 _ = preview_tick.tick(), if ns_connected => {
                     let to_send = {
                         let st = scanner.state.lock().unwrap();
-                        if st.preview_wanted {
+                        if st.preview_wanted && self.previews_queued.load(Ordering::Relaxed) == 0 {
                             st.latest_preview_jpeg.as_ref().and_then(|(id, jpg)| {
                                 if *id != last_sent_preview_id {
                                     Some((*id, jpg.clone()))
@@ -636,6 +667,7 @@ impl ServerLink {
                 }
                 frame = read.next() => {
                     let Some(Ok(msg)) = frame else { break };
+                    last_heard = std::time::Instant::now();
                     let Message::Text(text) = msg else { continue };
                     let s = text.as_str();
                     if s.starts_with('0') {
