@@ -71,7 +71,7 @@ fn is_whole_picture(c: &[Point; 4], w: usize, h: usize) -> bool {
     min_x <= margin && min_y <= margin && max_x >= w as f32 - 1.0 - margin && max_y >= h as f32 - 1.0 - margin
 }
 
-fn bbox_from_corners(c: &[Point; 4], w: usize, h: usize) -> (usize, usize, usize, usize) {
+pub fn bbox_from_corners(c: &[Point; 4], w: usize, h: usize) -> (usize, usize, usize, usize) {
     let min_x = c.iter().map(|p| p.x).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
     let min_y = c.iter().map(|p| p.y).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
     let max_x = (c.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max).ceil() as usize).min(w);
@@ -124,22 +124,46 @@ impl ObjectDetector {
         self.detect_outline(rgb)
     }
 
-    /// The network's corners, ordered, when they are a card: sure enough (score 0.5), a card's
-    /// shape (within 25%), upright unless landscape is allowed, and not the whole picture.
+    /// The network's corners, ordered, when they are a card: sure enough (score 0.5), convex,
+    /// near-rectangular under perspective (rejects 1-corner hallucinations), a card's shape
+    /// (within 25%), upright unless landscape is allowed, within frame bounds, and not the whole picture.
     fn plausible_neural(&self, corners: [Point; 4], score: f32, rgb: &ImgRgb) -> Option<[Point; 4]> {
         if score < 0.5 || corners.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
             return None;
         }
         let ordered = order_card_corners(corners);
-        let w = ordered[0].dist(ordered[1]);
-        let h = ordered[0].dist(ordered[3]);
+        // Must be strictly convex (all 4 edge cross products same sign)
+        let mut sign = 0.0f32;
+        for i in 0..4 {
+            let a = ordered[i];
+            let b = ordered[(i + 1) % 4];
+            let c = ordered[(i + 2) % 4];
+            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            if cross.abs() < 1e-3 {
+                return None;
+            }
+            if sign == 0.0 {
+                sign = cross.signum();
+            } else if cross.signum() != sign {
+                return None;
+            }
+        }
+        let w = 0.5 * (ordered[0].dist(ordered[1]) + ordered[3].dist(ordered[2]));
+        let h = 0.5 * (ordered[0].dist(ordered[3]) + ordered[1].dist(ordered[2]));
         if w.min(h) <= 16.0 {
             return None;
         }
         let ratio = w.max(h) / w.min(h);
         let landscape_ok = self.allow_landscape || h >= w;
+        let pad_x = rgb.w as f32 * 0.15;
+        let pad_y = rgb.h as f32 * 0.15;
+        let in_bounds = ordered.iter().all(|p| {
+            p.x >= -pad_x && p.x <= rgb.w as f32 + pad_x && p.y >= -pad_y && p.y <= rgb.h as f32 + pad_y
+        });
         (landscape_ok
+            && in_bounds
             && (ratio - CARD_ASPECT_RATIO).abs() / CARD_ASPECT_RATIO < 0.25
+            && is_rectangular(&ordered, 0.25, 22.0)
             && !is_whole_picture(&ordered, rgb.w, rgb.h))
             .then_some(ordered)
     }

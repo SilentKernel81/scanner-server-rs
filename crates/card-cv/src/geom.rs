@@ -244,21 +244,34 @@ pub fn order_clockwise(pts: [Point; 4]) -> [Point; 4] {
     [left[0], right[0], right[1], left[1]]
 }
 
-/// Order 4 card corners as TL, TR, BR, BL by sum & diff (matches `object_detector._order_corners`).
+/// Order 4 card corners clockwise as `[TL, TR, BR, BL]`.
+/// Sorts by polar angle around the centroid so 4 distinct vertices are always preserved
+/// (including near 45° tilt where independent `x+y` / `y-x` extrema collide on the same corner).
 pub fn order_card_corners(pts: [Point; 4]) -> [Point; 4] {
-    let mut min_sum = (0, f32::INFINITY);
-    let mut max_sum = (0, f32::NEG_INFINITY);
-    let mut min_diff = (0, f32::INFINITY);
-    let mut max_diff = (0, f32::NEG_INFINITY);
-    for (i, p) in pts.iter().enumerate() {
+    let cx = 0.25 * (pts[0].x + pts[1].x + pts[2].x + pts[3].x);
+    let cy = 0.25 * (pts[0].y + pts[1].y + pts[2].y + pts[3].y);
+    let mut ring = pts;
+    // In image coordinates (+x right, +y down), ascending atan2(y - cy, x - cx) is clockwise.
+    ring.sort_by(|a, b| {
+        let aa = (a.y - cy).atan2(a.x - cx);
+        let ba = (b.y - cy).atan2(b.x - cx);
+        aa.total_cmp(&ba)
+    });
+    let mut start = 0usize;
+    let mut best_sum = f32::INFINITY;
+    for (i, p) in ring.iter().enumerate() {
         let s = p.x + p.y;
-        let d = p.y - p.x;
-        if s < min_sum.1 { min_sum = (i, s); }
-        if s > max_sum.1 { max_sum = (i, s); }
-        if d < min_diff.1 { min_diff = (i, d); }
-        if d > max_diff.1 { max_diff = (i, d); }
+        if s < best_sum || ((s - best_sum).abs() < 1e-4 && p.y < ring[start].y) {
+            best_sum = s;
+            start = i;
+        }
     }
-    [pts[min_sum.0], pts[min_diff.0], pts[max_sum.0], pts[max_diff.0]]
+    [
+        ring[start],
+        ring[(start + 1) % 4],
+        ring[(start + 2) % 4],
+        ring[(start + 3) % 4],
+    ]
 }
 
 /// PaddleOCR `sorted_boxes` reading order (y then x, swapping neighbours within `band` px).
@@ -489,5 +502,36 @@ mod tests {
         let max_x = grown.iter().map(|p| p.0).max().unwrap();
         assert_eq!(min_x, 5);
         assert_eq!(max_x, 55);
+    }
+
+    #[test]
+    fn order_card_corners_stays_distinct_at_all_angles() {
+        let (hw, hh) = (31.5f32, 44.0f32);
+        let (cx, cy) = (300.0f32, 300.0f32);
+        let base = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)];
+        for deg in [0.0f32, 15.0, 30.0, 44.0, 45.0, 46.0, 60.0, 90.0] {
+            let rad = deg.to_radians();
+            let (s, c) = rad.sin_cos();
+            let rotated: [Point; 4] = std::array::from_fn(|i| {
+                let (x, y) = base[i];
+                Point::new(cx + x * c - y * s, cy + x * s + y * c)
+            });
+            // Shuffle order to simulate unsorted corners
+            let shuffled = [rotated[2], rotated[0], rotated[3], rotated[1]];
+            let ordered = order_card_corners(shuffled);
+            // All 4 edges must have non-zero length (no collapsed duplicate vertex)
+            for i in 0..4 {
+                let len = ordered[i].dist(ordered[(i + 1) % 4]);
+                assert!(len > 60.0, "deg={deg}: collapsed edge {i} len={len}: {ordered:?}");
+            }
+            // Must be strictly clockwise (positive shoelace area in image coordinates)
+            let mut signed = 0.0f32;
+            for i in 0..4 {
+                let a = ordered[i];
+                let b = ordered[(i + 1) % 4];
+                signed += (b.x - a.x) * (b.y + a.y);
+            }
+            assert!(signed < 0.0, "deg={deg}: expected clockwise in image coords, got signed={signed}");
+        }
     }
 }

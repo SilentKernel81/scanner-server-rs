@@ -366,6 +366,35 @@ impl CardsDb {
             .unwrap_or_default()
     }
 
+    /// All distinct lowercase set codes present in `cards_database.db` (for OCR set-code repair).
+    pub fn known_set_codes(&self) -> std::collections::HashSet<String> {
+        let Some(conn) = self.open_ro() else {
+            return std::collections::HashSet::new();
+        };
+        let mut stmt = match conn.prepare(
+            "SELECT DISTINCT LOWER(set_code) FROM cards WHERE set_code IS NOT NULL AND set_code != ''",
+        ) {
+            Ok(s) => s,
+            Err(_) => return std::collections::HashSet::new(),
+        };
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Look up The List (`plst`) reprint of `(set_code, collector_number)` (stored as `SET-NUM`), if any.
+    pub fn plst_counterpart(&self, set_code: &str, number: &str) -> Option<CardInfo> {
+        let sc = set_code.trim();
+        let num = number.trim().trim_start_matches('0');
+        let num = if num.is_empty() { "0" } else { num };
+        if sc.is_empty() || sc.eq_ignore_ascii_case("plst") {
+            return None;
+        }
+        let plst_num = format!("{}-{num}", sc.to_ascii_uppercase());
+        self.printing_named_by_line("plst", &plst_num)
+    }
+
     pub fn get_printings_by_name(&self, name: &str, limit: usize) -> Vec<CardInfo> {
         let Some(conn) = self.open_ro() else {
             return Vec::new();

@@ -19,6 +19,36 @@ pub const SURE: f64 = 0.9;
 /// Median set-line box on a flat card when OCR box is absent (`foil_marker.FIXED_BOX`).
 pub const FIXED_BOX: (f64, f64, f64, f64) = (0.9460, 0.9698, 0.0627, 0.3970);
 
+/// Top title-bar strip fractions: (y0, y1, x0, x1) for fast title-only OCR.
+pub const TITLE_STRIP: (f64, f64, f64, f64) = (0.0, 0.22, 0.0, 0.85);
+
+/// Extract top title-bar strip of a flat card, enlarging when card height < 1000 px.
+pub fn title_strip_of(card_rgb: &ImgRgb) -> ImgRgb {
+    let h = card_rgb.h;
+    let w = card_rgb.w;
+    let y0 = (h as f64 * TITLE_STRIP.0) as usize;
+    let y1 = ((h as f64 * TITLE_STRIP.1) as usize).max(y0 + 1).min(h);
+    let x0 = (w as f64 * TITLE_STRIP.2) as usize;
+    let x1 = ((w as f64 * TITLE_STRIP.3) as usize).max(x0 + 1).min(w);
+    let sw = x1 - x0;
+    let sh = y1 - y0;
+    let mut raw = vec![0u8; sw * sh * 3];
+    for y in 0..sh {
+        let src = ((y0 + y) * w + x0) * 3;
+        let dst = y * sw * 3;
+        raw[dst..dst + sw * 3].copy_from_slice(&card_rgb.data[src..src + sw * 3]);
+    }
+    let strip = ImgRgb::from_raw(sw, sh, raw);
+    let scale = (STRIP_CARD_HEIGHT / h as f64).max(1.0);
+    if scale <= 1.001 {
+        strip
+    } else {
+        let dw = (sw as f64 * scale).round() as usize;
+        let dh = (sh as f64 * scale).round() as usize;
+        resize_bilinear_rgb(&strip, dw.max(1), dh.max(1))
+    }
+}
+
 /// Extract bottom-left strip of a flat card, enlarging when card height < 1000 px.
 pub fn strip_of(card_rgb: &ImgRgb) -> ImgRgb {
     let h = card_rgb.h;
@@ -65,7 +95,13 @@ pub fn set_line_crop(strip: &ImgRgb, quad: &[[f32; 2]; 4]) -> Option<Vec<u8>> {
     let y0 = (min_y - margin).max(0.0) as usize;
     let y1 = ((max_y + margin) as usize).min(strip.h);
     let x0 = (min_x - margin).max(0.0) as usize;
-    let x1 = ((max_x + margin) as usize).min(strip.w);
+    // Cap width to the `SET ★ EN` framing `foil_net` was trained on (~56% of the bottom-left
+    // strip width): PP-OCR often merges the artist name into the same line box, which squishes
+    // the ★/• symbol horizontally when resized to 128x32 and drops foil probabilities.
+    let max_w = (strip.w as f64 * ((FIXED_BOX.3 - FIXED_BOX.2) / STRIP.3) * 1.05).round() as usize;
+    let x1 = ((max_x + margin) as usize)
+        .min(x0.saturating_add(max_w.max(16)))
+        .min(strip.w);
     if y1 <= y0 || x1 <= x0 {
         return None;
     }

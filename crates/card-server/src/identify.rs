@@ -1,6 +1,7 @@
 use crate::cards_db::{CardInfo, CardsDb};
 use card_ocr::{find_bundle, OcrLine, PpOcrEngine};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -124,8 +125,8 @@ const LANGUAGES: &[&str] = &[
 
 fn fix_digit_lookalikes(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
-    let keep_suffix = chars.len() == 5 && chars[4].is_ascii_lowercase();
-    let limit = if keep_suffix { 4 } else { chars.len() };
+    let keep_suffix = (4..=5).contains(&chars.len()) && chars.last().is_some_and(|c| c.is_ascii_lowercase());
+    let limit = if keep_suffix { chars.len() - 1 } else { chars.len() };
     let mut out = String::with_capacity(chars.len());
     for (i, &c) in chars.iter().enumerate() {
         if i < limit {
@@ -164,10 +165,8 @@ fn parse_collector_number(text: &str) -> Option<(String, bool)> {
         }
         let tok = rest.split_whitespace().next().unwrap_or("");
         if (3..=5).contains(&tok.len()) {
-            let core = if tok.len() == 5 && tok.ends_with(|c: char| c.is_ascii_lowercase()) {
-                &tok[..4]
-            } else if tok.len() == 4 && tok.ends_with(|c: char| c.is_ascii_lowercase()) {
-                &tok[..3]
+            let core = if (4..=5).contains(&tok.len()) && tok.ends_with(|c: char| c.is_ascii_lowercase()) {
+                &tok[..tok.len() - 1]
             } else {
                 tok
             };
@@ -179,32 +178,123 @@ fn parse_collector_number(text: &str) -> Option<(String, bool)> {
         }
     }
 
-    // Pattern 2: 4 digits alone at start ("0208")
+    // Pattern 2: 3-5 digits alone at start ("0208", "042", "208", "0233a")
     let first = t.split_whitespace().next().unwrap_or("");
-    if (4..=5).contains(&first.len()) && first[..4].chars().all(is_digit_lookalike) {
-        if first.chars().filter(|c| c.is_ascii_digit()).count() >= 2 {
+    if (3..=5).contains(&first.len()) {
+        let core = if (4..=5).contains(&first.len()) && first.ends_with(|c: char| c.is_ascii_lowercase()) {
+            &first[..first.len() - 1]
+        } else {
+            first
+        };
+        if core.chars().all(is_digit_lookalike)
+            && core.chars().filter(|c| c.is_ascii_digit()).count() >= 2
+        {
             return Some((fix_digit_lookalikes(first), false));
         }
     }
 
-    // Pattern 3: Older cards "123/281"
+    // Pattern 3: Older / pre-2023 cards "123/281", "12/60", "O42/281"
     if let Some((left, right)) = first.split_once('/') {
-        if (1..=3).contains(&left.len())
-            && left.chars().all(|c| c.is_ascii_digit())
-            && right.len() == 3
-            && right.chars().all(|c| c.is_ascii_digit())
+        let right_clean = right.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        if (1..=4).contains(&left.len())
+            && left.chars().all(is_digit_lookalike)
+            && left.chars().any(|c| c.is_ascii_digit())
+            && (2..=4).contains(&right_clean.len())
+            && right_clean.chars().all(is_digit_lookalike)
+            && right_clean.chars().filter(|c| c.is_ascii_digit()).count() >= 2
         {
-            return Some((left.to_string(), false));
+            return Some((fix_digit_lookalikes(left), false));
         }
     }
 
     None
 }
 
+/// OCR lookalike substitutions for repairing a single garbled character in a 3-4 letter set code.
+pub(crate) fn set_code_lookalikes(c: char) -> &'static [char] {
+    match c.to_ascii_lowercase() {
+        '0' => &['o', 'd', 'q'],
+        'o' => &['0', 'd', 'q', 'c'],
+        'd' => &['o', '0', 'b'],
+        'h' => &['m', 'n', 'b'],
+        'm' => &['h', 'n'],
+        'r' => &['b', 'p', 'k'],
+        'b' => &['r', 's', '8', 'd', 'h'],
+        's' => &['b', '5', '8'],
+        '5' => &['s'],
+        '8' => &['b', 's'],
+        '1' => &['i', 'l', 't'],
+        'i' => &['1', 'l', 't'],
+        'l' => &['1', 'i'],
+        '2' => &['z'],
+        'z' => &['2'],
+        '6' => &['g'],
+        'g' => &['6', 'c'],
+        'c' => &['g', 'o'],
+        'u' => &['v'],
+        'v' => &['u'],
+        'p' => &['f', 'r'],
+        'f' => &['p', 'e'],
+        _ => &[],
+    }
+}
+
+/// True when `a` and `b` are same-length set codes differing in 1 OCR-lookalike character.
+pub(crate) fn is_set_code_ocr_neighbor(a: &str, b: &str) -> bool {
+    let a = a.to_ascii_lowercase();
+    let b = b.to_ascii_lowercase();
+    if a.len() != b.len() || a == b {
+        return false;
+    }
+    let mut diffs = 0usize;
+    for (ca, cb) in a.chars().zip(b.chars()) {
+        if ca != cb {
+            diffs += 1;
+            if diffs > 1 || !set_code_lookalikes(ca).contains(&cb) {
+                return false;
+            }
+        }
+    }
+    diffs == 1
+}
+
+/// Repair a raw set code using known Scryfall set codes when it is not itself a valid set.
+fn repair_set_code(raw: &str, known_sets: Option<&HashSet<String>>) -> String {
+    let low = raw.to_ascii_lowercase();
+    let Some(known) = known_sets else {
+        return low;
+    };
+    if known.is_empty() || known.contains(&low) {
+        return low;
+    }
+    let chars: Vec<char> = low.chars().collect();
+    let mut matches: Vec<String> = Vec::new();
+    for i in 0..chars.len() {
+        for &alt in set_code_lookalikes(chars[i]) {
+            let mut cand = chars.clone();
+            cand[i] = alt;
+            let s: String = cand.into_iter().collect();
+            if known.contains(&s) && !matches.contains(&s) {
+                matches.push(s);
+            }
+        }
+    }
+    if matches.len() == 1 {
+        matches.pop().unwrap()
+    } else {
+        low
+    }
+}
+
+#[cfg(test)]
 fn parse_set_and_foil(text: &str) -> Option<(String, String)> {
+    parse_set_and_foil_with_sets(text, None)
+}
+
+fn parse_set_and_foil_with_sets(text: &str, known_sets: Option<&HashSet<String>>) -> Option<(String, String)> {
     let t = text.trim();
     let chars: Vec<char> = t.chars().collect();
-    if chars.len() < 5 {
+    if chars.len() < 4 {
         return None;
     }
     // First 3 or 4 chars are alphanumeric set code (first 2 uppercase/digit)
@@ -246,12 +336,61 @@ fn parse_set_and_foil(text: &str) -> Option<(String, String)> {
             }
         });
         if lang_match {
-            let foil = match marker {
+            let mut foil = match marker {
                 Some('*' | '★' | '☆') => "foil",
                 Some('·' | '•' | '.' | '-') => "non-foil",
                 _ => "unknown",
             };
-            return Some((set_part.to_ascii_uppercase(), foil.to_string()));
+            // On foil cards PP-OCR often reads the ★ between the 3-letter set code and EN as
+            // 'w'/'x' (e.g. "MSHwEN", "FRAwEN"), producing a 4-char non-existent set code.
+            if set_len == 4 && marker.is_none() {
+                if let Some(known) = known_sets {
+                    let low4 = set_part.to_ascii_lowercase();
+                    let low3 = low4[..3].to_string();
+                    let last = low4.as_bytes()[3] as char;
+                    if !known.contains(&low4) && matches!(last, 'w' | 'x') {
+                        let fixed3 = repair_set_code(&low3, Some(known));
+                        if known.contains(&fixed3) {
+                            return Some((fixed3.to_ascii_uppercase(), "foil".to_string()));
+                        }
+                    }
+                }
+            }
+            let fixed = repair_set_code(&set_part, known_sets);
+            if foil == "unknown" && marker.is_none() {
+                foil = "unknown";
+            }
+            return Some((fixed.to_ascii_uppercase(), foil.to_string()));
+        }
+    }
+
+    // Fallback when EN was blurred/glared away, if we know the catalog's valid set codes:
+    // match `<KNOWN_SET> <marker>` (e.g. "LTR ★", "MSH •").
+    if let Some(known) = known_sets {
+        if !known.is_empty() {
+            for set_len in [3usize, 4] {
+                if chars.len() <= set_len {
+                    continue;
+                }
+                let set_part: String = chars[..set_len].iter().collect();
+                if !set_part.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    continue;
+                }
+                let low = set_part.to_ascii_lowercase();
+                if !known.contains(&low) {
+                    continue;
+                }
+                let rest: String = chars[set_len..].iter().collect();
+                let first_after = rest.trim_start().chars().next();
+                let foil = match first_after {
+                    Some('*' | '★' | '☆') => Some("foil"),
+                    Some('·' | '•') => Some("non-foil"),
+                    _ => None,
+                };
+                if let Some(f) = foil {
+                    return Some((low.to_ascii_uppercase(), f.to_string()));
+                }
+            }
         }
     }
     None
@@ -272,6 +411,12 @@ pub struct StripRead {
 /// Faithful port of `card_ocr.parse_strip` + `foil_marker.set_line` + `foil_marker.symbol_read`
 /// from the OCR lines of `foil_marker::strip_of(card_rgb)` (no vertical position filter needed).
 pub fn parse_strip_lines(lines: &[OcrLine]) -> StripRead {
+    parse_strip_lines_with_sets(lines, None)
+}
+
+/// Like [`parse_strip_lines`], with known Scryfall set codes for OCR set-code repair and
+/// foil-star (`mshw` / `fraw`) disambiguation.
+pub fn parse_strip_lines_with_sets(lines: &[OcrLine], known_sets: Option<&HashSet<String>>) -> StripRead {
     if lines.is_empty() {
         return StripRead {
             symbol: "unknown".into(),
@@ -300,7 +445,7 @@ pub fn parse_strip_lines(lines: &[OcrLine]) -> StripRead {
             }
         }
         if set_code.is_empty() {
-            if let Some((sc, foil)) = parse_set_and_foil(&l.text) {
+            if let Some((sc, foil)) = parse_set_and_foil_with_sets(&l.text, known_sets) {
                 set_code = sc.to_ascii_lowercase();
                 symbol = foil;
                 set_line_box = Some(l.bbox);
@@ -330,13 +475,103 @@ pub fn parse_strip_lines(lines: &[OcrLine]) -> StripRead {
     }
 }
 
+/// Merge horizontally adjacent OCR boxes on the same title baseline (e.g. a long card name split
+/// into two boxes by PP-OCR), returning merged candidate lines sorted top-to-bottom.
+pub fn merge_title_lines(lines: &[&OcrLine]) -> Vec<String> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    struct BoxInfo<'a> {
+        text: &'a str,
+        x0: f32,
+        x1: f32,
+        y_mid: f32,
+        h: f32,
+    }
+    let mut items: Vec<BoxInfo<'_>> = lines
+        .iter()
+        .map(|l| {
+            let x0 = l.bbox[0][0].min(l.bbox[3][0]);
+            let x1 = l.bbox[1][0].max(l.bbox[2][0]);
+            let y0 = l.bbox[0][1].min(l.bbox[1][1]);
+            let y1 = l.bbox[2][1].max(l.bbox[3][1]);
+            BoxInfo {
+                text: l.text.trim(),
+                x0,
+                x1,
+                y_mid: 0.5 * (y0 + y1),
+                h: (y1 - y0).max(8.0),
+            }
+        })
+        .filter(|b| !b.text.is_empty())
+        .collect();
+    items.sort_by(|a, b| a.y_mid.total_cmp(&b.y_mid).then_with(|| a.x0.total_cmp(&b.x0)));
+
+    let mut rows: Vec<Vec<BoxInfo<'_>>> = Vec::new();
+    for item in items {
+        if let Some(row) = rows.iter_mut().find(|r| {
+            let ry = r[0].y_mid;
+            let rh = r[0].h.max(item.h);
+            (item.y_mid - ry).abs() <= rh * 0.55
+        }) {
+            row.push(item);
+        } else {
+            rows.push(vec![item]);
+        }
+    }
+
+    let mut out = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        row.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut merged = String::new();
+        let mut prev_x1 = None::<f32>;
+        for b in row {
+            if let Some(px1) = prev_x1 {
+                // Skip far-right mana cost symbols detached from the title
+                if b.x0 - px1 > b.h * 3.0 && b.text.len() <= 3 && !b.text.chars().all(|c| c.is_ascii_alphabetic()) {
+                    continue;
+                }
+                merged.push(' ');
+            }
+            merged.push_str(b.text);
+            prev_x1 = Some(b.x1);
+        }
+        let trimmed = merged.trim().to_string();
+        if trimmed.len() >= 2 && trimmed.chars().any(|c| c.is_alphabetic()) {
+            out.push(trimmed);
+        }
+    }
+    out
+}
+
+/// Extract candidate card names from the dedicated top title-bar strip (`foil_marker::title_strip_of`).
+pub fn parse_title_strip(lines: &[OcrLine], width: f32) -> Vec<String> {
+    let refs: Vec<&OcrLine> = lines
+        .iter()
+        .filter(|l| {
+            let left_x = l.bbox[0][0].min(l.bbox[3][0]) / width.max(1.0);
+            left_x < 0.85
+        })
+        .collect();
+    merge_title_lines(&refs)
+}
+
 /// Extract Magic card name, collector number, set code, and foil marker from PP-OCRv6 lines.
 pub fn parse_magic(lines: &[OcrLine], width: f32, height: f32) -> Option<ParsedCardText> {
+    parse_magic_with_sets(lines, width, height, None)
+}
+
+pub fn parse_magic_with_sets(
+    lines: &[OcrLine],
+    width: f32,
+    height: f32,
+    known_sets: Option<&HashSet<String>>,
+) -> Option<ParsedCardText> {
     if lines.is_empty() || width <= 0.0 || height <= 0.0 {
         return None;
     }
 
-    let mut top_lines: Vec<&OcrLine> = lines
+    let top_lines: Vec<&OcrLine> = lines
         .iter()
         .filter(|l| {
             let top_y = l.bbox[0][1].min(l.bbox[1][1]) / height;
@@ -344,14 +579,11 @@ pub fn parse_magic(lines: &[OcrLine], width: f32, height: f32) -> Option<ParsedC
             top_y < 0.22 && left_x < 0.72
         })
         .collect();
-    top_lines.sort_by(|a, b| a.bbox[0][1].partial_cmp(&b.bbox[0][1]).unwrap_or(std::cmp::Ordering::Equal));
 
-    let name = top_lines
-        .iter()
-        .map(|l| l.text.trim())
-        .find(|t| t.len() >= 2 && t.chars().any(|c| c.is_alphabetic()))
-        .unwrap_or("")
-        .to_string();
+    let name = merge_title_lines(&top_lines)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
 
     let mut bottom_lines: Vec<&OcrLine> = lines
         .iter()
@@ -377,7 +609,7 @@ pub fn parse_magic(lines: &[OcrLine], width: f32, height: f32) -> Option<ParsedC
             }
         }
         if set_code.is_empty() {
-            if let Some((sc, f)) = parse_set_and_foil(&l.text) {
+            if let Some((sc, f)) = parse_set_and_foil_with_sets(&l.text, known_sets) {
                 set_code = sc;
                 foil = f;
             }
@@ -467,5 +699,45 @@ mod tests {
         assert_eq!(p.set_code, "FRA");
         assert_eq!(p.foil, "foil");
         assert!(p.is_token);
+    }
+
+    #[test]
+    fn repairs_foil_star_w_and_set_code_lookalikes_and_merges_split_title() {
+        let known: HashSet<String> = ["msh", "fra", "sld", "ltr", "hob"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
+        // Foil star ★ read as 'w' between 3-letter set code and EN
+        let lines = vec![
+            OcrLine { text: "0082".into(), confidence: 0.9, bbox: [[10.0, 10.0], [60.0, 10.0], [60.0, 30.0], [10.0, 30.0]] },
+            OcrLine { text: "MSHwEN ARTIST".into(), confidence: 0.9, bbox: [[10.0, 40.0], [180.0, 40.0], [180.0, 60.0], [10.0, 60.0]] },
+        ];
+        let s = parse_strip_lines_with_sets(&lines, Some(&known));
+        assert_eq!(s.set_code, "msh");
+        assert_eq!(s.collector_number, "82");
+        assert_eq!(s.symbol, "foil");
+
+        // 1-char set misread ("SLO" -> "SLD")
+        let lines = vec![
+            OcrLine { text: "R 2204".into(), confidence: 0.9, bbox: [[10.0, 10.0], [70.0, 10.0], [70.0, 30.0], [10.0, 30.0]] },
+            OcrLine { text: "SLO★EN".into(), confidence: 0.9, bbox: [[10.0, 40.0], [120.0, 40.0], [120.0, 60.0], [10.0, 60.0]] },
+        ];
+        let s = parse_strip_lines_with_sets(&lines, Some(&known));
+        assert_eq!(s.set_code, "sld");
+        assert_eq!(s.collector_number, "2204");
+        assert_eq!(s.symbol, "foil");
+
+        // Split title merged on same baseline + 3-digit collector number without rarity prefix
+        let full = vec![
+            OcrLine { text: "Urza,".into(), confidence: 0.95, bbox: [[60.0, 60.0], [150.0, 60.0], [150.0, 95.0], [60.0, 95.0]] },
+            OcrLine { text: "Lord High Artificer".into(), confidence: 0.95, bbox: [[160.0, 62.0], [450.0, 62.0], [450.0, 96.0], [160.0, 96.0]] },
+            OcrLine { text: "042".into(), confidence: 0.9, bbox: [[60.0, 980.0], [120.0, 980.0], [120.0, 1005.0], [60.0, 1005.0]] },
+            OcrLine { text: "LTR•EN".into(), confidence: 0.9, bbox: [[60.0, 1010.0], [180.0, 1010.0], [180.0, 1035.0], [60.0, 1035.0]] },
+        ];
+        let p = parse_magic_with_sets(&full, 800.0, 1120.0, Some(&known)).unwrap();
+        assert_eq!(p.name, "Urza, Lord High Artificer");
+        assert_eq!(p.collector_number, "042");
+        assert_eq!(p.set_code, "LTR");
     }
 }

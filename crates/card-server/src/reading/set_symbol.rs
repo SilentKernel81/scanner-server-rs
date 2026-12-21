@@ -325,6 +325,23 @@ pub fn bottom_strip_of(card_rgb: &ImgRgb) -> Option<ImgRgb> {
     }
 }
 
+fn is_digit_lookalike(b: u8) -> bool {
+    b.is_ascii_digit() || matches!(b, b'O' | b'o' | b'D' | b'I' | b'l' | b'S' | b'B' | b'Z')
+}
+
+fn fix_digit_lookalikes(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'O' | 'o' | 'D' => '0',
+            'I' | 'l' => '1',
+            'S' => '5',
+            'B' => '8',
+            'Z' => '2',
+            other => other,
+        })
+        .collect()
+}
+
 /// Extract pre-modern `N/NNN` collector number from OCR lines of the bottom strip.
 pub fn parse_premodern_bottom_number(lines: &[card_ocr::OcrLine]) -> String {
     for l in lines {
@@ -332,13 +349,12 @@ pub fn parse_premodern_bottom_number(lines: &[card_ocr::OcrLine]) -> String {
         let bytes = t.as_bytes();
         for i in 0..bytes.len() {
             if bytes[i] == b'/' {
-                // Scan up to 3 digits left and exactly 3 digits right
                 let mut l_start = i;
                 while l_start > 0 && bytes[l_start - 1].is_ascii_whitespace() {
                     l_start -= 1;
                 }
                 let l_end = l_start;
-                while l_start > 0 && bytes[l_start - 1].is_ascii_digit() {
+                while l_start > 0 && is_digit_lookalike(bytes[l_start - 1]) {
                     l_start -= 1;
                 }
                 let mut r_start = i + 1;
@@ -346,22 +362,213 @@ pub fn parse_premodern_bottom_number(lines: &[card_ocr::OcrLine]) -> String {
                     r_start += 1;
                 }
                 let mut r_end = r_start;
-                while r_end < bytes.len() && bytes[r_end].is_ascii_digit() {
+                while r_end < bytes.len() && is_digit_lookalike(bytes[r_end]) {
                     r_end += 1;
                 }
                 let l_len = l_end - l_start;
                 let r_len = r_end - r_start;
-                if (1..=3).contains(&l_len) && r_len == 3 {
-                    let left_ok = l_start == 0 || !bytes[l_start - 1].is_ascii_digit();
-                    let right_ok = r_end == bytes.len() || !bytes[r_end].is_ascii_digit();
+                if (1..=3).contains(&l_len) && (2..=4).contains(&r_len) {
+                    let left_str = &t[l_start..l_end];
+                    let right_str = &t[r_start..r_end];
+                    let left_ok = (l_start == 0 || !bytes[l_start - 1].is_ascii_alphanumeric())
+                        && left_str.chars().any(|c| c.is_ascii_digit());
+                    let right_ok = (r_end == bytes.len() || !bytes[r_end].is_ascii_alphanumeric())
+                        && right_str.chars().filter(|c| c.is_ascii_digit()).count() >= 2;
                     if left_ok && right_ok {
-                        return t[l_start..l_end].to_string();
+                        return fix_digit_lookalikes(left_str);
                     }
                 }
             }
         }
     }
     String::new()
+}
+
+/// Extract the latest copyright year (`1993..=2014`) from bottom-strip OCR lines (e.g. `©1993-2011` -> `2011`).
+pub fn parse_copyright_year(lines: &[card_ocr::OcrLine]) -> Option<u16> {
+    let mut best: Option<u16> = None;
+    for l in lines {
+        let s = l.text.as_bytes();
+        if s.len() < 4 {
+            continue;
+        }
+        for i in 0..=s.len() - 4 {
+            let chunk = &s[i..i + 4];
+            if !chunk.iter().all(|&b| is_digit_lookalike(b)) {
+                continue;
+            }
+            if chunk.iter().filter(|b| b.is_ascii_digit()).count() < 3 {
+                continue;
+            }
+            let left_ok = i == 0 || !s[i - 1].is_ascii_alphanumeric();
+            let right_ok = i + 4 == s.len() || !s[i + 4].is_ascii_alphanumeric();
+            if !left_ok || !right_ok {
+                continue;
+            }
+            let fixed = fix_digit_lookalikes(&l.text[i..i + 4]);
+            if let Ok(year) = fixed.parse::<u16>() {
+                if (1993..=2014).contains(&year) {
+                    best = Some(best.map_or(year, |b| b.max(year)));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Upscaled crop of the set-symbol box for Core Set OCR (`M10`..`M14`, `8ED`/`9ED`/`10E`).
+pub fn core_set_symbol_crop(card_rgb: &ImgRgb, frame: &str) -> Option<ImgRgb> {
+    let (y0, y1, x0, x1) = shield_box(frame)?;
+    let pad_y = 0.012;
+    let pad_x = 0.015;
+    let crop = crop_rgb(
+        card_rgb,
+        (
+            (y0 - pad_y).max(0.0),
+            (y1 + pad_y).min(1.0),
+            (x0 - pad_x).max(0.0),
+            (x1 + pad_x).min(1.0),
+        ),
+    )?;
+    let target_h = 96usize;
+    if crop.h >= target_h {
+        Some(crop)
+    } else {
+        let scale = target_h as f64 / crop.h.max(1) as f64;
+        let dw = ((crop.w as f64 * scale).round() as usize).max(1);
+        Some(card_cv::img::resize_bilinear_rgb(&crop, dw, target_h))
+    }
+}
+
+/// Parse a Core Set code (`m10`..`m14`, `10e`, `9ed`, `8ed`) from set-symbol OCR lines.
+pub fn parse_core_set_code(lines: &[card_ocr::OcrLine]) -> Option<String> {
+    const CORE_SETS: &[&str] = &["m10", "m11", "m12", "m13", "m14", "10e", "9ed", "8ed"];
+    for l in lines {
+        let cleaned: String = l
+            .text
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if cleaned.len() < 3 || cleaned.len() > 4 {
+            continue;
+        }
+        // Normalize common OCR lookalikes for M10-M14 (e.g. "mi2" -> "m12", "m1o" -> "m10")
+        let mut chars: Vec<char> = cleaned.chars().collect();
+        if chars.len() == 3 {
+            if chars[0] == 'm' {
+                chars[1] = match chars[1] {
+                    'i' | 'l' => '1',
+                    other => other,
+                };
+                chars[2] = match chars[2] {
+                    'o' | 'd' => '0',
+                    'i' | 'l' => '1',
+                    'z' => '2',
+                    's' => '5',
+                    other => other,
+                };
+            } else if chars[2] == 'e' && chars[0..2] == ['i', 'o'] {
+                chars[0] = '1';
+                chars[1] = '0';
+            }
+            let cand: String = chars.into_iter().collect();
+            if CORE_SETS.contains(&cand.as_str()) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// Detect the small white Planeswalker fork symbol in the bottom-left corner of The List (`plst`)
+/// reprints on black-bordered cards.
+///
+/// - For pre-2015 frames (`1993`/`1997`/`2003`), non-List cards have only flat black border in
+///   `x: 0.022..0.090, y: 0.925..0.978`, whereas List reprints print a bright white icon there.
+/// - For `2015` frames, `set_line_left_frac` (the left x-fraction of the OCR'd set line in card
+///   coordinates) shifts right past `0.088` on List cards and has the bright white icon right to
+///   its left.
+///
+/// Returns `Some(true)` if the List symbol is clearly present, `Some(false)` if clearly absent,
+/// or `None` if lighting/border makes it ambiguous.
+pub fn has_list_planeswalker_symbol(
+    card_rgb: &ImgRgb,
+    frame: &str,
+    set_line_left_frac: Option<f64>,
+) -> Option<bool> {
+    if card_rgb.w < 64 || card_rgb.h < 64 {
+        return None;
+    }
+    let norm = if card_rgb.w == REF_W && card_rgb.h == REF_H {
+        card_rgb.clone()
+    } else {
+        resize_area_rgb(card_rgb, REF_W, REF_H)
+    };
+    // Measure clean outer left border luminance away from bottom-left icon & frame
+    let border_strip = crop_rgb(&norm, (0.45, 0.75, 0.008, 0.026))?;
+    let mut blums: Vec<u8> = rgb_to_gray(&border_strip);
+    if blums.is_empty() {
+        return None;
+    }
+    blums.sort_unstable();
+    let border_med = blums[blums.len() / 2] as f64;
+    if border_med > 95.0 {
+        // White/silver/gold border: contrast check does not apply cleanly
+        return None;
+    }
+
+    let check_box = |box_f: (f64, f64, f64, f64)| -> Option<(f64, f64)> {
+        let patch = crop_rgb(&norm, box_f)?;
+        let n = (patch.w * patch.h).max(1) as f64;
+        let mut bright = 0usize;
+        let mut lums = Vec::with_capacity(patch.w * patch.h);
+        for px in patch.data.chunks_exact(3) {
+            let r = px[0] as f64;
+            let g = px[1] as f64;
+            let b = px[2] as f64;
+            let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            let peak = r.max(g).max(b);
+            let sat = (peak - r.min(g).min(b)) / peak.max(1.0);
+            lums.push(lum);
+            if lum > border_med + 50.0 && lum > 105.0 && sat < 0.35 {
+                bright += 1;
+            }
+        }
+        lums.sort_by(|a, b| a.total_cmp(b));
+        let p99 = lums[((lums.len() - 1) as f64 * 0.99).round() as usize];
+        Some((bright as f64 / n, p99))
+    };
+
+    if frame == "2015" {
+        let left = set_line_left_frac?;
+        if left > 0.088 {
+            let x0 = (left - 0.058).max(0.020);
+            let x1 = (left - 0.004).max(x0 + 0.015);
+            let (frac, _p99) = check_box((0.910, 0.972, x0, x1))?;
+            if frac >= 0.012 {
+                return Some(true);
+            }
+            return None;
+        }
+        if left <= 0.080 {
+            let x1 = (left - 0.004).max(0.025);
+            let (frac, p99) = check_box((0.915, 0.975, 0.018, x1))?;
+            if frac < 0.003 && p99 < border_med + 45.0 {
+                return Some(false);
+            }
+        }
+        None
+    } else {
+        let (frac, p99) = check_box((0.925, 0.978, 0.022, 0.090))?;
+        if frac >= 0.012 {
+            Some(true)
+        } else if frac < 0.002 && p99 < border_med + 45.0 {
+            Some(false)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -544,5 +751,27 @@ impl ShieldIndex {
             shield_pair_max: pair_max.is_finite().then_some(pair_max),
             no_symbol_in_pool: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use card_ocr::OcrLine;
+
+    fn line(text: &str) -> OcrLine {
+        OcrLine { text: text.into(), confidence: 0.95, bbox: [[0.0; 2]; 4] }
+    }
+
+    #[test]
+    fn parses_core_set_symbol_and_copyright_year_and_lookalike_number() {
+        assert_eq!(parse_core_set_code(&[line("M12")]).as_deref(), Some("m12"));
+        assert_eq!(parse_core_set_code(&[line("MI2")]).as_deref(), Some("m12"));
+        assert_eq!(parse_core_set_code(&[line("M1O")]).as_deref(), Some("m10"));
+        assert_eq!(parse_copyright_year(&[line("©1993-2011 Wizards of the Coast LLC 175/249")]), Some(2011));
+        assert_eq!(parse_copyright_year(&[line("© 1995 Wizards of the Coast")]), Some(1995));
+        assert_eq!(parse_premodern_bottom_number(&[line("175/249")]), "175");
+        assert_eq!(parse_premodern_bottom_number(&[line("O42/28I")]), "042");
+        assert_eq!(parse_premodern_bottom_number(&[line("12/60")]), "12");
     }
 }

@@ -2,7 +2,7 @@ use crate::camera::{decode_frame, encode_jpeg, UsbCamera};
 use crate::config::{camera_index_from, StationRuntimeConfig};
 use crate::corner_net::CornerNet;
 use crate::debug_trace::DebugTrace;
-use crate::detector::{warp_card, Detection, ObjectDetector};
+use crate::detector::{bbox_from_corners, warp_card, Detection, ObjectDetector};
 use crate::focus::{self, FocusContext, FocusJob, FocusRuns, Lens};
 use card_cv::geom::Point;
 use card_cv::img::{laplacian_variance, laplacian_variance_rgb_roi, resize_area_rgb, ImgRgb};
@@ -69,6 +69,14 @@ pub struct ScannerState {
     pub missing_frames: usize,
     pub last_auto_capture: Option<Instant>,
     pub settled_corners: Option<[Point; 4]>,
+    /// Recent settled frames' corners for median consensus at capture time (reduces single-frame jitter)
+    pub settled_history: Vec<[Point; 4]>,
+    /// Consecutive jitter/blur misses during settling (1-frame grace before resetting stable_frames)
+    pub jitter_misses: usize,
+    /// Previous card-ROI mean luminance (guards against capturing mid-auto-exposure ramp)
+    pub last_roi_luma: Option<f32>,
+    /// 8x8 grayscale thumbnail of the card ROI at capture (suppresses stationary glare flickers)
+    pub captured_thumb: Option<((usize, usize, usize, usize), [u8; 64])>,
     pub last_detection: Option<Detection>,
     pub current_frame: Option<ImgRgb>,
     pub whole_frame: Option<ImgRgb>,
@@ -162,6 +170,10 @@ impl SharedScanner {
             missing_frames: 0,
             last_auto_capture: None,
             settled_corners: None,
+            settled_history: Vec::new(),
+            jitter_misses: 0,
+            last_roi_luma: None,
+            captured_thumb: None,
             last_detection: None,
             current_frame: None,
             whole_frame: None,
@@ -303,6 +315,19 @@ impl SharedScanner {
                     "focus_value": st.focus_locked_value,
                 })
             });
+            let mut det_out = st.last_detection.clone();
+            if let Some(ref mut d) = det_out {
+                if st.settled_history.len() >= 3 {
+                    d.corners = median_corners(&st.settled_history);
+                }
+            }
+            if let (Some(ref cur_f), Some(ref d)) = (&st.current_frame, &det_out) {
+                st.captured_thumb = Some((d.bbox, roi_thumb_8x8(cur_f, d.bbox)));
+            } else {
+                st.captured_thumb = None;
+            }
+            st.settled_history.clear();
+            st.jitter_misses = 0;
             st.previous_capture_at = Some(Instant::now());
             st.stable_frames = 0;
             (
@@ -311,7 +336,7 @@ impl SharedScanner {
                 st.latest_raw_mjpg.clone(),
                 st.half_res,
                 st.rotation,
-                st.last_detection.clone(),
+                det_out,
                 st.fixed_area_enabled && st.fixed_area.is_some() && st.enable_detection,
                 st.fixed_area,
                 trace,
@@ -340,12 +365,7 @@ impl SharedScanner {
                         if let Some(detector) = self.detector.get() {
                             d.corners = detector.refine_for_capture(&full_frame, d.corners);
                         }
-                        d.bbox = (
-                            ((d.bbox.0 as f32 * sx).round() as usize).min(full_frame.w),
-                            ((d.bbox.1 as f32 * sy).round() as usize).min(full_frame.h),
-                            ((d.bbox.2 as f32 * sx).round() as usize).min(full_frame.w),
-                            ((d.bbox.3 as f32 * sy).round() as usize).min(full_frame.h),
-                        );
+                        d.bbox = bbox_from_corners(&d.corners, full_frame.w, full_frame.h);
                     }
                     frame = full_frame;
                 }
@@ -774,17 +794,15 @@ impl SharedScanner {
             let mut trigger_capture = false;
             let mut dump_reason: Option<&str> = None;
             let mut trace_info: Option<(bool, Value)> = None;
-            let sharpness = match &det {
+            let (sharpness, roi_luma) = match &det {
                 Some(d) => {
                     let (x1, y1, x2, y2) = d.bbox;
                     let mx = (x2.saturating_sub(x1)) / 8;
                     let my = (y2.saturating_sub(y1)) / 8;
-                    laplacian_variance_rgb_roi(
-                        &frame,
-                        (x1 + mx, y1 + my, x2.saturating_sub(mx), y2.saturating_sub(my)),
-                    )
+                    let roi = (x1 + mx, y1 + my, x2.saturating_sub(mx), y2.saturating_sub(my));
+                    (laplacian_variance_rgb_roi(&frame, roi), mean_luma_roi(&frame, roi))
                 }
-                None => 0.0,
+                None => (0.0, 0.0),
             };
 
             let should_encode_preview = preview_wanted
@@ -829,6 +847,9 @@ impl SharedScanner {
                     st.focus.scanning(prev_auto);
                 }
 
+                let mut debug_max_move = 0.0f32;
+                let mut debug_luma_delta = 0.0f32;
+                let debug_score = det.as_ref().map(|d| d.score).unwrap_or(0.0);
                 if let Some(d) = det {
                     st.missing_frames = 0;
                     st.card_detected = true;
@@ -842,15 +863,35 @@ impl SharedScanner {
                             .zip(prev_c.iter())
                             .map(|(a, b)| a.dist(*b) / size)
                             .fold(0.0f32, f32::max);
+                        debug_max_move = max_move;
                         (max_move as f64) < self.cfg.max_movement
                     } else {
                         true
                     };
 
-                    if st.card_in_focus && still {
-                        st.stable_frames += 1;
-                    } else {
-                        st.stable_frames = 0;
+                    // Brightness stability gate: avoid capturing while camera auto-exposure is still hunting
+                    let exposure_settled = st.last_roi_luma.is_none_or(|prev_l| {
+                        debug_luma_delta = (roi_luma - prev_l).abs();
+                        debug_luma_delta < 6.0
+                    });
+                    st.last_roi_luma = Some(roi_luma);
+
+                    if !reused {
+                        if st.card_in_focus && still && exposure_settled {
+                            st.stable_frames += 1;
+                            st.jitter_misses = 0;
+                            st.settled_history.push(d.corners);
+                            if st.settled_history.len() > 6 {
+                                st.settled_history.remove(0);
+                            }
+                        } else if st.stable_frames > 0 && st.jitter_misses == 0 && (debug_max_move as f64) < self.cfg.max_movement * 2.5 {
+                            // 1-frame grace on minor blur/jitter/AE dip so progress doesn't wipe 5 -> 0
+                            st.jitter_misses = 1;
+                        } else {
+                            st.stable_frames = 0;
+                            st.jitter_misses = 0;
+                            st.settled_history.clear();
+                        }
                     }
                     // A still card that stays blurry while scanning: the lens has drifted
                     if st.auto_capture_enabled {
@@ -875,7 +916,8 @@ impl SharedScanner {
                             st.capture_pending, st.awaiting_new_card, st.focus_sweep_running, st.focus_probe_running, delay_ok
                         );
                     }
-                    if st.auto_capture_enabled
+                    if !reused
+                        && st.auto_capture_enabled
                         && !st.card_under_review
                         && !st.capture_pending
                         && !st.awaiting_new_card
@@ -901,15 +943,29 @@ impl SharedScanner {
                 } else {
                     st.card_detected = false;
                     st.stable_frames = 0;
+                    st.jitter_misses = 0;
+                    st.settled_history.clear();
+                    st.last_roi_luma = None;
                     st.card_in_focus = false;
                     st.settled_corners = None;
                     st.last_detection = None;
                     st.missing_frames += 1;
                     if st.awaiting_new_card && !st.require_drop_signal && st.missing_frames >= 6 {
-                        st.awaiting_new_card = false;
-                        // A card that vanished right after its capture often comes back as "new"
-                        if debug_on && st.last_auto_capture.is_some_and(|t| t.elapsed().as_secs_f64() < 2.0) {
-                            dump_reason = Some("card_gone_soon_after_capture");
+                        // Verify the card ROI actually changed (suppresses brief glare/detection
+                        // flickers on a stationary card; unconditional safety valve at 30 frames)
+                        let moved = st.missing_frames >= 30
+                            || st.captured_thumb.as_ref().is_none_or(|(bbox, thumb)| {
+                                st.current_frame
+                                    .as_ref()
+                                    .is_none_or(|f| thumb_mad(&roi_thumb_8x8(f, *bbox), thumb) >= 8.0)
+                            });
+                        if moved {
+                            st.awaiting_new_card = false;
+                            st.captured_thumb = None;
+                            // A card that vanished right after its capture often comes back as "new"
+                            if debug_on && st.last_auto_capture.is_some_and(|t| t.elapsed().as_secs_f64() < 2.0) {
+                                dump_reason = Some("card_gone_soon_after_capture");
+                            }
                         }
                     }
                 }
@@ -930,6 +986,11 @@ impl SharedScanner {
                         "sharpness": sharpness.round(),
                         "min_sharpness": self.cfg.min_sharpness,
                         "focus_value": st.focus_locked_value,
+                        "neural_score": (debug_score * 1000.0).round() / 1000.0,
+                        "roi_luma": roi_luma.round(),
+                        "luma_delta": (debug_luma_delta * 10.0).round() / 10.0,
+                        "max_move": (debug_max_move * 10000.0).round() / 10000.0,
+                        "reused": reused,
                     })));
                 }
             }
@@ -1173,6 +1234,70 @@ fn crop_rect(w: usize, h: usize, crop: Option<[f64; 4]>) -> (usize, usize, usize
         return (0, 0, w, h);
     }
     (left, top, right - left, bottom - top)
+}
+
+fn mean_luma_roi(rgb: &ImgRgb, roi: (usize, usize, usize, usize)) -> f32 {
+    let x0 = roi.0.min(rgb.w);
+    let y0 = roi.1.min(rgb.h);
+    let x1 = roi.2.min(rgb.w);
+    let y1 = roi.3.min(rgb.h);
+    if x1 <= x0 || y1 <= y0 {
+        return 0.0;
+    }
+    let step_x = ((x1 - x0) / 32).max(1);
+    let step_y = ((y1 - y0) / 32).max(1);
+    let mut sum = 0u64;
+    let mut n = 0u64;
+    for y in (y0..y1).step_by(step_y) {
+        let row = y * rgb.w;
+        for x in (x0..x1).step_by(step_x) {
+            let i = (row + x) * 3;
+            sum += ((rgb.data[i] as u32 * 77 + rgb.data[i + 1] as u32 * 150 + rgb.data[i + 2] as u32 * 29) >> 8) as u64;
+            n += 1;
+        }
+    }
+    if n == 0 { 0.0 } else { sum as f32 / n as f32 }
+}
+
+fn roi_thumb_8x8(rgb: &ImgRgb, roi: (usize, usize, usize, usize)) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    let x0 = roi.0.min(rgb.w);
+    let y0 = roi.1.min(rgb.h);
+    let x1 = roi.2.min(rgb.w);
+    let y1 = roi.3.min(rgb.h);
+    let rw = x1.saturating_sub(x0);
+    let rh = y1.saturating_sub(y0);
+    if rw < 8 || rh < 8 {
+        return out;
+    }
+    for gy in 0..8 {
+        let sy = y0 + (gy * rh + rh / 2) / 8;
+        let row = sy.min(rgb.h - 1) * rgb.w;
+        for gx in 0..8 {
+            let sx = (x0 + (gx * rw + rw / 2) / 8).min(rgb.w - 1);
+            let i = (row + sx) * 3;
+            out[gy * 8 + gx] = ((rgb.data[i] as u32 * 77 + rgb.data[i + 1] as u32 * 150 + rgb.data[i + 2] as u32 * 29) >> 8) as u8;
+        }
+    }
+    out
+}
+
+fn thumb_mad(a: &[u8; 64], b: &[u8; 64]) -> f32 {
+    let sum: u32 = a.iter().zip(b.iter()).map(|(&x, &y)| x.abs_diff(y) as u32).sum();
+    sum as f32 / 64.0
+}
+
+fn median_corners(history: &[[Point; 4]]) -> [Point; 4] {
+    let mut out = [Point::new(0.0, 0.0); 4];
+    let mid = history.len() / 2;
+    for ci in 0..4 {
+        let mut xs: Vec<f32> = history.iter().map(|q| q[ci].x).collect();
+        let mut ys: Vec<f32> = history.iter().map(|q| q[ci].y).collect();
+        xs.sort_by(|a, b| a.total_cmp(b));
+        ys.sort_by(|a, b| a.total_cmp(b));
+        out[ci] = Point::new(xs[mid], ys[mid]);
+    }
+    out
 }
 
 fn draw_quad_outline(img: &mut ImgRgb, corners: &[Point; 4], sx: f32, sy: f32, color: [u8; 3]) {

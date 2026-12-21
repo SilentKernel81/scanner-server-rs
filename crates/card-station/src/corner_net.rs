@@ -97,43 +97,81 @@ impl CornerNet {
         let mw = WINDOW_W / STRIDE;
         let cell_count = mh * mw;
         let mut corners = [Point::new(0.0, 0.0); 4];
+        let mut min_peak_mass = 1.0f64;
 
         for c in 0..4 {
             let slice = &maps[c * cell_count..(c + 1) * cell_count];
-            let max_v = slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let mut sum = 0.0f64;
+            let mut max_v = f32::NEG_INFINITY;
+            let mut peak_x = 0usize;
+            let mut peak_y = 0usize;
+            for y in 0..mh {
+                let row = y * mw;
+                for x in 0..mw {
+                    let v = slice[row + x];
+                    if v > max_v {
+                        max_v = v;
+                        peak_x = x;
+                        peak_y = y;
+                    }
+                }
+            }
+            // Global spatial soft-argmax (matches how corner_net.onnx's DSNT head was trained)
+            // plus a local 9x9 peak-mass check to catch occluded/diffuse hallucinated corners.
+            let y0 = peak_y.saturating_sub(4);
+            let y1 = (peak_y + 4).min(mh - 1);
+            let x0 = peak_x.saturating_sub(4);
+            let x1 = (peak_x + 4).min(mw - 1);
+            let mut total_sum = 0.0f64;
+            let mut local_sum = 0.0f64;
             let mut ex = 0.0f64;
             let mut ey = 0.0f64;
             for y in 0..mh {
                 let row = y * mw;
                 let yc = self.ys[y] as f64;
+                let in_y = y >= y0 && y <= y1;
                 for x in 0..mw {
                     let p = ((slice[row + x] - max_v) as f64).exp();
-                    sum += p;
+                    total_sum += p;
                     ex += p * self.xs[x] as f64;
                     ey += p * yc;
+                    if in_y && x >= x0 && x <= x1 {
+                        local_sum += p;
+                    }
                 }
             }
-            if sum > 0.0 {
-                corners[c] = Point::new((ex / sum) as f32, (ey / sum) as f32);
+            if total_sum > 0.0 {
+                corners[c] = Point::new((ex / total_sum) as f32, (ey / total_sum) as f32);
+                min_peak_mass = min_peak_mass.min(local_sum / total_sum);
             }
         }
-        let score = (1.0 / (1.0 + (-pres.clamp(-60.0, 60.0)).exp())) as f32;
+        let mut score = (1.0 / (1.0 + (-pres.clamp(-60.0, 60.0)).exp())) as f32;
+        // If any individual corner heatmap is diffuse (occluded/hallucinated), damp global score
+        if min_peak_mass < 0.10 {
+            score *= (min_peak_mass / 0.10) as f32;
+        }
         Some((corners, score))
     }
 
-    fn read_window(&self, rgb: &ImgRgb, cx: f64, cy: f64, height: f64) -> Option<([Point; 4], f32)> {
+    fn read_window_checked(&self, rgb: &ImgRgb, cx: f64, cy: f64, height: f64) -> Option<([Point; 4], f32, bool)> {
         let (win, scale, tx, ty) = warp_window_replicate(rgb, cx, cy, height, WINDOW_W, WINDOW_H);
         let (win_corners, score) = self.run_window(&win)?;
+        let near_border = win_corners.iter().any(|p| {
+            p.x <= 2.0 || p.x >= (WINDOW_W as f32 - 2.0) || p.y <= 2.0 || p.y >= (WINDOW_H as f32 - 2.0)
+        });
         let inv = 1.0 / scale;
         let mut out = [Point::new(0.0, 0.0); 4];
         for (i, p) in win_corners.iter().enumerate() {
             out[i] = Point::new(((p.x as f64 - tx) * inv) as f32, ((p.y as f64 - ty) * inv) as f32);
         }
+        Some((out, score, near_border))
+    }
+
+    fn read_window(&self, rgb: &ImgRgb, cx: f64, cy: f64, height: f64) -> Option<([Point; 4], f32)> {
+        let (out, score, _) = self.read_window_checked(rgb, cx, cy, height)?;
         Some((out, score))
     }
 
-    fn refine_window(&self, rgb: &ImgRgb, quad: &[Point; 4]) -> Option<([Point; 4], f32)> {
+    fn refine_window_checked(&self, rgb: &ImgRgb, quad: &[Point; 4]) -> Option<([Point; 4], f32, bool)> {
         let min_x = quad.iter().map(|p| p.x as f64).fold(f64::INFINITY, f64::min);
         let max_x = quad.iter().map(|p| p.x as f64).fold(f64::NEG_INFINITY, f64::max);
         let min_y = quad.iter().map(|p| p.y as f64).fold(f64::INFINITY, f64::min);
@@ -147,7 +185,12 @@ impl CornerNet {
         if !cx.is_finite() || !cy.is_finite() {
             return None;
         }
-        self.read_window(rgb, cx, cy, card_h * ZOOM_OUT)
+        self.read_window_checked(rgb, cx, cy, card_h * ZOOM_OUT)
+    }
+
+    fn refine_window(&self, rgb: &ImgRgb, quad: &[Point; 4]) -> Option<([Point; 4], f32)> {
+        let (out, score, _) = self.refine_window_checked(rgb, quad)?;
+        Some((out, score))
     }
 
     pub fn refine_corners(&self, rgb: &ImgRgb, corners: [Point; 4]) -> ([Point; 4], f32) {
@@ -159,16 +202,19 @@ impl CornerNet {
             let mut quad = prev;
             let mut score = 0.0f32;
             let mut valid = true;
+            let mut near_border = false;
             for _ in 0..self.refine.max(1) {
-                if let Some((refined, again)) = self.refine_window(rgb, &quad) {
+                if let Some((refined, again, nb)) = self.refine_window_checked(rgb, &quad) {
                     quad = refined;
-                    score = score.max(again);
+                    score = again;
+                    near_border = nb;
                 } else {
                     valid = false;
                     break;
                 }
             }
-            if valid && score >= RETRY_SCORE {
+            // Fall through to full-frame search if the tracked card hit the refine window border
+            if valid && !near_border && score >= RETRY_SCORE {
                 return Some((quad, score));
             }
         }
