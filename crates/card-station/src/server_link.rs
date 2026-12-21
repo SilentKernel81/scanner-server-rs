@@ -85,6 +85,24 @@ impl ServerLink {
         self.emit("dropper_failed", json!({ "error": why }));
     }
 
+    /// An automatic capture could not be taken or saved (the disk full, the picture gone): the run
+    /// stops here - auto-capture off, the card no longer "under review", no drop owed for it -
+    /// and the server tells the page why, rather than the run waiting for an answer that will
+    /// never come (nothing was sent)
+    pub fn capture_failed(&self, scanner: &crate::scanner::SharedScanner, why: &str) {
+        {
+            let mut st = scanner.state.lock().unwrap();
+            st.capture_pending = false;
+            st.card_under_review = false;
+            st.awaiting_new_card = false;
+            st.auto_capture_enabled = false;
+        }
+        self.scan_session.fetch_add(1, Ordering::Relaxed);
+        *self.drop_owed.lock().unwrap() = None;
+        tracing::error!("Capture failed: {why} - auto-capture off");
+        self.emit("capture_failed", json!({ "error": why }));
+    }
+
     /// Releases the next card of a run; a failure turns auto-capture off (dropper_failed)
     pub async fn release_next(
         &self,

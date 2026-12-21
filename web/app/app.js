@@ -4224,6 +4224,25 @@ function connectEvents() {
       loadStations();
     } catch { /* ignore */ }
   });
+  // A capture the station could not take or save: the run stopped there (auto-capture off)
+  S.sse.addEventListener('capture_stop', (m) => {
+    try {
+      const ev = JSON.parse(m.data);
+      playTone('review');
+      const why = ev.error ? ev.error.charAt(0).toUpperCase() + ev.error.slice(1) + '. ' : '';
+      showScanAlert('capture', 'Capture failed', `${why}Then turn Auto-Capture on.`,
+        [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) }]);
+      loadStations();
+    } catch { /* ignore */ }
+  });
+  // The station's own messages: its errors (a manual capture that failed) as a toast
+  S.sse.addEventListener('station_log', (m) => {
+    try {
+      const ev = JSON.parse(m.data);
+      const d = ev.data || {};
+      if (d.level === 'error' && d.message) toast(`Station: ${d.message}`, true);
+    } catch { /* ignore */ }
+  });
   S.sse.addEventListener('station_offline', (m) => {
     try {
       const ev = JSON.parse(m.data);

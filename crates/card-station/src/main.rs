@@ -338,6 +338,9 @@ async fn main() {
                                     if fast { Some(session) } else { None },
                                     cap.frame,
                                 );
+                            } else {
+                                lnk_cb.capture_failed(&sc_cb, "the picture could not be taken or saved (is the disk full?)");
+                                return;
                             }
                             let mut st = sc_cb.state.lock().unwrap();
                             st.capture_pending = false;
@@ -420,6 +423,33 @@ async fn main() {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// A capture that failed ends the run: nothing is left waiting for an answer that will not
+    /// come (the card "under review", a capture pending, a drop owed for it)
+    #[test]
+    fn a_failed_capture_leaves_no_run_waiting() {
+        let dir = std::env::temp_dir().join(format!("card-station-capfail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = config::load_runtime_config(&dir, &dir);
+        let sc = scanner::SharedScanner::new(cfg, "none".into());
+        {
+            let mut st = sc.state.lock().unwrap();
+            st.auto_capture_enabled = true;
+            st.fast_scan_mode = false;
+            st.card_under_review = true;
+            st.capture_pending = true;
+        }
+        let link = server_link::ServerLink::new();
+        let session = link.current_session();
+        link.owe_drop("cap-1".into(), session, true);
+        link.capture_failed(&sc, "the disk is full");
+        {
+            let st = sc.state.lock().unwrap();
+            assert!(!st.auto_capture_enabled && !st.card_under_review && !st.capture_pending);
+        }
+        assert_ne!(link.current_session(), session, "the run's session ended");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn config_resolve_precedence_and_crop() {

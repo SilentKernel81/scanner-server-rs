@@ -748,3 +748,85 @@ async fn a_page_that_missed_events_is_told_to_resync() {
     assert!(seen.contains("event: resync"), "no resync in: {}", &seen[..seen.len().min(300)]);
     srv.abort();
 }
+
+/// A capture the station could not take or save: auto-capture goes off (the station is told) and
+/// the page gets capture_stop with the reason, rather than the run waiting for an answer
+#[tokio::test]
+async fn a_failed_capture_stops_the_run_and_tells_the_page() {
+    let dir = temp_data_dir("card-server-capture-failed");
+    seed_cards_db(&dir.join("cards_database.db"));
+    let state = AppState::open(&dir).unwrap();
+    let app = build_router(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let ws_url = format!("ws://{addr}/socket.io/?EIO=4&transport=websocket");
+    let srv = tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await
+            .unwrap();
+    });
+    let http = reqwest::Client::new();
+    let boot = http
+        .post(format!("{base}/api/auth/bootstrap"))
+        .json(&json!({ "username": "admin", "password": "admin-password-1" }))
+        .send()
+        .await
+        .unwrap();
+    let ck = boot.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let tok: Value = http
+        .post(format!("{base}/api/station-tokens"))
+        .header("cookie", &ck)
+        .json(&json!({ "label": "Desk" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let raw = tok["token"].as_str().unwrap().to_string();
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let _open = ws.next().await.unwrap().unwrap();
+    ws.send(Message::Text(format!("40/station,{}", json!({"id": "desk", "name": "Desk", "token": raw})).into()))
+        .await
+        .unwrap();
+    let ok = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(ok.starts_with("40/station"), "got {ok}");
+    let st: Value = http
+        .post(format!("{base}/api/stations/desk/auto-capture"))
+        .header("cookie", &ck)
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st["auto_capture_enabled"], true, "{st}");
+    let mut events = http.get(format!("{base}/api/events")).header("cookie", &ck).send().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    ws.send(Message::Text("42/station,[\"capture_failed\",{\"error\":\"the disk is full\"}]".into()))
+        .await
+        .unwrap();
+
+    let mut seen = String::new();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < until && !seen.contains("event: capture_stop") {
+        match tokio::time::timeout(std::time::Duration::from_secs(1), events.chunk()).await {
+            Ok(Ok(Some(c))) => seen.push_str(&String::from_utf8_lossy(&c)),
+            _ => {}
+        }
+    }
+    assert!(seen.contains("event: capture_stop") && seen.contains("the disk is full"), "page got: {seen}");
+    // The station was told: auto-capture off (the last auto-capture command it got says false)
+    let mut last_auto = None;
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(std::time::Duration::from_millis(500), ws.next()).await {
+        if let Ok(t) = m.into_text() {
+            if t.contains("auto_capture_enabled") {
+                last_auto = Some(t.contains("\"auto_capture_enabled\":true"));
+            }
+        }
+    }
+    assert_eq!(last_auto, Some(false), "the station was not told to stop (the last auto-capture it got is on)");
+    srv.abort();
+}

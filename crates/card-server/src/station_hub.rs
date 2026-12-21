@@ -556,6 +556,18 @@ async fn handle_station_socket(socket: WebSocket, st: AppState, peer_ip: Option<
                                         }
                                     }
                                 }
+                                "capture_failed" => {
+                                    let why = payload
+                                        .get("error")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("the picture could not be taken")
+                                        .chars()
+                                        .take(200)
+                                        .collect::<String>();
+                                    let _ = st.station_hub.set_auto_capture(station_id, false);
+                                    tracing::warn!("Station '{station_id}': a capture failed: {why} - auto-capture off");
+                                    tell_station_user(&st, station_id, "capture_stop", json!({ "station": station_id, "error": why }));
+                                }
                                 "captured" | "log" => {
                                     if let Ok(Some(rec)) = st.db.get_station(station_id) {
                                         if let Some(uid) = rec.active_user_id.or(rec.owner_user_id) {
