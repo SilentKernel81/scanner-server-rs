@@ -762,7 +762,8 @@ impl SharedScanner {
                 && last_preview_encoded.is_none_or(|t| t.elapsed() >= Duration::from_millis(95));
             let preview_jpeg = if should_encode_preview {
                 last_preview_encoded = Some(Instant::now());
-                let max_h = 540usize;
+                // The page shows the preview at most 440 px tall: 400 is plenty (540 cost ~3 ms more a frame)
+                let max_h = 400usize;
                 let mut prev = if frame.h > max_h {
                     let nw = (frame.w * max_h / frame.h).max(16);
                     resize_area_rgb(&frame, nw, max_h)
@@ -774,7 +775,7 @@ impl SharedScanner {
                     let sy = prev.h as f32 / frame.h as f32;
                     draw_quad_outline(&mut prev, &d.corners, sx, sy, [0, 230, 118]);
                 }
-                encode_jpeg(&prev, 72)
+                encode_jpeg(&prev, 70)
             } else {
                 None
             };
