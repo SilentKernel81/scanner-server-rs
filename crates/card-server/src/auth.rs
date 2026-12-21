@@ -321,6 +321,16 @@ where
                     "Read-only API token cannot modify data — create a token with deck edits enabled",
                 ));
             }
+            // "Read + Deck Edits" is that: decks (and the Arena import, which card-mcp offers only
+            // when started with --allow-arena-import). The collection, trades, shares, backups,
+            // stations stay as the user's own session leaves them: read-only to a token
+            let path = parts.uri.path();
+            let deck_write = path == "/api/decks" || path.starts_with("/api/decks/") || path == "/api/arena/import";
+            if !is_read_method && allow_writes && !searches_only && !deck_write {
+                return Err(ApiError::forbidden(
+                    "This API token may change decks only — the collection and everything else stay read-only to it",
+                ));
+            }
             let store = app_state
                 .user_store(&user.id)
                 .map_err(ApiError::internal)?;

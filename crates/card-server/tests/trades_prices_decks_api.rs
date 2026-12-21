@@ -532,6 +532,31 @@ async fn section_b_c_d_full_server_workflow() {
     assert_eq!(st, StatusCode::CREATED);
     let (st, _, _) = send_req(&app, Method::GET, "/api/admin/users", None, Some(&rw_tok), None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+    // ... and changes decks only: the collection, shares, backups, trades stay read-only to it
+    for (method, uri, body) in [
+        (Method::POST, "/api/collection", json!({ "card_name": "Lightning Bolt", "quantity": 1 })),
+        (Method::POST, "/api/collection/bulk", json!({ "action": "delete", "ids": [1] })),
+        (Method::POST, "/api/collection/import", json!({ "csv": "Name,Quantity\nLightning Bolt,1\n" })),
+        (Method::POST, "/api/shares", json!({ "scope": "collection" })),
+        (Method::POST, "/api/backups", json!({})),
+        (Method::POST, "/api/trades", json!({ "name": "x" })),
+    ] {
+        let (st, body, _) = send_req(&app, method.clone(), uri, None, Some(&rw_tok), Some(body)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
+    }
+    // A deck's cards still change
+    let (_, decks, _) = send_req(&app, Method::GET, "/api/decks", None, Some(&rw_tok), None).await;
+    let did = decks["decks"].as_array().unwrap().iter().find(|d| d["name"] == "MCP Created").unwrap()["id"].as_i64().unwrap();
+    let (st, body, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/decks/{did}/cards"),
+        None,
+        Some(&rw_tok),
+        Some(json!({ "card_name": "Lightning Bolt", "quantity": 1, "board": "main" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
 
     // Revoking immediately invalidates token
     let (st, _, _) = send_req(&app, Method::DELETE, &format!("/api/api-tokens/{rw_tok_id}"), Some(&ck), None, None).await;
