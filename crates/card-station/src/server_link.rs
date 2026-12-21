@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio_tungstenite::tungstenite::Message;
 
 const NAMESPACE: &str = "/station";
@@ -17,7 +17,7 @@ const PREVIEW_INTERVAL_MS: u64 = 80;
 #[derive(Debug)]
 enum OutMsg {
     Text(String),
-    BinaryPair(String, Vec<u8>),
+    BinaryPair(String, Vec<u8>, OwnedSemaphorePermit),
 }
 
 #[derive(Clone)]
@@ -30,9 +30,6 @@ pub struct ServerLink {
     auto_capture_rev: Arc<Mutex<Option<Value>>>,
     scan_session: Arc<AtomicU64>,
     drop_owed: Arc<Mutex<Option<(String, u64)>>>,
-    /// Preview pictures queued and not yet written: one at most (on a slow link the newest waits
-    /// its turn instead of a queue of old ones growing)
-    previews_queued: Arc<AtomicU64>,
 }
 
 impl ServerLink {
@@ -46,7 +43,6 @@ impl ServerLink {
             auto_capture_rev: Arc::new(Mutex::new(None)),
             scan_session: Arc::new(AtomicU64::new(0)),
             drop_owed: Arc::new(Mutex::new(None)),
-            previews_queued: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -143,19 +139,6 @@ impl ServerLink {
         let packet = format!("42{NAMESPACE},{}", json!([event, data]));
         if let Some(tx) = self.out_tx.lock().unwrap().as_ref() {
             let _ = tx.send(OutMsg::Text(packet));
-        }
-    }
-
-    pub fn emit_preview(&self, jpeg: Vec<u8>) {
-        // Socket.IO v4 binary event: 451-/station,["preview",{"jpeg":{"_placeholder":true,"num":0}}] + binary frame
-        let header = format!(
-            "451-{NAMESPACE},{}",
-            json!(["preview", {"jpeg": {"_placeholder": true, "num": 0}}])
-        );
-        if let Some(tx) = self.out_tx.lock().unwrap().as_ref() {
-            if tx.send(OutMsg::BinaryPair(header, jpeg)).is_ok() {
-                self.previews_queued.fetch_add(1, Ordering::Relaxed);
-            }
         }
     }
 
@@ -600,8 +583,9 @@ impl ServerLink {
         let (mut write, mut read) = ws_stream.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<OutMsg>();
         *self.out_tx.lock().unwrap() = Some(tx.clone());
-        self.previews_queued.store(0, Ordering::Relaxed);
-        let queued = self.previews_queued.clone();
+        // One preview picture in flight at most (queued or writing): on a slow link the newest
+        // waits its turn instead of a queue of old ones growing, per connection and race-free
+        let preview_slot = Arc::new(Semaphore::new(1));
 
         let writer = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -611,9 +595,7 @@ impl ServerLink {
                             break;
                         }
                     }
-                    OutMsg::BinaryPair(hdr, bin) => {
-                        // Never below 0 (a reconnect set it to 0 while this one was still writing)
-                        let _ = queued.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)));
+                    OutMsg::BinaryPair(hdr, bin, _permit) => {
                         if write.send(Message::Text(hdr.into())).await.is_err() {
                             break;
                         }
@@ -636,7 +618,7 @@ impl ServerLink {
         let mut silence_tick = tokio::time::interval(Duration::from_secs(5));
         // The status: 5 a second while the camera works (the page's live state, a preview asked
         // for), once a second while it rests
-        let mut last_status = std::time::Instant::now() - Duration::from_secs(10);
+        let mut last_status: Option<std::time::Instant> = None;
 
         loop {
             tokio::select! {
@@ -652,10 +634,10 @@ impl ServerLink {
                         let st = scanner.state.lock().unwrap();
                         !st.preview_wanted && !st.auto_capture_enabled && !st.capture_pending && !st.manual_capture_running
                     };
-                    if resting && last_status.elapsed() < Duration::from_secs(1) {
+                    if resting && last_status.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
                         continue;
                     }
-                    last_status = std::time::Instant::now();
+                    last_status = Some(std::time::Instant::now());
                     let link = self.clone();
                     let sc = scanner.clone();
                     let dr = dropper.clone();
@@ -672,23 +654,29 @@ impl ServerLink {
                     });
                 }
                 _ = preview_tick.tick(), if ns_connected => {
-                    let to_send = {
-                        let st = scanner.state.lock().unwrap();
-                        if st.preview_wanted && self.previews_queued.load(Ordering::Relaxed) == 0 {
-                            st.latest_preview_jpeg.as_ref().and_then(|(id, jpg)| {
-                                if *id != last_sent_preview_id {
-                                    Some((*id, jpg.clone()))
-                                } else {
-                                    None
-                                }
-                            })
-                        } else {
-                            None
+                    if let Ok(permit) = preview_slot.clone().try_acquire_owned() {
+                        let to_send = {
+                            let st = scanner.state.lock().unwrap();
+                            if st.preview_wanted {
+                                st.latest_preview_jpeg.as_ref().and_then(|(id, jpg)| {
+                                    if *id != last_sent_preview_id {
+                                        Some((*id, jpg.clone()))
+                                    } else {
+                                        None
+                                    }
+                                })
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((id, jpg)) = to_send {
+                            last_sent_preview_id = id;
+                            let header = format!(
+                                "451-{NAMESPACE},{}",
+                                json!(["preview", {"jpeg": {"_placeholder": true, "num": 0}}])
+                            );
+                            let _ = tx.send(OutMsg::BinaryPair(header, jpg, permit));
                         }
-                    };
-                    if let Some((id, jpg)) = to_send {
-                        last_sent_preview_id = id;
-                        self.emit_preview(jpg);
                     }
                 }
                 _ = probe_tick.tick(), if ns_connected => {

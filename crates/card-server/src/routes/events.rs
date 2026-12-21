@@ -15,21 +15,19 @@ pub async fn user_events_sse(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = st.event_hub.subscribe(&auth.user.id);
     let stream = stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let sse = Event::default().event(ev.event).data(ev.data.to_string());
-                    return Some((Ok::<_, Infallible>(sse), rx));
-                }
-                // The page was too slow and events were dropped: it is told to load its state
-                // again (the tray, the review queue, the stations) instead of missing them silently
-                Err(RecvError::Lagged(n)) => {
-                    tracing::warn!("A page missed {n} events: asking it to resync");
-                    let sse = Event::default().event("resync").data(format!("{{\"missed\":{n}}}"));
-                    return Some((Ok::<_, Infallible>(sse), rx));
-                }
-                Err(RecvError::Closed) => return None,
+        match rx.recv().await {
+            Ok(ev) => {
+                let sse = Event::default().event(ev.event).data(ev.data.to_string());
+                Some((Ok::<_, Infallible>(sse), rx))
             }
+            // The page was too slow and events were dropped: it is told to load its state
+            // again (the tray, the review queue, the stations) instead of missing them silently
+            Err(RecvError::Lagged(n)) => {
+                tracing::warn!("A page missed {n} events: asking it to resync");
+                let sse = Event::default().event("resync").data(format!("{{\"missed\":{n}}}"));
+                Some((Ok::<_, Infallible>(sse), rx))
+            }
+            Err(RecvError::Closed) => None,
         }
     });
     Sse::new(stream).keep_alive(

@@ -749,7 +749,9 @@ async fn a_quantity_change_adds_to_what_the_entry_has_now() {
     assert_eq!(v["item"]["quantity"], 6);
     let (_, v) = s.send(Method::PATCH, &format!("/api/collection/{entry}"), json!({"quantity_delta": -2})).await;
     assert_eq!(v["item"]["quantity"], 4);
-    // Never to 0 or below this way (a delete is its own action)
+    // Never to 0 or below this way (a delete is its own action), and never overflow
     let (st, _) = s.send(Method::PATCH, &format!("/api/collection/{entry}"), json!({"quantity_delta": -4})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = s.send(Method::PATCH, &format!("/api/collection/{entry}"), json!({"quantity_delta": i64::MAX})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }

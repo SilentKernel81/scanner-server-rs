@@ -331,7 +331,7 @@ function switchTab(tab) {
     const el = $('tab-' + t);
     if (el) el.hidden = (t !== tab);
   });
-  if (tab === 'scanner') { loadStations(); loadScanState(); }
+  if (tab === 'scanner') { previewIdlePaused = false; previewTouchedAt = Date.now(); loadStations(); loadScanState(); }
   else { stopStream(); }
   if (tab === 'collection') {
     if (!S.colLoaded) loadCollection(); else renderCollection();
@@ -2645,15 +2645,15 @@ document.addEventListener('visibilitychange', () => {
 
 function startStream(id) {
   if (document.hidden) { endStream(); return; }
-  if (previewIdlePaused && !S.autoCapture && id) { previewPaused('Preview paused after 5 minutes untouched, to spare the computer'); return; }
-  previewIdlePaused = false;
-  if (!id) { endStream(); $('video-box').innerHTML = '<span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span>'; return; }
+  if (!id) { previewIdlePaused = false; endStream(); $('video-box').innerHTML = '<span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span>'; return; }
   const st = S.stations.find((s) => s.id === id);
   if (!st || !st.connected) {
     endStream();
     $('video-box').innerHTML = '<span class="muted">Station is offline — waiting for connection (or click <b>Upload Photo</b>)</span>';
     return;
   }
+  if (previewIdlePaused && !S.autoCapture) { previewPaused('Preview paused after 5 minutes untouched, to spare the computer'); return; }
+  previewIdlePaused = false;
   const running = $('video-box').querySelector('img');
   if (running && running.dataset.station === id) return;
   endStream();
@@ -2772,7 +2772,7 @@ async function reloadStations() {
   else renderStationSettings();
 }
 
-$('station-select').onchange = () => { S.activeStationId = $('station-select').value; updateStationControls(); startStream(S.activeStationId); };
+$('station-select').onchange = () => { S.activeStationId = $('station-select').value; previewIdlePaused = false; previewTouchedAt = Date.now(); updateStationControls(); startStream(S.activeStationId); };
 $('btn-claim').onclick = async () => { await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/claim`, { method: 'POST', body: JSON.stringify({}) }); toast('Station claimed'); loadStations(); };
 $('btn-release').onclick = async () => { await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/release`, { method: 'POST' }); toast('Station released'); loadStations(); };
 
@@ -2823,20 +2823,27 @@ $('btn-capture').onclick = async () => {
     if (r && r.ok === false) loadStations();
   } finally { captureBusy = false; }
 };
-$('btn-autocap').onclick = async () => {
-  if (!S.activeStationId) { toast('No station selected', true); return; }
-  S.autoCapture = !S.autoCapture;
+function syncAutoCaptureBtn(on) {
+  S.autoCapture = !!on;
+  $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
+  $('btn-autocap').classList.toggle('primary', S.autoCapture);
+}
+async function setAutoCapture(enabled, stationId = S.activeStationId) {
+  if (!stationId) { toast('No station selected', true); return false; }
+  const prev = S.autoCapture;
+  const next = !!enabled;
   try {
-    await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/auto-capture`, {
+    await api(`/api/stations/${encodeURIComponent(stationId)}/auto-capture`, {
       method: 'POST',
-      body: JSON.stringify({ enabled: S.autoCapture }),
+      body: JSON.stringify({ enabled: next }),
     });
-    $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
-    $('btn-autocap').classList.toggle('primary', S.autoCapture);
+    syncAutoCaptureBtn(next);
     if (S.autoCapture) hideScanAlert();
-    if (S.autoCapture && previewIdlePaused) startStream(S.activeStationId);
-  } catch (e) { S.autoCapture = !S.autoCapture; toast(e.message, true); }
-};
+    if (S.autoCapture && previewIdlePaused) startStream(stationId);
+    return true;
+  } catch (e) { syncAutoCaptureBtn(prev); toast(e.message, true); return false; }
+}
+$('btn-autocap').onclick = () => setAutoCapture(!S.autoCapture);
 $('btn-rotate').onclick = async () => {
   SCAN.rotation = (SCAN.rotation + 90) % 360;
   const r = await sendStationCmd('set_rotation', [SCAN.rotation]);
@@ -4128,14 +4135,13 @@ function hideScanAlert(kind) {
 }
 if ($('scan-alert-close')) $('scan-alert-close').onclick = () => hideScanAlert();
 
-// Auto-Capture on again, from the banner: as its own button does
+// Auto-Capture on again, from the banner: explicitly turns it on (never skipped on stale state)
 async function autoCaptureOnAgain(stationId) {
   if (stationId && stationId !== S.activeStationId) {
     S.activeStationId = stationId;
     if ($('station-select')) $('station-select').value = stationId;
   }
-  if (!S.autoCapture) await $('btn-autocap').onclick();
-  if (S.autoCapture) hideScanAlert();
+  await setAutoCapture(true, S.activeStationId);
 }
 function openReviewPanel() {
   hideScanAlert();
@@ -4205,6 +4211,7 @@ function connectEvents() {
   S.sse.addEventListener('card_back_stop', (m) => {
     try {
       const ev = JSON.parse(m.data);
+      if (!ev.station || ev.station === S.activeStationId) syncAutoCaptureBtn(false);
       playTone('review');
       showScanAlert('card_back', 'Card back seen',
         'Turn the card over or take it away, then turn Auto-Capture on.',
@@ -4217,6 +4224,7 @@ function connectEvents() {
   S.sse.addEventListener('dropper_stop', (m) => {
     try {
       const ev = JSON.parse(m.data);
+      if (!ev.station || ev.station === S.activeStationId) syncAutoCaptureBtn(false);
       playTone('review');
       const [title, msg] = dropperStopText(ev.error || '');
       showScanAlert('dropper', title, msg,
@@ -4228,6 +4236,7 @@ function connectEvents() {
   S.sse.addEventListener('capture_stop', (m) => {
     try {
       const ev = JSON.parse(m.data);
+      if (!ev.station || ev.station === S.activeStationId) syncAutoCaptureBtn(false);
       playTone('review');
       const why = ev.error ? ev.error.charAt(0).toUpperCase() + ev.error.slice(1) + '. ' : '';
       showScanAlert('capture', 'Capture failed', `${why}This card was not saved: turn Auto-Capture on to scan it again.`,
@@ -4280,6 +4289,7 @@ function connectEvents() {
       const ev = JSON.parse(m.data);
       playTone('review');
       if (ev.action === 'pause') {
+        if (!ev.station || ev.station === S.activeStationId) syncAutoCaptureBtn(false);
         showScanAlert('duplicate', `Same card twice${ev.card_name ? `: ${ev.card_name} (${String(ev.set_code || '').toUpperCase()} #${ev.collector_number || ''})` : ''}`,
           'Auto-capture paused. Check the review, then turn it on again.',
           [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) },

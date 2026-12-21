@@ -92,6 +92,13 @@ impl StationHub {
     pub fn snapshot(&self, station_id: &str) -> StationLiveSnapshot {
         let map = self.stations.lock().unwrap();
         if let Some(st) = map.get(station_id) {
+            // Reflect the hub's authoritative auto_capture_enabled immediately so a page
+            // refreshing on capture_stop / dropper_stop / card_back_stop never reads a stale
+            // `true` from the station's previous status packet.
+            let mut state = st.state.clone();
+            if let Some(obj) = state.as_object_mut() {
+                obj.insert("auto_capture_enabled".into(), json!(st.auto_capture_enabled));
+            }
             StationLiveSnapshot {
                 connected: true,
                 setup_port: (st.setup_port > 0).then_some(st.setup_port),
@@ -100,7 +107,7 @@ impl StationHub {
                     .map(|ip| ip.to_canonical())
                     .filter(|ip| !ip.is_loopback())
                     .map(|ip| ip.to_string()),
-                state: st.state.clone(),
+                state,
                 detection: st.detection.clone(),
             }
         } else {
@@ -128,24 +135,23 @@ impl StationHub {
     }
 
     pub fn set_auto_capture(&self, station_id: &str, enabled: bool) -> Result<(), String> {
-        let packet = {
-            let mut map = self.stations.lock().unwrap();
-            let Some(st) = map.get_mut(station_id) else {
-                return Err("Station is not connected".into());
-            };
-            st.auto_capture_enabled = enabled;
-            st.revision += 1;
-            let payload = json!({
-                "auto_capture_enabled": enabled,
-                "_revision": [self.server_start, st.revision],
-            });
-            let pkt = format!("42{NAMESPACE},{}", json!(["set", payload]));
-            st.tx
-                .send(pkt)
-                .map_err(|_| "Station channel closed".to_string())?;
-            ()
+        let mut map = self.stations.lock().unwrap();
+        let Some(st) = map.get_mut(station_id) else {
+            return Err("Station is not connected".into());
         };
-        let _ = packet;
+        st.auto_capture_enabled = enabled;
+        if let Some(obj) = st.state.as_object_mut() {
+            obj.insert("auto_capture_enabled".into(), json!(enabled));
+        }
+        st.revision += 1;
+        let payload = json!({
+            "auto_capture_enabled": enabled,
+            "_revision": [self.server_start, st.revision],
+        });
+        let pkt = format!("42{NAMESPACE},{}", json!(["set", payload]));
+        st.tx
+            .send(pkt)
+            .map_err(|_| "Station channel closed".to_string())?;
         Ok(())
     }
 
@@ -160,6 +166,9 @@ impl StationHub {
         };
         if let Some(en) = updates.get("auto_capture_enabled").and_then(Value::as_bool) {
             st.auto_capture_enabled = en;
+            if let Some(obj) = st.state.as_object_mut() {
+                obj.insert("auto_capture_enabled".into(), json!(en));
+            }
         }
         st.revision += 1;
         updates.insert("_revision".into(), json!([self.server_start, st.revision]));

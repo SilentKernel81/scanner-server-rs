@@ -126,6 +126,9 @@ impl ImgRgb {
     /// `downsample_2x(...).crop(left, top, w, h)` without halving the part cropped away, nor the
     /// copy: the region is given in the halved picture's pixels (clamped to it)
     pub fn downsample_2x_region(&self, left: usize, top: usize, w: usize, h: usize) -> Self {
+        if self.w == 0 || self.h == 0 {
+            return ImgRgb::new(0, 0);
+        }
         let left = left.min((self.w / 2).max(1));
         let top = top.min((self.h / 2).max(1));
         let dw = w.min((self.w / 2).max(1) - left);
@@ -778,6 +781,12 @@ mod tests {
                 assert_eq!((got.w, got.h), (want.w, want.h), "{w}x{h} region {l},{t} {rw}x{rh}");
                 assert!(got.data == want.data, "{w}x{h} region {l},{t} {rw}x{rh}: pixels differ");
             }
+        }
+        // Empty images never panic on underflow
+        for (w, h) in [(0, 0), (0, 4), (4, 0)] {
+            let empty = ImgRgb::new(w, h);
+            let out = empty.downsample_2x();
+            assert_eq!((out.w, out.h), (0, 0));
         }
     }
 

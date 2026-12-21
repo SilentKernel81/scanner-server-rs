@@ -402,15 +402,16 @@ impl Uploader {
                 .map(|s| s.to_string());
             return UploadVerdict::Accepted(answer_status);
         }
-        if (status_code == 400 || status_code == 413)
-            && body.as_ref().and_then(|b| b.get("success")).and_then(|s| s.as_bool()) == Some(false)
+        if status_code == 413
+            || (status_code == 400
+                && body.as_ref().and_then(|b| b.get("success")).and_then(|s| s.as_bool()) == Some(false))
         {
             tracing::error!("Server refused {fname} ({status_code}): {:?}", body);
             let why = body
                 .as_ref()
                 .and_then(|b| b.get("error").or_else(|| b.get("message")))
                 .and_then(|v| v.as_str())
-                .unwrap_or("no reason given")
+                .unwrap_or(if status_code == 413 { "the picture is too large" } else { "no reason given" })
                 .chars()
                 .take(160)
                 .collect::<String>();
@@ -485,6 +486,54 @@ mod tests {
         assert_eq!(
             heard.lock().unwrap().as_slice(),
             ["refused cap-1 the server refused the picture (not a picture)".to_string()]
+        );
+        assert!(image.exists(), "the picture is kept");
+        assert!(!note_path_for(&image).exists(), "it is not sent again");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A plain-text 413 (Axum's body limit, a reverse proxy) is reported as refused immediately,
+    /// not retried 20 times and parked silently
+    #[tokio::test]
+    async fn a_plain_text_413_is_reported_as_refused() {
+        let app = axum::Router::new().route(
+            "/api/stations/{id}/captures",
+            axum::routing::post(|| async {
+                (axum::http::StatusCode::PAYLOAD_TOO_LARGE, "length limit exceeded")
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = std::env::temp_dir().join(format!("card-station-413-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("card_1_1.jpg");
+        fs::write(&image, b"\xff\xd8 big").unwrap();
+        let up = Uploader::new(dir.clone(), format!("http://{addr}"), "desk".into(), "Desk".into(), String::new(), reqwest::Client::new());
+        up.enqueue(image.clone(), "review", true, "cap-413".into(), None, None);
+
+        let heard: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let h = heard.clone();
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let run = tokio::spawn(up.clone().run_loop(stop_rx, move |item, answer| {
+            let what = match answer {
+                UploadAnswer::Accepted(_) => "accepted".to_string(),
+                UploadAnswer::Refused(why) => format!("refused {} {why}", item.capture_id),
+            };
+            h.lock().unwrap().push(what);
+        }));
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while heard.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = stop_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+        srv.abort();
+        assert_eq!(
+            heard.lock().unwrap().as_slice(),
+            ["refused cap-413 the server refused the picture (the picture is too large)".to_string()]
         );
         assert!(image.exists(), "the picture is kept");
         assert!(!note_path_for(&image).exists(), "it is not sent again");

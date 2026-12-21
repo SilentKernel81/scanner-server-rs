@@ -1205,7 +1205,10 @@ impl CollectionDb {
                 return Err(DbError::NotFound);
             };
             let qty = match input.quantity_delta {
-                Some(d) => cur.quantity + d,
+                Some(d) => cur
+                    .quantity
+                    .checked_add(d)
+                    .ok_or_else(|| DbError::BadRequest("quantity out of range".into()))?,
                 None => input.quantity.unwrap_or(cur.quantity),
             };
             if qty <= 0 {

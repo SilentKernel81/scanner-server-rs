@@ -803,6 +803,13 @@ async fn a_failed_capture_stops_the_run_and_tells_the_page() {
         .await
         .unwrap();
     assert_eq!(st["auto_capture_enabled"], true, "{st}");
+    // Station reports status while auto-capture is on, then fails a capture before sending another status
+    ws.send(Message::Text(
+        "42/station,1[\"status\",{\"state\":{\"camera_type\":\"usb\",\"auto_capture_enabled\":true},\"detection\":{}}]".into(),
+    ))
+    .await
+    .unwrap();
+    let _st_ack = ws.next().await.unwrap().unwrap();
     let mut events = http.get(format!("{base}/api/events")).header("cookie", &ck).send().await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     ws.send(Message::Text("42/station,[\"capture_failed\",{\"error\":\"the disk is full\"}]".into()))
@@ -818,6 +825,18 @@ async fn a_failed_capture_stops_the_run_and_tells_the_page() {
         }
     }
     assert!(seen.contains("event: capture_stop") && seen.contains("the disk is full"), "page got: {seen}");
+    // Immediately on capture_stop (before the station sends another status), /api/stations must already report auto_capture_enabled: false
+    let list: Value = http
+        .get(format!("{base}/api/stations"))
+        .header("cookie", &ck)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let desk = list["stations"].as_array().unwrap().iter().find(|s| s["id"] == "desk").unwrap();
+    assert_eq!(desk["live_state"]["auto_capture_enabled"], false, "stale live_state: {desk}");
     // The station was told: auto-capture off (the last auto-capture command it got says false)
     let mut last_auto = None;
     while let Ok(Some(Ok(m))) = tokio::time::timeout(std::time::Duration::from_millis(500), ws.next()).await {
