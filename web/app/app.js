@@ -2612,11 +2612,41 @@ function playTone(kind) {
 // list restarted the stream each time). The old one is ended first; the same stream is kept.
 function endStream() {
   const img = $('video-box').querySelector('img');
-  if (img) img.src = '';
+  if (img) { img.src = ''; img.dataset.station = ''; }
 }
 function stopStream() { endStream(); $('video-box').innerHTML = '<span class="muted">Stream paused</span>'; }
 
+// The preview keeps the station's camera decoding, finding the card and encoding about 10 pictures a
+// second (some 40% of a core): it runs only while someone can see it - not while the page is hidden
+// (another tab, minimized), nor after 5 minutes without a touch of the mouse or keyboard while
+// auto-capture is off (a click on the picture brings it back)
+const PREVIEW_IDLE_MS = 5 * 60 * 1000;
+let previewTouchedAt = Date.now();
+let previewIdlePaused = false;
+function previewPaused(why) {
+  endStream();
+  $('video-box').innerHTML = `<button type="button" class="ghost preview-resume" id="preview-resume">${why} &mdash; click to show it again</button>`;
+  $('preview-resume').onclick = () => { previewIdlePaused = false; previewTouchedAt = Date.now(); startStream(S.activeStationId); };
+}
+['pointermove', 'pointerdown', 'keydown', 'wheel'].forEach((t) => document.addEventListener(t, () => { previewTouchedAt = Date.now(); }, { passive: true, capture: true }));
+setInterval(() => {
+  if (S.activeTab !== 'scanner' || S.autoCapture || previewIdlePaused || document.hidden) return;
+  if (!$('video-box').querySelector('img')) return;
+  if (Date.now() - previewTouchedAt >= PREVIEW_IDLE_MS) {
+    previewIdlePaused = true;
+    previewPaused('Preview paused after 5 minutes untouched, to spare the computer');
+  }
+}, 15000);
+document.addEventListener('visibilitychange', () => {
+  if (S.activeTab !== 'scanner') return;
+  if (document.hidden) endStream();
+  else if (!previewIdlePaused) { previewTouchedAt = Date.now(); startStream(S.activeStationId); }
+});
+
 function startStream(id) {
+  if (document.hidden) { endStream(); return; }
+  if (previewIdlePaused && !S.autoCapture && id) { previewPaused('Preview paused after 5 minutes untouched, to spare the computer'); return; }
+  previewIdlePaused = false;
   if (!id) { endStream(); $('video-box').innerHTML = '<span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span>'; return; }
   const st = S.stations.find((s) => s.id === id);
   if (!st || !st.connected) {
@@ -2804,6 +2834,7 @@ $('btn-autocap').onclick = async () => {
     $('btn-autocap').textContent = `Auto-Capture: ${S.autoCapture ? 'On' : 'Off'}`;
     $('btn-autocap').classList.toggle('primary', S.autoCapture);
     if (S.autoCapture) hideScanAlert();
+    if (S.autoCapture && previewIdlePaused) startStream(S.activeStationId);
   } catch (e) { S.autoCapture = !S.autoCapture; toast(e.message, true); }
 };
 $('btn-rotate').onclick = async () => {

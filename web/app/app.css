@@ -1038,3 +1038,4 @@ img.expandable { cursor: zoom-in; }
 /* A deck card on its way out (count 0, the server asked) */
 .deck-row.removing, .stack-card.removing { opacity: 0.4; text-decoration: line-through; }
 .deck-grid > .skeleton { grid-column: 1 / -1; }
+.video-box .preview-resume { white-space: normal; max-width: 26rem; color: var(--muted); }
