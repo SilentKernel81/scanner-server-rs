@@ -321,8 +321,8 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 }
 .qty-stepper { display: inline-flex; align-items: center; gap: 0.25rem; }
 .qty-stepper button { position: relative; width: 26px; height: 26px; padding: 0; font-size: 0.95rem; border-radius: 6px; }
-/* A larger place to hit than the button shows (Fitts): 6px more on every side */
-.qty-stepper button::after { content: ''; position: absolute; inset: -6px -4px; }
+/* A larger place to hit than the button shows (Fitts), never into the next row's */
+.qty-stepper button::after { content: ''; position: absolute; inset: -3px -4px; }
 .qty-stepper span { min-width: 20px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 

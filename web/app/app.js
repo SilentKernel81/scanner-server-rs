@@ -96,7 +96,10 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape' || ev.defaultPrevented || $('pic-lightbox')) return;
   const bg = $('modal-bg');
   if (!bg || bg.style.pointerEvents === 'none') return;
-  const btn = bg.querySelector('#m-close');
+  // In a text box with something typed (a pasted list, a search): the first Esc only leaves it
+  const t = document.activeElement;
+  if (t && bg.contains(t) && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.value && !['checkbox', 'radio', 'button'].includes(t.type)))) { t.blur(); return; }
+  const btn = bg.querySelector('#m-close, #sale-close');
   if (btn) { ev.preventDefault(); btn.click(); }
 });
 // A thumbnail that opens large on a click (and shows its picture on hover)
@@ -914,6 +917,9 @@ function stepQty(it, delta) {
     queueUndoDelete([it]);
     return;
   }
+  // The count the server has: what a refused click goes back to (clicks waiting don't change it)
+  if (!it._qtyWaiting) it._qtyServer = before;
+  it._qtyWaiting = (it._qtyWaiting || 0) + 1;
   it.quantity = next;
   const row = document.querySelector(`#col-content tr[data-item="${CSS.escape(itemKey(it))}"]`);
   const n = row && row.querySelector('.qty-stepper span');
@@ -922,11 +928,15 @@ function stepQty(it, delta) {
   qtyQueue = qtyQueue.then(async () => {
     try {
       const res = await api('/api/collection/' + it.id, { method: 'PATCH', body: JSON.stringify({ quantity: next }) });
+      it._qtyWaiting -= 1;
+      it._qtyServer = res.item ? res.item.quantity : next;
       if (seq !== it._qtySeq) return; // a later click is on its way
       Object.assign(it, res.item);
     } catch (e) {
+      it._qtyWaiting -= 1;
       toast(e.message, true);
-      it.quantity = before;
+      it.quantity = it._qtyServer;
+      if (seq !== it._qtySeq) return;
     }
     rebuildFilterDropdowns();
     applyFiltersAndRender();
@@ -5073,7 +5083,7 @@ async function loadTrades() {
   } catch (e) {
     toast(e.message, true);
     // A list never loaded: why, instead of its outline
-    for (const id of ['trades-open-list', 'trades-history-list']) if ($(id) && $(id).querySelector('.skeleton')) $(id).innerHTML = `<div class="empty-state">Could not load: ${esc(e.message)}</div>`;
+    for (const id of ['trades-open-list', 'trades-history-list', 'buy-list']) if ($(id) && $(id).querySelector('.skeleton')) $(id).innerHTML = `<div class="empty-state">Could not load: ${esc(e.message)}</div>`;
   }
 }
 
