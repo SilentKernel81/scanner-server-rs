@@ -268,8 +268,15 @@ pub async fn import_collection(
     auth: AuthUser,
     Json(req): Json<ImportCsvReq>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let cdb = CollectionDb::open(&auth.store.collection_db())?;
-    let imported = cdb.import_csv(&req.csv, &st.cards_db)?;
+    // Thousands of card lookups and writes: on a blocking thread, not the one serving requests
+    let path = auth.store.collection_db();
+    let cards = st.cards_db.clone();
+    let imported = tokio::task::spawn_blocking(move || -> Result<usize, ApiError> {
+        let cdb = CollectionDb::open(&path)?;
+        Ok(cdb.import_csv(&req.csv, &cards)?)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("The import stopped: {e}")))??;
     Ok(Json(json!({ "success": true, "imported": imported })))
 }
 
