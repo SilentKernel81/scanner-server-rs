@@ -102,9 +102,16 @@ impl ObjectDetector {
         }
     }
 
-    pub fn detect(&self, rgb: &ImgRgb, previous: Option<[Point; 4]>) -> Option<Detection> {
+    /// `outline_when_sure`: also the outline search (the network's fallback, about 13 ms a frame)
+    /// when the network is sure there is no card. The live preview alone leaves it out: a
+    /// scanning run and a capture always look both ways.
+    pub fn detect_with(&self, rgb: &ImgRgb, previous: Option<[Point; 4]>, outline_when_sure: bool) -> Option<Detection> {
         if let Some(ref net) = self.neural {
-            if let Some((corners, score)) = net.find(rgb, previous) {
+            let found = net.find(rgb, previous);
+            if !outline_when_sure && found.is_some_and(|(_, score)| score < crate::corner_net::STAGE1_SKIP_REFINE) {
+                return None;
+            }
+            if let Some((corners, score)) = found {
                 if let Some(ordered) = self.plausible_neural(corners, score, rgb) {
                     return Some(Detection {
                         bbox: bbox_from_corners(&ordered, rgb.w, rgb.h),
@@ -298,7 +305,9 @@ mod capture_refine_tests {
             Point::new((x0 + w) as f32, (y0 + h) as f32),
             Point::new(x0 as f32, (y0 + h) as f32),
         ];
-        let found = det.detect(&full, None).expect("the made-up card is found");
+        let found = det.detect_with(&full, None, true).expect("the made-up card is found");
+        // A card the network sees is found by the preview's search too (no outline needed)
+        assert!(det.detect_with(&full, None, false).is_some(), "the preview finds the card");
         assert!(worst_error(&found.corners, &truth) < 12.0, "found {:?}", found.corners);
 
         // Tracked corners a little off the network's own answer (half resolution's error): measured

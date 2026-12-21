@@ -42,6 +42,8 @@ pub struct ScannerState {
     pub capture_pending: bool,
     /// A Capture clicked on the server's page is being taken (another click meanwhile is refused)
     pub manual_capture_running: bool,
+    /// The last frame's card search ran on it (false: the one before's was reused, preview only)
+    pub detection_fresh: bool,
     pub require_drop_signal: bool,
     pub enable_detection: bool,
     pub debug_trace_enabled: bool,
@@ -135,6 +137,7 @@ impl SharedScanner {
             card_under_review: false,
             capture_pending: false,
             manual_capture_running: false,
+            detection_fresh: true,
             require_drop_signal: false,
             enable_detection: true,
             debug_trace_enabled: false,
@@ -267,6 +270,23 @@ impl SharedScanner {
 
     pub fn capture_now(&self) -> Option<(u64, CapturedCard)> {
         self.wake_for_frame(500, 2.0);
+        // The card's corners from a frame searched for it: after a preview-only frame that reused
+        // the one before's, the next (searched: a capture is running) is waited for, 300 ms at most
+        let waited_from = {
+            let st = self.state.lock().unwrap();
+            (!st.detection_fresh).then_some(st.frame_id)
+        };
+        if let Some(from) = waited_from {
+            let until = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < until {
+                let st = self.state.lock().unwrap();
+                if st.frame_id > from && st.detection_fresh {
+                    break;
+                }
+                drop(st);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         let (num, frame_opt, raw_mjpg, half_res, rotation, det_opt, fixed_active, fixed_area, trace) = {
             let mut st = self.state.lock().unwrap();
             st.capture_number += 1;
@@ -701,7 +721,7 @@ impl SharedScanner {
 
             let (rotation, enable_det, preview_wanted, debug_on, stable_now, capture_asked) = {
                 let st = self.state.lock().unwrap();
-                (st.rotation, st.enable_detection, st.preview_wanted, st.debug_trace_enabled, st.stable_frames, st.capture_pending)
+                (st.rotation, st.enable_detection, st.preview_wanted, st.debug_trace_enabled, st.stable_frames, st.capture_pending || st.manual_capture_running)
             };
 
             let cropped = apply_crop(&whole, self.cfg.crop);
@@ -729,14 +749,16 @@ impl SharedScanner {
             }
 
             let preview_only = !auto_cap_on && !capture_asked && !debug_on;
+            let mut reused = false;
             let det = if !enable_det {
                 None
             } else if preview_only && !search_skipped {
                 search_skipped = true;
+                reused = true;
                 last_det.clone()
             } else {
                 search_skipped = false;
-                detector.detect(&frame, prev_corners)
+                detector.detect_with(&frame, prev_corners, !preview_only)
             };
             last_det = det.clone();
             prev_corners = det.as_ref().map(|d| d.corners);
@@ -783,6 +805,7 @@ impl SharedScanner {
             {
                 let mut st = self.state.lock().unwrap();
                 st.frame_id += 1;
+                st.detection_fresh = !reused;
                 let fid = st.frame_id;
                 st.half_res = use_half;
                 st.latest_raw_mjpg = if cam.is_mjpg { Some(raw) } else { None };

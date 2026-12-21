@@ -13,7 +13,8 @@ const ZOOM_OUT: f64 = 1.45;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
-const STAGE1_SKIP_REFINE: f32 = 0.02;
+/// Below this the network is sure there is no card in the picture
+pub const STAGE1_SKIP_REFINE: f32 = 0.02;
 const RETRY_SCORE: f32 = 0.5;
 
 pub struct CornerNet {
