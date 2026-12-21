@@ -146,6 +146,7 @@ impl Recommendations {
         conn.busy_timeout(Duration::from_secs(10))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS web_cache (
                  url TEXT PRIMARY KEY, fetched_at REAL NOT NULL, size INTEGER NOT NULL, body BLOB NOT NULL);
              CREATE INDEX IF NOT EXISTS idx_web_cache_age ON web_cache(fetched_at);",

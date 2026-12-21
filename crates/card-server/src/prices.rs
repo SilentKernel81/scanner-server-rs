@@ -153,6 +153,7 @@ impl ShopPricesDb {
         let conn = Connection::open(&self.path).map_err(|e| e.to_string())?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 5000;
              CREATE TABLE IF NOT EXISTS shop_prices (
                  id TEXT PRIMARY KEY,
