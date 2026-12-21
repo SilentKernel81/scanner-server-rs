@@ -60,10 +60,32 @@ server (and a test station where a capture is needed), then installed.
 1 → 3 → 2 → 4 → 5. Steps 1 and 3 change how a dropper run feels and are small. Step 2 is the biggest
 change to a page you use. Steps 4 and 5 build on the CSS that 1 and 3 add.
 
-## Later: the whole project
-The user meant these techniques for the whole project, not only scanning. After steps 2, 4 and 5, go
-over every tab (Collection, Decks, Trades, Sharing & Stations, Settings, the share pages) for the
-same five, and for the four below where they fit.
+## The whole project (started 2026-12-21)
+The same five over every other tab. One commit per item, each tested in headless Chromium against a
+temp server with a collection and decks imported (never `~/.card-scanner` or the house server).
+
+- **A. The card window grows out of the card (5), Collection and share pages.** A click on a grid tile,
+  a list row or a Statistics tile opens the card window with its picture grown out of that
+  card's picture, and shrunk back into it on close (looked up again by id: after an edit the list
+  is drawn again; no movement when it is gone). The window fades in around it. Both windows (paper
+  and Arena) and every way to close (Close, the backdrop, Esc - new for every window, after a save or
+  a delete). The share page loads only app.css: its own small copy of the helper.
+- **B. Decks: Visual Stacks (2, 5).** A click on a card no longer asks to remove a copy: it shows
+  the card large, grown from it; − and + on the card's badge change the count.
+- **C. Answer at once (1).** The + / − in a deck's list and in the Collection's list show the new
+  count at once, the server after (put back, with the reason, if it refuses). The outline of a
+  list while it loads the first time - the deck gallery, Open Trades, History, Buy List, Others'
+  collections, Find Spare Cards - never on a refresh after an edit. The slow lookups on other sites
+  (Suggestions, Popular Decks, What Can I Build?) show the outline with what they are asking.
+- **D. Pulse (3).** A deck's row whose count changed, a collection row or tile after an edit in the card
+  window; the Trades badges (Open, History, Buy List) and the bulk bar's count pulse when they change.
+  The control clicked already pulses on success everywhere (step 3).
+- **E. Targets and focus (2, 4).** The deck list's − / + and the Collection's pager get larger hit
+  areas; the bulk bar (already sticky) is the one place to act while cards are selected: the list
+  under it unchanged.
+
+Sharing & Stations and Admin are forms: the click pulse (step 3) and Esc for their windows (A) are
+enough there.
 
 ## Not in this plan
 Hick's law (folding filters), icon crossfades, mask reveals, rubber band (see the conversation of
