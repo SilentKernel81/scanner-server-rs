@@ -429,6 +429,10 @@ impl SharedScanner {
         let mut last_preview_encoded: Option<Instant> = None;
         let mut was_idle = false;
         let mut prev_corners: Option<[Point; 4]> = None;
+        // Only the preview (no scanning, no capture asked): the card is searched every other frame
+        // and the last result reused between (the search is half of a frame's cost)
+        let mut last_det: Option<crate::detector::Detection> = None;
+        let mut search_skipped = false;
         let mut prev_auto = false;
         let mut last_why: Option<Instant> = None;
         let mut trace = DebugTrace::new(&self.cfg.data_dir);
@@ -655,6 +659,9 @@ impl SharedScanner {
             if was_idle {
                 tracing::info!("Camera waking up (auto_capture={auto_cap_on})");
                 was_idle = false;
+                // Nothing kept from before: the first frame is searched
+                last_det = None;
+                search_skipped = true;
             }
 
             let raw = match cam.next_raw() {
@@ -692,9 +699,9 @@ impl SharedScanner {
                 decoded
             };
 
-            let (rotation, enable_det, preview_wanted, debug_on, stable_now) = {
+            let (rotation, enable_det, preview_wanted, debug_on, stable_now, capture_asked) = {
                 let st = self.state.lock().unwrap();
-                (st.rotation, st.enable_detection, st.preview_wanted, st.debug_trace_enabled, st.stable_frames)
+                (st.rotation, st.enable_detection, st.preview_wanted, st.debug_trace_enabled, st.stable_frames, st.capture_pending)
             };
 
             let cropped = apply_crop(&whole, self.cfg.crop);
@@ -721,11 +728,17 @@ impl SharedScanner {
                 trace_on = false;
             }
 
-            let det = if enable_det {
-                detector.detect(&frame, prev_corners)
-            } else {
+            let preview_only = !auto_cap_on && !capture_asked && !debug_on;
+            let det = if !enable_det {
                 None
+            } else if preview_only && !search_skipped {
+                search_skipped = true;
+                last_det.clone()
+            } else {
+                search_skipped = false;
+                detector.detect(&frame, prev_corners)
             };
+            last_det = det.clone();
             prev_corners = det.as_ref().map(|d| d.corners);
 
             // Compute sharpness on card ROI only (avoids whole-frame grayscale conversion)
