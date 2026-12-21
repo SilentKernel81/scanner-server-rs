@@ -128,7 +128,8 @@ fn query_focus_range(dev: &Device) -> Option<(i64, i64)> {
 pub fn decode_frame(raw: &[u8], w: u32, h: u32, is_mjpg: bool) -> Option<ImgRgb> {
     if is_mjpg {
         let img = image::load_from_memory_with_format(raw, image::ImageFormat::Jpeg).ok()?;
-        let rgb = img.to_rgb8();
+        // Taken, not copied: an 11 MB second buffer a frame (to_rgb8 converted it pixel by pixel)
+        let rgb = img.into_rgb8();
         Some(ImgRgb::from_raw(
             rgb.width() as usize,
             rgb.height() as usize,
