@@ -703,3 +703,48 @@ async fn an_old_connection_closing_leaves_the_reconnected_station_online() {
     assert_eq!(connected().await, Some(false), "its own connection closing: offline");
     srv.abort();
 }
+
+/// A page that fell behind (more events than its queue holds) is told to resync, not left
+/// missing them
+#[tokio::test]
+async fn a_page_that_missed_events_is_told_to_resync() {
+    let dir = temp_data_dir("card-server-resync");
+    seed_cards_db(&dir.join("cards_database.db"));
+    let state = AppState::open(&dir).unwrap();
+    let app = build_router(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let srv = tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await
+            .unwrap();
+    });
+    let http = reqwest::Client::new();
+    let boot = http
+        .post(format!("{base}/api/auth/bootstrap"))
+        .json(&json!({ "username": "admin", "password": "admin-password-1" }))
+        .send()
+        .await
+        .unwrap();
+    let ck = boot.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let me: Value = http.get(format!("{base}/api/auth/status")).header("cookie", &ck).send().await.unwrap().json().await.unwrap();
+    let uid = me["user"]["id"].as_str().expect("user id").to_string();
+    let mut resp = http.get(format!("{base}/api/events")).header("cookie", &ck).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // More than the page's queue (64) before it reads any
+    for i in 0..200 {
+        state.event_hub.emit_to_user(&uid, "tray_changed", json!({ "n": i }));
+    }
+    let mut seen = String::new();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < until && !seen.contains("event: resync") {
+        match tokio::time::timeout(std::time::Duration::from_secs(1), resp.chunk()).await {
+            Ok(Ok(Some(c))) => seen.push_str(&String::from_utf8_lossy(&c)),
+            _ => break,
+        }
+    }
+    assert!(seen.contains("event: resync"), "no resync in: {}", &seen[..seen.len().min(300)]);
+    srv.abort();
+}

@@ -4161,6 +4161,14 @@ function connectEvents() {
     }
     opened = true;
   };
+  // The server dropped events for this page (it fell behind): everything they could have changed
+  // is loaded again
+  S.sse.addEventListener('resync', () => {
+    loadStations();
+    loadScanState();
+    loadScanTelemetry();
+    if (typeof refreshScannedNotice === 'function') refreshScannedNotice();
+  });
   S.sse.addEventListener('capture_received', (m) => {
     try {
       const ev = JSON.parse(m.data);
