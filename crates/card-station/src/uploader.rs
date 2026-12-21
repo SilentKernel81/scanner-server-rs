@@ -276,9 +276,11 @@ impl Uploader {
         n
     }
 
-    pub async fn run_loop<F>(self, mut shutdown: tokio::sync::watch::Receiver<bool>, on_accepted: F)
+    /// Sends the queue; `on_answer` hears of each capture the server took (with the status it
+    /// gave) or refused for good (with why)
+    pub async fn run_loop<F>(self, mut shutdown: tokio::sync::watch::Receiver<bool>, on_answer: F)
     where
-        F: Fn(&UploadItem, Option<&str>) + Send + Sync + 'static,
+        F: Fn(&UploadItem, UploadAnswer<'_>) + Send + Sync + 'static,
     {
         loop {
             if *shutdown.borrow() {
@@ -308,11 +310,12 @@ impl Uploader {
                 match self.send_once(&item).await {
                     UploadVerdict::Accepted(status) => {
                         Self::remove_capture(&item, false);
-                        on_accepted(&item, status.as_deref());
+                        on_answer(&item, UploadAnswer::Accepted(status.as_deref()));
                         break;
                     }
-                    UploadVerdict::Refused => {
+                    UploadVerdict::Refused(why) => {
                         Self::remove_capture(&item, true);
+                        on_answer(&item, UploadAnswer::Refused(&why));
                         break;
                     }
                     UploadVerdict::Retry(odd) => {
@@ -343,7 +346,7 @@ impl Uploader {
             Ok(b) => b,
             Err(_) => {
                 tracing::error!("{} is gone - nothing to send", item.image.display());
-                return UploadVerdict::Refused;
+                return UploadVerdict::Refused("its picture is gone from the station".into());
             }
         };
         let fname = item.image.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -403,15 +406,88 @@ impl Uploader {
             && body.as_ref().and_then(|b| b.get("success")).and_then(|s| s.as_bool()) == Some(false)
         {
             tracing::error!("Server refused {fname} ({status_code}): {:?}", body);
-            return UploadVerdict::Refused;
+            let why = body
+                .as_ref()
+                .and_then(|b| b.get("error").or_else(|| b.get("message")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("no reason given")
+                .chars()
+                .take(160)
+                .collect::<String>();
+            return UploadVerdict::Refused(format!("the server refused the picture ({why})"));
         }
         tracing::warn!("Unexpected answer {status_code} for {fname} - retrying");
         UploadVerdict::Retry(true)
     }
 }
 
+/// What became of a capture sent to the server
+pub enum UploadAnswer<'a> {
+    /// Taken, with the status the server gave it (card_back, ...)
+    Accepted(Option<&'a str>),
+    /// Refused for good, with why: it is not sent again (its pictures are kept on the station)
+    Refused(&'a str),
+}
+
 enum UploadVerdict {
     Accepted(Option<String>),
-    Refused,
+    Refused(String),
     Retry(bool),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// A capture the server refuses for good is reported with the server's reason (the run it
+    /// belongs to ends on it), not dropped in silence; its pictures stay on the station
+    #[tokio::test]
+    async fn a_refused_capture_is_reported_with_the_reason() {
+        let app = axum::Router::new().route(
+            "/api/stations/{id}/captures",
+            axum::routing::post(|| async {
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"success": false, "error": "not a picture"})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = std::env::temp_dir().join(format!("card-station-refused-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("card_1_1.jpg");
+        fs::write(&image, b"\xff\xd8 not really a picture").unwrap();
+        let up = Uploader::new(dir.clone(), format!("http://{addr}"), "desk".into(), "Desk".into(), String::new(), reqwest::Client::new());
+        up.enqueue(image.clone(), "review", true, "cap-1".into(), Some(7), None);
+
+        let heard: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let h = heard.clone();
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let run = tokio::spawn(up.clone().run_loop(stop_rx, move |item, answer| {
+            let what = match answer {
+                UploadAnswer::Accepted(_) => "accepted".to_string(),
+                UploadAnswer::Refused(why) => format!("refused {} {why}", item.capture_id),
+            };
+            h.lock().unwrap().push(what);
+        }));
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while heard.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = stop_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+        srv.abort();
+        assert_eq!(
+            heard.lock().unwrap().as_slice(),
+            ["refused cap-1 the server refused the picture (not a picture)".to_string()]
+        );
+        assert!(image.exists(), "the picture is kept");
+        assert!(!note_path_for(&image).exists(), "it is not sent again");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

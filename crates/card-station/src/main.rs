@@ -273,7 +273,21 @@ async fn main() {
                 let rx = run_stop_rx.clone();
                 let handle = tokio::runtime::Handle::current();
                 tasks.push(tokio::spawn(async move {
-                    up.run_loop(rx, move |item, status| {
+                    up.run_loop(rx, move |item, answer| {
+                        let status = match answer {
+                            uploader::UploadAnswer::Accepted(status) => status,
+                            uploader::UploadAnswer::Refused(why) => {
+                                // The run's card: it ends here, as a capture that failed does (in
+                                // review mode it waited for the review of a card the server never
+                                // took; a run with the dropper waited for the next card)
+                                let current = item.release_session == Some(lnk.current_session());
+                                let under_review = item.mode == "review" && sc.state.lock().unwrap().card_under_review;
+                                if current || under_review {
+                                    lnk.capture_failed(&sc, why);
+                                }
+                                return;
+                            }
+                        };
                         let Some(sess) = item.release_session else { return };
                         if status == Some("card_back") {
                             tracing::info!("Card back seen - stopping dropper feed");
