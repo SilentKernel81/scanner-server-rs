@@ -735,3 +735,21 @@ async fn the_review_workspace_adds_several_finishes_and_undoes_an_approval() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["count"], 1);
 }
+
+/// The page's − / + send a change, not a count: a copy added meanwhile (a scan, another tab) stays
+#[tokio::test]
+async fn a_quantity_change_adds_to_what_the_entry_has_now() {
+    let s = Server::start("p8-delta").await;
+    let (entry, _batch, _numbers) = s.two_scanned_bolts().await;
+    // Another tab sets 5; this page, which still shows 2, clicks + : 6, not 3
+    let (st, _) = s.send(Method::PATCH, &format!("/api/collection/{entry}"), json!({"quantity": 5})).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, v) = s.send(Method::PATCH, &format!("/api/collection/{entry}"), json!({"quantity_delta": 1})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["item"]["quantity"], 6);
+    let (_, v) = s.send(Method::PATCH, &format!("/api/collection/{entry}"), json!({"quantity_delta": -2})).await;
+    assert_eq!(v["item"]["quantity"], 4);
+    // Never to 0 or below this way (a delete is its own action)
+    let (st, _) = s.send(Method::PATCH, &format!("/api/collection/{entry}"), json!({"quantity_delta": -4})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}

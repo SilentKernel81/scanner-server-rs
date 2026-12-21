@@ -93,6 +93,10 @@ pub struct UpdateInventoryInput {
     /// How many of the entry's copies take the new condition / finish / location / printing
     /// (the rest stay as they are); none: all of them.
     pub split_quantity: Option<i64>,
+    /// Copies to add (or take away, negative) to what the entry has now - the page's − / +: a scan
+    /// or another tab changing the entry meanwhile is kept (an absolute `quantity` would undo it)
+    #[serde(default)]
+    pub quantity_delta: Option<i64>,
 }
 
 /// Where copies of an entry go: the key columns they take.
@@ -1200,7 +1204,10 @@ impl CollectionDb {
             let Some(cur) = self.get_inventory_item(id, cards_db)? else {
                 return Err(DbError::NotFound);
             };
-            let qty = input.quantity.unwrap_or(cur.quantity);
+            let qty = match input.quantity_delta {
+                Some(d) => cur.quantity + d,
+                None => input.quantity.unwrap_or(cur.quantity),
+            };
             if qty <= 0 {
                 return Err(DbError::BadRequest("quantity must be positive".into()));
             }

@@ -927,7 +927,7 @@ function stepQty(it, delta) {
   const seq = it._qtySeq = (it._qtySeq || 0) + 1;
   qtyQueue = qtyQueue.then(async () => {
     try {
-      const res = await api('/api/collection/' + it.id, { method: 'PATCH', body: JSON.stringify({ quantity: next }) });
+      const res = await api('/api/collection/' + it.id, { method: 'PATCH', body: JSON.stringify({ quantity_delta: delta }) });
       it._qtyWaiting -= 1;
       it._qtyServer = res.item ? res.item.quantity : next;
       if (seq !== it._qtySeq) return; // a later click is on its way
