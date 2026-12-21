@@ -439,7 +439,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/stations/{id}/captures",
-            post(routes::stations::upload_capture),
+            // A capture can carry the card (quality 95), the foil marker's crop and, with debug frames
+            // on, the whole camera frame: well over the 2 MB default, which refused it for good
+            post(routes::stations::upload_capture).layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route(
             "/api/stations/{id}/captures/{number}",

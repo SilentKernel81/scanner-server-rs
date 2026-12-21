@@ -640,3 +640,19 @@ async fn a_capture_added_to_the_collection_is_linked_to_its_entry() {
     assert_eq!(scans.len(), 2, "the approved review links its scan too: {scans:?}");
     assert_eq!(scans[0], review["capture_file"].as_str().unwrap(), "newest first");
 }
+
+/// A capture over the 2 MB default (the card at quality 95 with a debug frame) is taken, not refused
+#[tokio::test]
+async fn a_capture_over_two_megabytes_is_taken() {
+    let s = Server::start("cap-large").await;
+    let img = image::RgbImage::from_fn(1600, 2200, |x, y| {
+        let v = (x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503)).wrapping_mul(2246822519) >> 24;
+        image::Rgb([v as u8, (v >> 1) as u8, (v >> 2) as u8])
+    });
+    let mut jpg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 95).encode_image(&img).unwrap();
+    assert!(jpg.len() > 3 * 1024 * 1024, "the test picture is {} bytes", jpg.len());
+    let (st, a) = s.upload_taken("desk-1", "large-cap-1", &jpg, 1_797_800_000_000).await;
+    assert_eq!(st, StatusCode::OK, "{a}");
+    assert_ne!(a["success"], false, "{a}");
+}
