@@ -253,8 +253,16 @@ impl StationHub {
         );
     }
 
-    fn unregister(&self, station_id: &str) {
-        self.stations.lock().unwrap().remove(station_id);
+    /// The station's registration ends with its own connection only: a station that reconnected
+    /// before its old socket closed (Wi-Fi gone, the old one only noticed later) stays registered.
+    /// True when this connection was the station's.
+    fn unregister(&self, station_id: &str, tx: &mpsc::UnboundedSender<String>) -> bool {
+        let mut map = self.stations.lock().unwrap();
+        if map.get(station_id).is_some_and(|s| s.tx.same_channel(tx)) {
+            map.remove(station_id);
+            return true;
+        }
+        false
     }
 
     fn update_status(&self, station_id: &str, state: Value, detection: Value) -> bool {
@@ -332,16 +340,24 @@ async fn handle_station_socket(socket: WebSocket, st: AppState, peer_ip: Option<
     let mut awaiting_preview_bin = false;
     let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
     ping_interval.tick().await; // skip immediate first tick
+    // A station that stopped answering (gone without closing: Wi-Fi, a sleeping laptop) is let go
+    // after the ping interval and timeout it was told (25 + 20 s); it sends a status every 200 ms
+    let mut last_heard = std::time::Instant::now();
 
     loop {
         tokio::select! {
             _ = ping_interval.tick() => {
+                if last_heard.elapsed() > Duration::from_secs(45) {
+                    tracing::info!("Station socket silent for 45 s: closing it");
+                    break;
+                }
                 if out_tx.send("2".to_string()).is_err() {
                     break;
                 }
             }
             msg = ws_rx.next() => {
                 let Some(Ok(msg)) = msg else { break };
+                last_heard = std::time::Instant::now();
                 match msg {
                     Message::Close(_) => break,
                     Message::Binary(bin) => {
@@ -562,9 +578,12 @@ async fn handle_station_socket(socket: WebSocket, st: AppState, peer_ip: Option<
     }
 
     if let Some(station_id) = authed_station {
-        st.station_hub.unregister(&station_id);
-        tracing::info!("Station '{station_id}' disconnected");
-        tell_station_user(&st, &station_id, "station_offline", json!({ "station": station_id }));
+        if st.station_hub.unregister(&station_id, &out_tx) {
+            tracing::info!("Station '{station_id}' disconnected");
+            tell_station_user(&st, &station_id, "station_offline", json!({ "station": station_id }));
+        } else {
+            tracing::info!("Station '{station_id}': an old connection closed (it is connected again)");
+        }
     }
     // Drop out_tx so the writer task flushes any final message (e.g. 44/station auth error) cleanly
     drop(out_tx);

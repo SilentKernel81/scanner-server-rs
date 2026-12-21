@@ -633,3 +633,73 @@ async fn station_websocket_preview_commands_and_inprocess_ocr_capture() {
     worker.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A station that reconnected before its old connection closed (Wi-Fi gone, noticed later) stays
+/// connected when the old one finally closes: only its own connection ends a registration.
+#[tokio::test]
+async fn an_old_connection_closing_leaves_the_reconnected_station_online() {
+    let dir = temp_data_dir("card-server-reconnect");
+    seed_cards_db(&dir.join("cards_database.db"));
+    let state = AppState::open(&dir).unwrap();
+    let app = build_router(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let ws_url = format!("ws://{addr}/socket.io/?EIO=4&transport=websocket");
+    let srv = tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await
+            .unwrap();
+    });
+    let http = reqwest::Client::new();
+    let boot = http
+        .post(format!("{base}/api/auth/bootstrap"))
+        .json(&json!({ "username": "admin", "password": "admin-password-1" }))
+        .send()
+        .await
+        .unwrap();
+    let admin_ck = boot.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let tok: Value = http
+        .post(format!("{base}/api/station-tokens"))
+        .header("cookie", &admin_ck)
+        .json(&json!({ "label": "Box", "shared": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let raw = tok["token"].as_str().unwrap().to_string();
+    let connect = || async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+        let _open = ws.next().await.unwrap().unwrap();
+        ws.send(Message::Text(format!("40/station,{}", json!({"id": "box", "name": "Box", "token": raw})).into()))
+            .await
+            .unwrap();
+        let ok = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(ok.starts_with("40/station"), "got {ok}");
+        ws
+    };
+    let connected = || async {
+        let list: Value = http
+            .get(format!("{base}/api/stations"))
+            .header("cookie", &admin_ck)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        list["stations"].as_array().unwrap().iter().find(|s| s["id"] == "box").map(|s| s["connected"] == true)
+    };
+    let mut old = connect().await;
+    let _new = connect().await;
+    old.close(None).await.unwrap();
+    drop(old);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(connected().await, Some(true), "the old connection closing took the reconnected station offline");
+    drop(_new);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(connected().await, Some(false), "its own connection closing: offline");
+    srv.abort();
+}
