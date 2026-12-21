@@ -4167,7 +4167,7 @@ function connectEvents() {
     loadStations();
     loadScanState();
     loadScanTelemetry();
-    if (typeof refreshScannedNotice === 'function') refreshScannedNotice();
+    refreshScannedNotice();
   });
   S.sse.addEventListener('capture_received', (m) => {
     try {
@@ -4230,7 +4230,7 @@ function connectEvents() {
       const ev = JSON.parse(m.data);
       playTone('review');
       const why = ev.error ? ev.error.charAt(0).toUpperCase() + ev.error.slice(1) + '. ' : '';
-      showScanAlert('capture', 'Capture failed', `${why}Then turn Auto-Capture on.`,
+      showScanAlert('capture', 'Capture failed', `${why}This card was not saved: turn Auto-Capture on to scan it again.`,
         [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) }]);
       loadStations();
     } catch { /* ignore */ }

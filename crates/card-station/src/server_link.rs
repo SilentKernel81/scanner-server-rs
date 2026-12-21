@@ -103,6 +103,27 @@ impl ServerLink {
         self.emit("capture_failed", json!({ "error": why }));
     }
 
+    /// The server refused a capture for good: the run it belongs to ends as with a capture that
+    /// failed (in review mode it waited for the review of a card the server never took); any other
+    /// (taken by hand, or left from an earlier run) is only told
+    pub fn capture_refused(
+        &self,
+        scanner: &crate::scanner::SharedScanner,
+        capture_id: &str,
+        release_session: Option<u64>,
+        why: &str,
+    ) {
+        let waited_for = {
+            let st = scanner.state.lock().unwrap();
+            st.card_under_review && st.review_capture.as_deref() == Some(capture_id)
+        };
+        if waited_for || release_session == Some(self.current_session()) {
+            self.capture_failed(scanner, why);
+        } else {
+            self.send_log(&format!("A card was not saved: {why}"), "error");
+        }
+    }
+
     /// Releases the next card of a run; a failure turns auto-capture off (dropper_failed)
     pub async fn release_next(
         &self,

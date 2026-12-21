@@ -277,14 +277,7 @@ async fn main() {
                         let status = match answer {
                             uploader::UploadAnswer::Accepted(status) => status,
                             uploader::UploadAnswer::Refused(why) => {
-                                // The run's card: it ends here, as a capture that failed does (in
-                                // review mode it waited for the review of a card the server never
-                                // took; a run with the dropper waited for the next card)
-                                let current = item.release_session == Some(lnk.current_session());
-                                let under_review = item.mode == "review" && sc.state.lock().unwrap().card_under_review;
-                                if current || under_review {
-                                    lnk.capture_failed(&sc, why);
-                                }
+                                lnk.capture_refused(&sc, &item.capture_id, item.release_session, why);
                                 return;
                             }
                         };
@@ -326,6 +319,7 @@ async fn main() {
                             let fast = sc_cb.state.lock().unwrap().fast_scan_mode;
                             let cid = uuid::Uuid::new_v4().simple().to_string();
                             if !fast {
+                                sc_cb.state.lock().unwrap().review_capture = Some(cid.clone());
                                 lnk_cb.owe_drop(cid.clone(), session, dr_cb.enabled());
                             }
                             if let Some((num, cap)) = sc_cb.capture_now() {
@@ -462,6 +456,37 @@ mod tests {
             assert!(!st.auto_capture_enabled && !st.card_under_review && !st.capture_pending);
         }
         assert_ne!(link.current_session(), session, "the run's session ended");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A capture the server refused ends the run it belongs to, and no other: one left from
+    /// before (sent again after a restart) or taken by hand leaves the run going
+    #[test]
+    fn a_refused_capture_ends_only_its_own_run() {
+        let dir = std::env::temp_dir().join(format!("card-station-refusedrun-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sc = scanner::SharedScanner::new(config::load_runtime_config(&dir, &dir), "none".into());
+        let link = server_link::ServerLink::new();
+        let start = |review: Option<&str>| {
+            let mut st = sc.state.lock().unwrap();
+            st.auto_capture_enabled = true;
+            st.card_under_review = review.is_some();
+            st.review_capture = review.map(str::to_string);
+        };
+        let running = || sc.state.lock().unwrap().auto_capture_enabled;
+
+        start(Some("this-card"));
+        link.capture_refused(&sc, "an-old-card", None, "no");
+        assert!(running(), "another capture's refusal stopped the run");
+        link.capture_refused(&sc, "this-card", None, "no");
+        assert!(!running() && !sc.state.lock().unwrap().card_under_review);
+
+        start(None);
+        let session = link.current_session();
+        link.capture_refused(&sc, "fast-old", Some(session.wrapping_sub(1)), "no");
+        assert!(running(), "a capture of an earlier run stopped this one");
+        link.capture_refused(&sc, "fast", Some(session), "no");
+        assert!(!running());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -39,6 +39,8 @@ pub struct ScannerState {
     pub auto_capture_enabled: bool,
     pub fast_scan_mode: bool,
     pub card_under_review: bool,
+    /// The capture `card_under_review` waits for (its id)
+    pub review_capture: Option<String>,
     pub capture_pending: bool,
     /// A Capture clicked on the server's page is being taken (another click meanwhile is refused)
     pub manual_capture_running: bool,
@@ -135,6 +137,7 @@ impl SharedScanner {
             auto_capture_enabled: false,
             fast_scan_mode: true,
             card_under_review: false,
+            review_capture: None,
             capture_pending: false,
             manual_capture_running: false,
             detection_fresh: true,
