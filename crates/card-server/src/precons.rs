@@ -307,12 +307,12 @@ fn builtin_precons() -> Vec<PreconDeckDef> {
         },
         PreconDeckDef {
             id: "archetype-std-mono-red-aggro".into(),
-            name: "Mono-Red Aggro (Standard Core)".into(),
+            name: "Mono-Red Aggro (Standard Archetype Template)".into(),
             format: "standard".into(),
-            set_code: "STD".into(),
+            set_code: String::new(),
             release_date: "2025-01-01".into(),
             colors: "R".into(),
-            description: "Fast red prowess & burn core for Standard / Arena Ranked.".into(),
+            description: "Built-in starter archetype shell (fast red prowess & burn core).".into(),
             cards: vec![
                 c("Monastery Swiftspear", 4, "main"),
                 c("Heartfire Hero", 4, "main"),
@@ -329,12 +329,12 @@ fn builtin_precons() -> Vec<PreconDeckDef> {
         },
         PreconDeckDef {
             id: "archetype-pauper-burn".into(),
-            name: "Mono-Red Burn (Pauper)".into(),
+            name: "Mono-Red Burn (Pauper Archetype Template)".into(),
             format: "pauper".into(),
-            set_code: "PAU".into(),
+            set_code: String::new(),
             release_date: "2024-06-01".into(),
             colors: "R".into(),
-            description: "Classic Pauper red burn & pingers shell.".into(),
+            description: "Built-in starter archetype shell (classic Pauper red burn & pingers).".into(),
             cards: vec![
                 c("Lightning Bolt", 4, "main"),
                 c("Chain Lightning", 4, "main"),
@@ -351,12 +351,12 @@ fn builtin_precons() -> Vec<PreconDeckDef> {
         },
         PreconDeckDef {
             id: "archetype-modern-burn".into(),
-            name: "Boros Burn (Modern)".into(),
+            name: "Boros Burn (Modern Archetype Template)".into(),
             format: "modern".into(),
-            set_code: "MOD".into(),
+            set_code: String::new(),
             release_date: "2024-06-14".into(),
             colors: "WR".into(),
-            description: "Classic Modern Boros Burn with Lightning Bolt, Boros Charm, and Eidolon.".into(),
+            description: "Built-in starter archetype shell (Modern Boros Burn).".into(),
             cards: vec![
                 c("Goblin Guide", 4, "main"),
                 c("Monastery Swiftspear", 4, "main"),

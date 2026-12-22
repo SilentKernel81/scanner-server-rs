@@ -12,8 +12,14 @@ use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
+use card_cv::detector::{warp_card, ObjectDetector};
+use card_cv::geom::Point;
+use card_cv::img::ImgRgb;
+use image::codecs::jpeg::JpegEncoder;
+use image::{ColorType, ImageEncoder};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::io::Cursor;
 
 pub struct CaptureOutcome {
     pub status: &'static str,
@@ -716,6 +722,266 @@ pub async fn upload_manual_scan(
     ))
 }
 
+#[derive(Debug)]
+enum WebcamCrop {
+    Detected {
+        jpeg: Vec<u8>,
+        quad: [[f32; 2]; 4],
+        score: f32,
+    },
+    GuideFallback {
+        jpeg: Vec<u8>,
+    },
+    Clipped {
+        quad: [[f32; 2]; 4],
+    },
+    NoCard,
+}
+
+fn parse_guide_rect(raw: &str) -> Option<(f32, f32, f32, f32)> {
+    let parts: Vec<f32> = raw
+        .split(',')
+        .map(|s| s.trim().parse::<f32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if parts.len() != 4 || parts.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let (x0, y0, x1, y1) = (
+        parts[0].clamp(0.0, 1.0),
+        parts[1].clamp(0.0, 1.0),
+        parts[2].clamp(0.0, 1.0),
+        parts[3].clamp(0.0, 1.0),
+    );
+    if x1 - x0 < 0.08 || y1 - y0 < 0.08 {
+        return None;
+    }
+    Some((x0, y0, x1, y1))
+}
+
+fn encode_rgb_jpeg(rgb: &ImgRgb, quality: u8) -> Option<Vec<u8>> {
+    let mut buf = Cursor::new(Vec::with_capacity((rgb.w * rgb.h) / 4));
+    let enc = JpegEncoder::new_with_quality(&mut buf, quality);
+    enc.write_image(&rgb.data, rgb.w as u32, rgb.h as u32, ColorType::Rgb8.into())
+        .ok()?;
+    Some(buf.into_inner())
+}
+
+fn normalize_quad(corners: &[Point; 4], w: usize, h: usize) -> [[f32; 2]; 4] {
+    let fw = (w.max(1)) as f32;
+    let fh = (h.max(1)) as f32;
+    std::array::from_fn(|i| [corners[i].x / fw, corners[i].y / fh])
+}
+
+fn detect_and_warp_webcam(
+    detector: &ObjectDetector,
+    rgb: &ImgRgb,
+    guide: Option<(f32, f32, f32, f32)>,
+    auto_mode: bool,
+) -> WebcamCrop {
+    let mut best_det: Option<([Point; 4], f32, bool)> = None;
+
+    // 1. Search a generous padded ROI around the on-screen guide first so CornerNet sees the card
+    //    at a large, clean scale even on wide 16:9 laptop webcams.
+    if let Some((gx0, gy0, gx1, gy1)) = guide {
+        let gw = gx1 - gx0;
+        let gh = gy1 - gy0;
+        let pad_x = gw * 0.35;
+        let pad_y = gh * 0.35;
+        let rx0 = ((gx0 - pad_x).max(0.0) * rgb.w as f32).floor() as usize;
+        let ry0 = ((gy0 - pad_y).max(0.0) * rgb.h as f32).floor() as usize;
+        let rx1 = (((gx1 + pad_x).min(1.0) * rgb.w as f32).ceil() as usize).min(rgb.w);
+        let ry1 = (((gy1 + pad_y).min(1.0) * rgb.h as f32).ceil() as usize).min(rgb.h);
+        if rx1 > rx0 + 64 && ry1 > ry0 + 64 {
+            let roi = rgb.crop(rx0, ry0, rx1 - rx0, ry1 - ry0);
+            if let Some(det) = detector.detect_with(&roi, None, true) {
+                let translated: [Point; 4] = std::array::from_fn(|i| {
+                    Point::new(det.corners[i].x + rx0 as f32, det.corners[i].y + ry0 as f32)
+                });
+                // Re-check clipping against the FULL frame bounds (not just the padded ROI)
+                let pad_fx = rgb.w as f32 * 0.03;
+                let pad_fy = rgb.h as f32 * 0.03;
+                let clipped_full = !translated.iter().all(|p| {
+                    p.x >= -pad_fx
+                        && p.x <= rgb.w as f32 + pad_fx
+                        && p.y >= -pad_fy
+                        && p.y <= rgb.h as f32 + pad_fy
+                });
+                best_det = Some((translated, det.score, clipped_full));
+            }
+        }
+    }
+
+    // 2. If not cleanly found inside the guide ROI, fall back to a full-frame search.
+    if best_det.as_ref().is_none_or(|(_, _, clipped)| *clipped) {
+        if let Some(det) = detector.detect_with(rgb, None, true) {
+            if !det.clipped || best_det.is_none() {
+                best_det = Some((det.corners, det.score, det.clipped));
+            }
+        }
+    }
+
+    if let Some((corners, score, clipped)) = best_det {
+        let quad = normalize_quad(&corners, rgb.w, rgb.h);
+        if clipped {
+            return WebcamCrop::Clipped { quad };
+        }
+        if let Some(warped) = warp_card(rgb, corners) {
+            if warped.w >= 80 && warped.h >= 110 {
+                if let Some(jpeg) = encode_rgb_jpeg(&warped, 92) {
+                    return WebcamCrop::Detected { jpeg, quad, score };
+                }
+            }
+        }
+    }
+
+    // 3. Auto-scan strictly requires a detected unclipped card; manual capture can fall back to
+    //    cropping the guide rectangle (helpful when fingers occlude card corners).
+    if !auto_mode {
+        if let Some((gx0, gy0, gx1, gy1)) = guide {
+            let x0 = (gx0 * rgb.w as f32).floor() as usize;
+            let y0 = (gy0 * rgb.h as f32).floor() as usize;
+            let x1 = ((gx1 * rgb.w as f32).ceil() as usize).min(rgb.w);
+            let y1 = ((gy1 * rgb.h as f32).ceil() as usize).min(rgb.h);
+            if x1 > x0 + 80 && y1 > y0 + 110 {
+                let cropped = rgb.crop(x0, y0, x1 - x0, y1 - y0);
+                if let Some(jpeg) = encode_rgb_jpeg(&cropped, 92) {
+                    return WebcamCrop::GuideFallback { jpeg };
+                }
+            }
+        }
+    }
+
+    WebcamCrop::NoCard
+}
+
+/// Browser webcam frame capture (`POST /api/scan/webcam`).
+/// Runs server-side `CornerNet` + perspective dewarp before feeding into `ReadingEngine`.
+pub async fn upload_webcam_scan(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    mut multipart: Multipart,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut image_bytes: Option<Vec<u8>> = None;
+    let mut auto_mode = false;
+    let mut guide_raw: Option<String> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("Invalid webcam upload: {e}")))?
+    {
+        match field.name() {
+            Some("auto") => {
+                if let Ok(t) = field.text().await {
+                    let s = t.trim().to_ascii_lowercase();
+                    auto_mode = matches!(s.as_str(), "1" | "true" | "yes" | "on");
+                }
+            }
+            Some("guide") => {
+                if let Ok(t) = field.text().await {
+                    if !t.trim().is_empty() {
+                        guide_raw = Some(t);
+                    }
+                }
+            }
+            Some("image") => {
+                let data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("Read webcam image failed: {e}")))?;
+                if !data.is_empty() {
+                    image_bytes = Some(data.to_vec());
+                }
+            }
+            _ => {
+                if image_bytes.is_none() {
+                    if let Ok(data) = field.bytes().await {
+                        if !data.is_empty() {
+                            image_bytes = Some(data.to_vec());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let raw_bytes = image_bytes.ok_or_else(|| ApiError::bad_request("Missing image file"))?;
+    let guide = guide_raw.as_deref().and_then(parse_guide_rect);
+    let detector = st.card_detector.clone();
+
+    let crop_res = tokio::task::spawn_blocking(move || -> Result<WebcamCrop, String> {
+        let dyn_img = image::load_from_memory(&raw_bytes)
+            .map_err(|e| format!("Invalid webcam image: {e}"))?;
+        let rgb8 = dyn_img.into_rgb8();
+        let rgb = ImgRgb::from_raw(rgb8.width() as usize, rgb8.height() as usize, rgb8.into_raw());
+        Ok(detect_and_warp_webcam(&detector, &rgb, guide, auto_mode))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("webcam detect join error: {e}")))?
+    .map_err(ApiError::bad_request)?;
+
+    let (card_jpeg, detected, used_guide_crop, quad, detect_score) = match crop_res {
+        WebcamCrop::NoCard => {
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "status": "no_card",
+                    "detected": false,
+                    "message": "No card detected — hold the card upright inside the guide frame",
+                })),
+            ));
+        }
+        WebcamCrop::Clipped { quad } => {
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "status": "clipped",
+                    "detected": true,
+                    "quad": quad,
+                    "message": "Card edge cut off — center the whole card inside the guide frame",
+                })),
+            ));
+        }
+        WebcamCrop::Detected { jpeg, quad, score } => (jpeg, true, false, Some(quad), Some(score)),
+        WebcamCrop::GuideFallback { jpeg } => (jpeg, false, true, None, None),
+    };
+
+    let capture_id = format!("wc-{}", uuid::Uuid::new_v4().simple());
+    let out = process_capture_for_user(
+        &st,
+        &auth.user.id,
+        &auth.store,
+        "webcam",
+        capture_id,
+        "webcam",
+        card_jpeg,
+        None,
+    )
+    .await?;
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "success": true,
+            "status": out.status,
+            "detected": detected,
+            "used_guide_crop": used_guide_crop,
+            "quad": quad,
+            "detect_score": detect_score,
+            "capture_id": out.capture_id,
+            "file": out.file,
+            "identify": out.identify_json,
+            "added": out.added,
+            "tray_item": out.tray_item,
+            "review_item": out.review_item,
+            "tray_count": out.tray_count,
+            "review_count": out.review_count,
+        })),
+    ))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ToCollectionQuery {
     pub station_id: Option<String>,
@@ -1241,4 +1507,33 @@ pub async fn admin_reading_report(
         "health": st.reading.health(),
         "report": report,
     }))
+}
+
+#[cfg(test)]
+mod webcam_tests {
+    use super::*;
+
+    #[test]
+    fn parse_guide_rect_validates_bounds() {
+        assert_eq!(parse_guide_rect("0.3,0.1,0.7,0.9"), Some((0.3, 0.1, 0.7, 0.9)));
+        assert_eq!(parse_guide_rect("bad"), None);
+        assert_eq!(parse_guide_rect("0.5,0.1,0.51,0.9"), None); // too narrow
+        assert_eq!(parse_guide_rect("0.8,0.1,0.2,0.9"), None); // inverted
+    }
+
+    #[test]
+    fn blank_frame_returns_no_card_in_auto_and_fallback_in_manual() {
+        let det = ObjectDetector::new(false, None);
+        let blank = ImgRgb::new(640, 480);
+        let guide = Some((0.3, 0.1, 0.7, 0.9));
+
+        assert!(matches!(
+            detect_and_warp_webcam(&det, &blank, guide, true),
+            WebcamCrop::NoCard
+        ));
+        assert!(matches!(
+            detect_and_warp_webcam(&det, &blank, guide, false),
+            WebcamCrop::GuideFallback { .. }
+        ));
+    }
 }

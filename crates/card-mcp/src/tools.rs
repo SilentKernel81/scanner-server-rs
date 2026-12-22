@@ -648,6 +648,10 @@ pub async fn list_decks(api: &ScannerApi) -> Result<Vec<Value>, ApiError> {
             });
             if d.get("exact_set").and_then(Value::as_bool) == Some(true) {
                 obj["exact_set"] = json!(true);
+                obj["owned_in_other_printings"] = json!(d.get("owned_other_printings_count").and_then(Value::as_i64).unwrap_or(0));
+                if let Some(m_any) = d.get("missing_any_printing").and_then(Value::as_i64) {
+                    obj["missing_any_printing"] = json!(m_any);
+                }
             }
             obj
         })
@@ -679,6 +683,10 @@ async fn get_deck(api: &ScannerApi, query: &str, with_text: bool) -> Result<Valu
             "cmc": c["cmc"],
             "rarity": c["rarity"],
         });
+        let other_owned = c.get("owned_other_printings").and_then(Value::as_i64).unwrap_or(0);
+        if other_owned > 0 {
+            line["owned_in_other_printings"] = json!(other_owned);
+        }
         if !arena {
             line["price"] = c["price_usd"].clone();
         }
@@ -696,6 +704,18 @@ async fn get_deck(api: &ScannerApi, query: &str, with_text: bool) -> Result<Valu
         }
         boards.entry(board).or_default().push(line);
     }
+    let mut totals = json!({
+        "cards": deck["card_count"],
+        "owned": deck["owned_count"],
+        "missing": deck["missing_count"],
+        "total_value": if arena { Value::Null } else { det["total_value"].clone() },
+    });
+    if !arena && deck.get("exact_set").and_then(Value::as_bool) == Some(true) {
+        totals["owned_in_other_printings"] = json!(deck.get("owned_other_printings_count").and_then(Value::as_i64).unwrap_or(0));
+        if let Some(m_any) = deck.get("missing_any_printing").and_then(Value::as_i64) {
+            totals["missing_any_printing"] = json!(m_any);
+        }
+    }
     Ok(json!({
         "id": deck["id"],
         "name": deck["name"],
@@ -703,12 +723,7 @@ async fn get_deck(api: &ScannerApi, query: &str, with_text: bool) -> Result<Valu
         "kind": deck["kind"],
         "exact_set": deck["exact_set"],
         "notes": deck["notes"],
-        "totals": {
-            "cards": deck["card_count"],
-            "owned": deck["owned_count"],
-            "missing": deck["missing_count"],
-            "total_value": if arena { Value::Null } else { det["total_value"].clone() },
-        },
+        "totals": totals,
         "legality": det["legality"],
         "boards": boards,
     }))
@@ -771,18 +786,25 @@ async fn check_deck(api: &ScannerApi, query: &str) -> Result<Value, ApiError> {
     let det = load_deck_detail(api, query).await?;
     let deck = &det["deck"];
     let arena = deck.get("kind").and_then(Value::as_str) == Some("arena");
+    let mut totals = json!({
+        "cards": deck["card_count"],
+        "owned": deck["owned_count"],
+        "missing": deck["missing_count"],
+        "total_value": if arena { Value::Null } else { det["total_value"].clone() },
+    });
+    if !arena && deck.get("exact_set").and_then(Value::as_bool) == Some(true) {
+        totals["owned_in_other_printings"] = json!(deck.get("owned_other_printings_count").and_then(Value::as_i64).unwrap_or(0));
+        if let Some(m_any) = deck.get("missing_any_printing").and_then(Value::as_i64) {
+            totals["missing_any_printing"] = json!(m_any);
+        }
+    }
     Ok(json!({
         "name": deck["name"],
         "format": deck["format"],
         "kind": deck["kind"],
         "exact_set": deck["exact_set"],
         "legality": det["legality"],
-        "totals": {
-            "cards": deck["card_count"],
-            "owned": deck["owned_count"],
-            "missing": deck["missing_count"],
-            "total_value": if arena { Value::Null } else { det["total_value"].clone() },
-        },
+        "totals": totals,
     }))
 }
 
@@ -790,12 +812,15 @@ async fn missing_cards(api: &ScannerApi, query: &str) -> Result<Value, ApiError>
     let det = load_deck_detail(api, query).await?;
     let deck = &det["deck"];
     let arena = deck.get("kind").and_then(Value::as_str) == Some("arena");
+    let exact_set = !arena && deck.get("exact_set").and_then(Value::as_bool) == Some(true);
     let fmt = deck.get("format").and_then(Value::as_str).unwrap_or("");
     let is_cmd = COMMANDER_FORMATS.iter().any(|f| f.eq_ignore_ascii_case(fmt));
 
     let mut missing = Vec::new();
     let mut copies_missing = 0i64;
+    let mut copies_owned_other = 0i64;
     let mut cost_missing = 0.0f64;
+    let mut cost_excl_other = 0.0f64;
     let mut wc_needed: HashMap<String, i64> = HashMap::new();
 
     for c in det
@@ -811,7 +836,11 @@ async fn missing_cards(api: &ScannerApi, query: &str) -> Result<Value, ApiError>
         let owned = c.get("owned_quantity").and_then(Value::as_i64).unwrap_or(0);
         if qty > owned {
             let need = qty - owned;
+            let other = c.get("owned_other_printings").and_then(Value::as_i64).unwrap_or(0);
             copies_missing += need;
+            let covered_by_other = need.min(other);
+            copies_owned_other += covered_by_other;
+            let truly_unowned = (need - covered_by_other).max(0);
             let price = c.get("price_usd").and_then(Value::as_f64);
             let tl = c.get("type_line").and_then(Value::as_str).unwrap_or("");
             let rar = c
@@ -830,11 +859,16 @@ async fn missing_cards(api: &ScannerApi, query: &str) -> Result<Value, ApiError>
                 }));
             } else {
                 cost_missing += need as f64 * price.unwrap_or(0.0);
-                missing.push(json!({
+                cost_excl_other += truly_unowned as f64 * price.unwrap_or(0.0);
+                let mut row = json!({
                     "name": c["card_name"],
                     "missing": need,
                     "price_each": price,
-                }));
+                });
+                if other > 0 {
+                    row["owned_in_other_printings"] = json!(other);
+                }
+                missing.push(row);
             }
         }
     }
@@ -856,13 +890,20 @@ async fn missing_cards(api: &ScannerApi, query: &str) -> Result<Value, ApiError>
             "wildcards_have": wc_have,
         }))
     } else {
-        Ok(json!({
+        let mut out = json!({
             "deck": deck["name"],
             "kind": "paper",
             "missing_cards": missing,
             "copies_missing": copies_missing,
             "cost_of_the_missing": (cost_missing * 100.0).round() / 100.0,
-        }))
+        });
+        if exact_set {
+            out["exact_set"] = json!(true);
+            out["copies_owned_in_other_printings"] = json!(copies_owned_other);
+            out["copies_missing_any_printing"] = json!((copies_missing - copies_owned_other).max(0));
+            out["cost_excluding_other_printings"] = json!((cost_excl_other * 100.0).round() / 100.0);
+        }
+        Ok(out)
     }
 }
 
@@ -906,12 +947,169 @@ async fn what_can_i_build(
             })
         })
         .collect();
-    Ok(json!({
+    // Also fetch and score real official Wizards printed precons from MTGJSON when available
+    let mut pp_params = vec![
+        ("format", format.to_string()),
+        ("limit", limit.clamp(1, 50).to_string()),
+    ];
+    if !query.trim().is_empty() {
+        pp_params.push(("q", query.trim().to_string()));
+    }
+    let raw_precons: Vec<Value> = api
+        .get_query("/api/precons", &pp_params)
+        .await
+        .ok()
+        .and_then(|r| r.get("precons").and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+    let score_cap = raw_precons.len().min(8);
+    let mut printed_precons: Vec<Value> = Vec::with_capacity(raw_precons.len());
+    for (idx, p) in raw_precons.into_iter().enumerate() {
+        let file = p.get("file").and_then(Value::as_str).unwrap_or("");
+        let mut entry = json!({
+            "file": p["file"],
+            "name": p["name"],
+            "kind": p["kind"],
+            "format": p["format"],
+            "set": p["set"],
+            "released": p["released"],
+        });
+        if idx < score_cap && !file.is_empty() {
+            let path = format!("/api/precons/{}", urlencoding_segment(file));
+            if let Ok(detail) = api.get_query(&path, &[("kind", kind.to_string())]).await {
+                entry["total_cards"] = detail["total"].clone();
+                entry["owned_cards"] = detail["owned"].clone();
+                entry["missing_cards"] = detail["missing"].clone();
+                entry["owned_percent"] = detail["owned_percent"].clone();
+                if kind == "arena" {
+                    entry["missing_wildcards"] = detail["missing_wildcards"].clone();
+                } else {
+                    entry["missing_value_usd"] = detail["missing_value_usd"].clone();
+                }
+            }
+        }
+        printed_precons.push(entry);
+    }
+    printed_precons.sort_by(|a, b| {
+        let pa = a.get("owned_percent").and_then(Value::as_f64).unwrap_or(-1.0);
+        let pb = b.get("owned_percent").and_then(Value::as_f64).unwrap_or(-1.0);
+        pb.total_cmp(&pa)
+    });
+
+    let mut out = json!({
         "kind": "precons",
         "collection": kind,
+        "source": "builtin_templates",
+        "note": "Entries in 'best' are built-in offline starter templates; 'printed_precons' lists official Wizards preconstructed decks from MTGJSON (top results scored against your collection).",
         "count": compact.len(),
         "best": compact,
-    }))
+    });
+    if !printed_precons.is_empty() {
+        out["printed_precons"] = Value::Array(printed_precons);
+    }
+    Ok(out)
+}
+
+fn urlencoding_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn rarity_rank(raw: &str) -> u8 {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "common" => 0,
+        "uncommon" => 1,
+        "rare" => 2,
+        "mythic" => 3,
+        _ => 4,
+    }
+}
+
+fn has_game(card: &Value, game: &str) -> bool {
+    card.get("games")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|g| g.as_str().is_some_and(|s| s.eq_ignore_ascii_case(game))))
+}
+
+/// Pick the most accurate printing for rarity/metadata lookups:
+/// - Arena: prefer printings available on Arena with the LOWEST rarity (Arena wildcard crafting cost),
+///   breaking ties toward an owned printing and then newest release.
+/// - Paper: prefer a printing matching the user's owned copy, else paper printings with the lowest
+///   standard rarity (avoiding rare promo reprints overriding a common/uncommon card's rarity).
+fn pick_representative_printing(
+    cards: &[Value],
+    key: &str,
+    owned_entries: &[Value],
+    is_arena: bool,
+) -> Option<Value> {
+    let exact: Vec<&Value> = cards
+        .iter()
+        .filter(|c| front_name(c.get("name").and_then(Value::as_str).unwrap_or("")) == key)
+        .collect();
+    if exact.is_empty() {
+        return cards.first().cloned();
+    }
+
+    let owned_sets: Vec<String> = owned_entries
+        .iter()
+        .filter_map(|e| e.get("set_code").and_then(Value::as_str))
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let owned_set_nums: Vec<(String, String)> = owned_entries
+        .iter()
+        .filter_map(|e| {
+            let sc = e.get("set_code").and_then(Value::as_str)?.to_ascii_lowercase();
+            let cn = e.get("card_number").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            Some((sc, cn))
+        })
+        .collect();
+
+    let target_game = if is_arena { "arena" } else { "paper" };
+    let game_filtered: Vec<&Value> = exact
+        .iter()
+        .copied()
+        .filter(|c| has_game(c, target_game))
+        .collect();
+    let pool = if game_filtered.is_empty() { &exact } else { &game_filtered };
+
+    pool.iter()
+        .copied()
+        .min_by(|a, b| {
+            let rar_a = rarity_rank(a.get("rarity").and_then(Value::as_str).unwrap_or(""));
+            let rar_b = rarity_rank(b.get("rarity").and_then(Value::as_str).unwrap_or(""));
+            let sc_a = a.get("set_code").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let sc_b = b.get("set_code").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let cn_a = a.get("collector_number").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let cn_b = b.get("collector_number").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let owned_exact_a = owned_set_nums.iter().any(|(s, n)| s == &sc_a && !n.is_empty() && n == &cn_a);
+            let owned_exact_b = owned_set_nums.iter().any(|(s, n)| s == &sc_b && !n.is_empty() && n == &cn_b);
+            let owned_set_a = owned_sets.iter().any(|s| s == &sc_a);
+            let owned_set_b = owned_sets.iter().any(|s| s == &sc_b);
+            let rel_a = a.get("released_at").and_then(Value::as_str).unwrap_or("");
+            let rel_b = b.get("released_at").and_then(Value::as_str).unwrap_or("");
+
+            if is_arena {
+                // Arena wildcard crafting always uses the lowest Arena-available rarity
+                rar_a
+                    .cmp(&rar_b)
+                    .then_with(|| owned_set_b.cmp(&owned_set_a))
+                    .then_with(|| rel_b.cmp(rel_a))
+            } else {
+                // Paper: prefer exact owned printing, else lowest standard rarity, then newest
+                owned_exact_b
+                    .cmp(&owned_exact_a)
+                    .then_with(|| owned_set_b.cmp(&owned_set_a))
+                    .then_with(|| rar_a.cmp(&rar_b))
+                    .then_with(|| rel_b.cmp(rel_a))
+            }
+        })
+        .cloned()
 }
 
 async fn propose_deck_changes(
@@ -950,6 +1148,7 @@ async fn propose_deck_changes(
         .get_query("/api/collection", &[("area", area.to_string()), ("limit", "0".into())])
         .await?;
     let mut owned_map: HashMap<String, i64> = HashMap::new();
+    let mut owned_entries_map: HashMap<String, Vec<Value>> = HashMap::new();
     let mut decks_map: HashMap<String, Vec<String>> = HashMap::new();
     for it in col_resp
         .get("items")
@@ -968,6 +1167,7 @@ async fn propose_deck_changes(
                 }
             }
         }
+        owned_entries_map.entry(k).or_default().push(it);
     }
 
     let mut delta_total = 0i64;
@@ -990,22 +1190,21 @@ async fn propose_deck_changes(
 
     let mut add_report = Vec::new();
     let mut problems = Vec::new();
+    let is_arena_deck = kind == "arena";
     for a in add {
         let nm = a.get("name").and_then(Value::as_str).unwrap_or("").trim();
         let qty = a.get("quantity").and_then(Value::as_i64).unwrap_or(1).max(1);
         let search = api
-            .get_query("/api/cards/search", &[("q", nm.to_string()), ("limit", "5".into())])
+            .get_query("/api/cards/search", &[("q", nm.to_string()), ("limit", "50".into())])
             .await?;
         let cards = search
             .get("cards")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let matched = cards
-            .iter()
-            .find(|c| front_name(c.get("name").and_then(Value::as_str).unwrap_or("")) == front_name(nm))
-            .or_else(|| cards.first())
-            .cloned();
+        let key_nm = front_name(nm);
+        let owned_for_nm = owned_entries_map.get(&key_nm).map(Vec::as_slice).unwrap_or(&[]);
+        let matched = pick_representative_printing(&cards, &key_nm, owned_for_nm, is_arena_deck);
 
         let Some(card) = matched else {
             problems.push(format!("Card not found in local catalog: {nm}"));
@@ -1307,6 +1506,7 @@ async fn what_commanders(api: &ScannerApi, collection: &str, wait: u64, limit: u
 
 async fn find_card(api: &ScannerApi, name: &str, collection: &str) -> Result<Value, ApiError> {
     let area = if collection == "arena" { "arena" } else { "paper" };
+    let is_arena = area == "arena";
     let col_resp = api
         .get_query(
             "/api/collection",
@@ -1326,33 +1526,51 @@ async fn find_card(api: &ScannerApi, name: &str, collection: &str) -> Result<Val
         .iter()
         .map(|it| it.get("quantity").and_then(Value::as_i64).unwrap_or(0))
         .sum();
+    // Deduplicate decks once at the top level instead of repeating them on every copy
+    let mut in_decks: Vec<String> = Vec::new();
+    for it in &owned_entries {
+        if let Some(ds) = it.get("decks").and_then(Value::as_array) {
+            for d in ds.iter().filter_map(Value::as_str) {
+                if !in_decks.iter().any(|x| x == d) {
+                    in_decks.push(d.to_string());
+                }
+            }
+        }
+    }
+    in_decks.sort();
+
     let cat_resp = api
-        .get_query("/api/cards/search", &[("q", name.to_string()), ("limit", "5".into())])
+        .get_query("/api/cards/search", &[("q", name.to_string()), ("limit", "50".into())])
         .await?;
-    let card_info = cat_resp
+    let cat_cards = cat_resp
         .get("cards")
         .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|c| front_name(c.get("name").and_then(Value::as_str).unwrap_or("")) == key)
-                .or_else(|| arr.first())
-        })
-        .cloned();
+        .cloned()
+        .unwrap_or_default();
+    let card_info = pick_representative_printing(&cat_cards, &key, &owned_entries, is_arena);
+
     Ok(json!({
         "collection": area,
         "name": card_info.as_ref().and_then(|c| c.get("name")).cloned().unwrap_or_else(|| json!(name)),
         "total_owned": total_owned,
-        "owned_entries": owned_entries.into_iter().map(|it| json!({
-            "set": it["set_code"],
-            "number": it["card_number"],
-            "quantity": it["quantity"],
-            "finish": it["finish"],
-            "condition": it["condition"],
-            "location": it["location"],
-            "decks": it["decks"],
-            "price": if area == "arena" { Value::Null } else { it["price_usd"].clone() },
-        })).collect::<Vec<_>>(),
+        "in_decks": in_decks,
+        "owned_entries": owned_entries.into_iter().map(|it| {
+            let mut row = json!({
+                "set": it["set_code"],
+                "number": it["card_number"],
+                "quantity": it["quantity"],
+                "rarity": it["rarity"],
+            });
+            if !is_arena {
+                row["finish"] = it["finish"].clone();
+                row["condition"] = it["condition"].clone();
+                row["location"] = it["location"].clone();
+                row["price"] = it["price_usd"].clone();
+            }
+            row
+        }).collect::<Vec<_>>(),
         "card": card_info.map(|c| json!({
+            "set": c["set_code"],
             "type_line": c["type_line"],
             "mana_cost": c["mana_cost"],
             "cmc": c["cmc"],
@@ -1360,7 +1578,7 @@ async fn find_card(api: &ScannerApi, name: &str, collection: &str) -> Result<Val
             "color_identity": c["color_identity"],
             "oracle_text": c["oracle_text"],
             "legalities": c["legalities"],
-            "price_usd": c["price_usd"],
+            "price_usd": if is_arena { Value::Null } else { c["price_usd"].clone() },
         })),
     }))
 }
@@ -1447,7 +1665,9 @@ async fn find_spare_cards(api: &ScannerApi, args: &Map<String, Value>) -> Result
     let mut items = resp.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
     let total = items.len();
     items.truncate(limit);
-    Ok(json!({
+    let no_buylist_data = resp["buylist_date"].is_null()
+        && (preset == "buylist" || (!items.is_empty() && items.iter().all(|i| i["buylist_usd"].is_null())));
+    let mut out = json!({
         "preset": preset,
         "total_matched": total,
         "total_copies": resp["total_copies"],
@@ -1463,7 +1683,11 @@ async fn find_spare_cards(api: &ScannerApi, args: &Map<String, Value>) -> Result
             "buylist_usd": i["buylist_usd"],
             "total_value": i["total_value"],
         })).collect::<Vec<_>>(),
-    }))
+    });
+    if no_buylist_data {
+        out["buylist_note"] = json!("No buylist prices loaded yet (run Admin -> Prices -> Update Shop Prices to load Card Kingdom buylist data)");
+    }
+    Ok(out)
 }
 
 async fn create_deck(api: &ScannerApi, args: &Map<String, Value>) -> Result<Value, ApiError> {

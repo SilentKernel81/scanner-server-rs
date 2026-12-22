@@ -269,6 +269,25 @@ document.documentElement.addEventListener('mouseleave', hideHoverPreview);
 window.addEventListener('blur', hideHoverPreview);
 
 /* ---- App State ---- */
+function makeEmptyColFilters() {
+  return {
+    text: '',
+    not: false,
+    colors: new Set(),
+    colorMode: 'and', // 'and' | 'or'
+    notInDeck: false,
+    priceMin: '',
+    priceMax: '',
+    types: new Set(),
+    rarities: new Set(),
+    sets: new Set(),
+    finishes: new Set(),
+    locations: new Set(),
+    tags: new Set(),
+    batch: '',
+  };
+}
+
 const S = {
   user: null,
   activeTab: 'collection',
@@ -289,25 +308,19 @@ const S = {
   priceSymbol: '$',
   priceSource: null,
   batches: [],
-  filters: {
-    text: '',
-    not: false,
-    colors: new Set(),
-    colorMode: 'and', // 'and' | 'or'
-    notInDeck: false,
-    priceMin: '',
-    priceMax: '',
-    types: new Set(),
-    rarities: new Set(),
-    sets: new Set(),
-    finishes: new Set(),
-    locations: new Set(),
-    tags: new Set(),
-    batch: '',
+  filtersByArea: {
+    paper: makeEmptyColFilters(),
+    arena: makeEmptyColFilters(),
   },
+  filters: null,
   // Decks
   decks: [],
   deckKind: localStorage.getItem('cs_deckkind') || 'all', // 'all' | 'paper' | 'arena'
+  deckFiltersByKind: {
+    all: { search: '', fmt: '', sort: 'changed' },
+    paper: { search: '', fmt: '', sort: 'changed' },
+    arena: { search: '', fmt: '', sort: 'changed' },
+  },
   activeDeckId: null,
   activeDeckDetail: null,
   deckView: localStorage.getItem('cs_deckview') || 'columns',
@@ -319,6 +332,7 @@ const S = {
   focusLocked: false,
   sse: null,
 };
+S.filters = S.filtersByArea[S.area] || S.filtersByArea.paper;
 
 /* ---- Navigation ---- */
 function switchTab(tab) {
@@ -1636,18 +1650,24 @@ document.querySelectorAll('#f-color-mode button').forEach((btn) => {
   };
 });
 
-$('f-clear').onclick = () => {
-  S.filters = {
-    text: '', not: false, colors: new Set(), colorMode: 'and', notInDeck: false,
-    priceMin: '', priceMax: '', types: new Set(), rarities: new Set(),
-    sets: new Set(), finishes: new Set(), locations: new Set(), tags: new Set(),
-    batch: '',
-  };
-  $('f-search').value = ''; $('f-not').checked = false; $('f-not-in-deck').checked = false;
-  $('f-pmin').value = ''; $('f-pmax').value = '';
-  if ($('f-batch')) $('f-batch').value = '';
+function syncColFilterInputs() {
+  $('f-search').value = S.filters.text;
+  $('f-not').checked = S.filters.not;
+  $('f-not-in-deck').checked = S.filters.notInDeck;
+  $('f-pmin').value = S.filters.priceMin;
+  $('f-pmax').value = S.filters.priceMax;
+  if ($('f-batch')) $('f-batch').value = S.filters.batch;
+  document.querySelectorAll('#f-color-mode button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === S.filters.colorMode);
+  });
   updateBatchRemoveBtn();
   updateColorButtons();
+}
+
+$('f-clear').onclick = () => {
+  S.filters = makeEmptyColFilters();
+  S.filtersByArea[S.area] = S.filters;
+  syncColFilterInputs();
   rebuildFilterDropdowns();
   S.page = 1;
   applyFiltersAndRender();
@@ -1691,15 +1711,16 @@ document.querySelectorAll('#col-area-switch button').forEach((btn) => {
   btn.classList.toggle('active', btn.dataset.area === S.area);
   btn.onclick = () => {
     if (S.area === btn.dataset.area) return;
+    S.filtersByArea[S.area] = S.filters;
     S.area = btn.dataset.area;
     localStorage.setItem('cs_area', S.area);
     document.querySelectorAll('#col-area-switch button').forEach((b) => b.classList.toggle('active', b === btn));
+    if (!S.filtersByArea[S.area]) S.filtersByArea[S.area] = makeEmptyColFilters();
+    S.filters = S.filtersByArea[S.area];
+    S.selectedIds.clear();
     S.colLoaded = false;
     S.page = 1;
-    S.filters.sets.clear();
-    S.filters.locations.clear();
-    S.filters.tags.clear();
-    S.filters.finishes.clear();
+    syncColFilterInputs();
     loadCollection(true);
   };
 });
@@ -1788,15 +1809,167 @@ async function runBulk(action, extra = {}) {
   } catch (e) { toast(e.message, true); }
 }
 
-$('bulk-loc').onclick = () => { const v = prompt('Move selected cards to location (leave empty to clear):'); if (v !== null) runBulk('location', { value: v }); };
-$('bulk-add-tag').onclick = () => { const v = prompt('Tag to add:'); if (v) runBulk('add_tag', { value: v }); };
-$('bulk-rem-tag').onclick = () => { const v = prompt('Tag to remove:'); if (v) runBulk('remove_tag', { value: v }); };
-$('bulk-cond').onclick = () => { const v = prompt('Condition (Near Mint, Lightly Played, Moderately Played, Heavily Played, Damaged):', 'Near Mint'); if (v) runBulk('condition', { value: v }); };
+$('bulk-loc').onclick = () => {
+  const n = S.selectedIds.size;
+  if (!n) return;
+  const locCounts = new Map();
+  for (const it of S.allItems) {
+    const loc = (it.location || '').trim();
+    if (loc) locCounts.set(loc, (locCounts.get(loc) || 0) + (it.quantity || 1));
+  }
+  const locs = [...locCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const opts = locs.map(([l, c]) => `<option value="${esc(l)}">${esc(l)} (${c})</option>`).join('');
+  modalShell(`Move ${n} Selected ${n === 1 ? 'Entry' : 'Entries'} to Location`, `
+    <div class="field">
+      <label>Location</label>
+      <select id="bl-pick" style="width:100%">
+        ${opts}
+        <option value="__new__">+ New location…</option>
+        <option value="">(Clear location)</option>
+      </select>
+      <input id="bl-custom" placeholder="Enter new location name" style="width:100%;margin-top:0.5rem" ${locs.length ? 'hidden' : ''}>
+    </div>
+    <div class="row" style="margin-top:0.85rem;justify-content:flex-end">
+      <button type="button" id="bl-cancel">Cancel</button>
+      <button type="button" class="primary" id="bl-go">Move</button>
+    </div>`, false, false);
+  const pick = $('bl-pick'), custom = $('bl-custom');
+  if (!locs.length) pick.value = '__new__';
+  const sync = () => {
+    const isNew = pick.value === '__new__';
+    custom.hidden = !isNew;
+    if (isNew) custom.focus();
+  };
+  pick.onchange = sync;
+  sync();
+  $('bl-cancel').onclick = closeModal;
+  const submit = async () => {
+    const val = pick.value === '__new__' ? custom.value.trim() : pick.value;
+    if (pick.value === '__new__' && !val) { custom.focus(); return; }
+    $('bl-go').disabled = true;
+    closeModal();
+    await runBulk('location', { value: val });
+  };
+  $('bl-go').onclick = submit;
+  custom.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+};
+
+$('bulk-add-tag').onclick = () => {
+  const n = S.selectedIds.size;
+  if (!n) return;
+  const tagCounts = new Map();
+  for (const it of S.allItems) {
+    if (!it.tags) continue;
+    for (const tg of it.tags.split(',').map((s) => s.trim()).filter(Boolean)) {
+      tagCounts.set(tg, (tagCounts.get(tg) || 0) + 1);
+    }
+  }
+  const tags = [...tagCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const opts = tags.map(([t, c]) => `<option value="${esc(t)}">${esc(t)} (${c})</option>`).join('');
+  modalShell(`Add Tag to ${n} Selected ${n === 1 ? 'Entry' : 'Entries'}`, `
+    <div class="field">
+      <label>Tag</label>
+      <select id="bt-pick" style="width:100%">
+        ${opts}
+        <option value="__new__">+ New tag…</option>
+      </select>
+      <input id="bt-custom" placeholder="Enter new tag" style="width:100%;margin-top:0.5rem" ${tags.length ? 'hidden' : ''}>
+    </div>
+    <div class="row" style="margin-top:0.85rem;justify-content:flex-end">
+      <button type="button" id="bt-cancel">Cancel</button>
+      <button type="button" class="primary" id="bt-go">Add Tag</button>
+    </div>`, false, false);
+  const pick = $('bt-pick'), custom = $('bt-custom');
+  if (!tags.length) pick.value = '__new__';
+  const sync = () => { const isNew = pick.value === '__new__'; custom.hidden = !isNew; if (isNew) custom.focus(); };
+  pick.onchange = sync;
+  sync();
+  $('bt-cancel').onclick = closeModal;
+  const submit = async () => {
+    const val = pick.value === '__new__' ? custom.value.trim() : pick.value;
+    if (!val) { custom.focus(); return; }
+    closeModal();
+    await runBulk('add_tag', { value: val });
+  };
+  $('bt-go').onclick = submit;
+  custom.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+};
+
+$('bulk-rem-tag').onclick = () => {
+  const n = S.selectedIds.size;
+  if (!n) return;
+  const selTags = new Map();
+  for (const it of S.allItems) {
+    if (!S.selectedIds.has(it.id) || !it.tags) continue;
+    for (const tg of it.tags.split(',').map((s) => s.trim()).filter(Boolean)) {
+      selTags.set(tg, (selTags.get(tg) || 0) + 1);
+    }
+  }
+  const tags = [...selTags.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  if (!tags.length) { toast('None of the selected cards have tags', true); return; }
+  modalShell(`Remove Tag from ${n} Selected ${n === 1 ? 'Entry' : 'Entries'}`, `
+    <div class="field">
+      <label>Tag to remove</label>
+      <select id="btr-pick" style="width:100%">
+        ${tags.map(([t, c]) => `<option value="${esc(t)}">${esc(t)} (${c})</option>`).join('')}
+      </select>
+    </div>
+    <div class="row" style="margin-top:0.85rem;justify-content:flex-end">
+      <button type="button" id="btr-cancel">Cancel</button>
+      <button type="button" class="primary" id="btr-go">Remove Tag</button>
+    </div>`, false, false);
+  $('btr-cancel').onclick = closeModal;
+  $('btr-go').onclick = async () => {
+    const val = $('btr-pick').value;
+    closeModal();
+    if (val) await runBulk('remove_tag', { value: val });
+  };
+};
+
+$('bulk-cond').onclick = () => {
+  const n = S.selectedIds.size;
+  if (!n) return;
+  const conds = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
+  modalShell(`Set Condition for ${n} Selected ${n === 1 ? 'Entry' : 'Entries'}`, `
+    <div class="field">
+      <label>Condition</label>
+      <select id="bc-pick" style="width:100%">
+        ${conds.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="row" style="margin-top:0.85rem;justify-content:flex-end">
+      <button type="button" id="bc-cancel">Cancel</button>
+      <button type="button" class="primary" id="bc-go">Update Condition</button>
+    </div>`, false, false);
+  $('bc-cancel').onclick = closeModal;
+  $('bc-go').onclick = async () => {
+    const val = $('bc-pick').value;
+    closeModal();
+    if (val) await runBulk('condition', { value: val });
+  };
+};
+
 $('bulk-deck').onclick = () => {
+  const n = S.selectedIds.size;
+  if (!n) return;
   if (!S.decks.length) { toast('Create a deck first on the Decks tab', true); return; }
-  const list = S.decks.map((d) => `${d.id}: ${d.name}`).join('\n');
-  const id = Number(prompt(`Enter Deck ID to add selected cards to:\n${list}`, String(S.decks[0].id)));
-  if (id) runBulk('add_to_deck', { deck_id: id });
+  modalShell(`Add ${n} Selected ${n === 1 ? 'Entry' : 'Entries'} to Deck`, `
+    <div class="field">
+      <label>Deck</label>
+      <select id="bd-pick" style="width:100%">
+        ${S.decks.map((d) => `<option value="${d.id}">${esc(d.name)}${d.format ? ` (${esc(d.format)})` : ''}</option>`).join('')}
+      </select>
+    </div>
+    <div class="row" style="margin-top:0.85rem;justify-content:flex-end">
+      <button type="button" id="bd-cancel">Cancel</button>
+      <button type="button" class="primary" id="bd-go">Add to Deck</button>
+    </div>`, false, false);
+  $('bd-cancel').onclick = closeModal;
+  $('bd-go').onclick = async () => {
+    const id = Number($('bd-pick').value);
+    closeModal();
+    if (id) await runBulk('add_to_deck', { deck_id: id });
+  };
 };
 $('bulk-trade').onclick = () => {
   const ids = [...S.selectedIds];
@@ -1837,16 +2010,30 @@ async function loadDecks() {
   }
 }
 
+function ensureFormatOption(sel, rawFmt) {
+  const val = (rawFmt || '').trim().toLowerCase();
+  if (!sel || !val) return val;
+  if (![...sel.options].some((o) => o.value === val)) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = val.charAt(0).toUpperCase() + val.slice(1);
+    sel.appendChild(opt);
+  }
+  return val;
+}
+
 function renderDeckGallery() {
   $('deck-gallery-view').hidden = false;
   $('deck-builder-view').hidden = true;
+  const fmtSel = $('deck-filter-fmt');
+  for (const d of S.decks) ensureFormatOption(fmtSel, d.format);
   const q = ($('deck-search').value || '').toLowerCase().trim();
-  const fmt = $('deck-filter-fmt').value;
+  const fmt = fmtSel.value;
   const sort = $('deck-sort').value;
 
   let list = S.decks.filter((d) => {
     if (S.deckKind !== 'all' && d.kind !== S.deckKind) return false;
-    if (fmt && d.format !== fmt) return false;
+    if (fmt && (d.format || '').trim().toLowerCase() !== fmt) return false;
     if (q) {
       const hay = `${d.name} ${(d.commanders || []).join(' ')} ${d.format}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -1901,32 +2088,94 @@ function renderDeckGallery() {
   }
 }
 
+function saveDeckFilters(kind) {
+  S.deckFiltersByKind[kind] = {
+    search: $('deck-search').value,
+    fmt: $('deck-filter-fmt').value,
+    sort: $('deck-sort').value,
+  };
+}
+
+function restoreDeckFilters(kind) {
+  const f = S.deckFiltersByKind[kind] || { search: '', fmt: '', sort: 'changed' };
+  $('deck-search').value = f.search || '';
+  if (f.fmt) ensureFormatOption($('deck-filter-fmt'), f.fmt);
+  $('deck-filter-fmt').value = f.fmt || '';
+  $('deck-sort').value = f.sort || 'changed';
+}
+
 document.querySelectorAll('#deck-kind-switch button').forEach((btn) => {
   btn.classList.toggle('active', btn.dataset.kind === S.deckKind);
   btn.onclick = () => {
+    if (S.deckKind === btn.dataset.kind) return;
+    saveDeckFilters(S.deckKind);
     S.deckKind = btn.dataset.kind;
     localStorage.setItem('cs_deckkind', S.deckKind);
     document.querySelectorAll('#deck-kind-switch button').forEach((b) => b.classList.toggle('active', b === btn));
+    restoreDeckFilters(S.deckKind);
     renderDeckGallery();
   };
 });
 
-$('deck-search').oninput = renderDeckGallery;
-$('deck-filter-fmt').onchange = renderDeckGallery;
-$('deck-sort').onchange = renderDeckGallery;
+$('deck-search').oninput = () => { saveDeckFilters(S.deckKind); renderDeckGallery(); };
+$('deck-filter-fmt').onchange = () => { saveDeckFilters(S.deckKind); renderDeckGallery(); };
+$('deck-sort').onchange = () => { saveDeckFilters(S.deckKind); renderDeckGallery(); };
 
-$('btn-new-deck').onclick = async () => {
-  const name = prompt('New deck name:');
-  if (!name || !name.trim()) return;
+$('btn-new-deck').onclick = () => {
   const kindDefault = S.deckKind === 'arena' ? 'arena' : 'paper';
-  const kind = (prompt('Collection kind (paper or arena):', kindDefault) || kindDefault).trim().toLowerCase() === 'arena' ? 'arena' : 'paper';
-  const format = prompt('Format (commander, standard, historic, brawl, modern, pioneer, pauper, legacy, casual):', kind === 'arena' ? 'standard' : 'commander') || 'commander';
-  try {
-    const r = await api('/api/decks', { method: 'POST', body: JSON.stringify({ name: name.trim(), format: format.trim().toLowerCase(), kind }) });
-    toast(`Created "${r.deck.name}"`);
-    await loadDecks();
-    openDeck(r.deck.id);
-  } catch (e) { toast(e.message, true); }
+  const fmtOpts = [...$('db-format').options].map((o) => `<option value="${esc(o.value)}">${esc(o.textContent)}</option>`).join('');
+  modalShell('New Deck', `
+    <div class="field">
+      <label>Deck name</label>
+      <input id="nd-name" placeholder="Enter deck name" style="width:100%">
+    </div>
+    <div class="row" style="gap:0.75rem;margin-top:0.5rem">
+      <div class="field" style="flex:1">
+        <label>Collection</label>
+        <select id="nd-kind" style="width:100%">
+          <option value="paper" ${kindDefault === 'paper' ? 'selected' : ''}>Physical</option>
+          <option value="arena" ${kindDefault === 'arena' ? 'selected' : ''}>MTG Arena</option>
+        </select>
+      </div>
+      <div class="field" style="flex:1">
+        <label>Format</label>
+        <select id="nd-fmt" style="width:100%">${fmtOpts}</select>
+      </div>
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:0.75rem">
+      <button type="button" id="nd-cancel">Cancel</button>
+      <button type="button" class="primary" id="nd-go">Create Deck</button>
+    </div>`, false, false);
+  const nameEl = $('nd-name');
+  const kindEl = $('nd-kind');
+  const fmtEl = $('nd-fmt');
+  fmtEl.value = kindDefault === 'arena' ? 'standard' : 'commander';
+  kindEl.onchange = () => {
+    if (kindEl.value === 'arena' && fmtEl.value === 'commander') fmtEl.value = 'brawl';
+    else if (kindEl.value === 'paper' && fmtEl.value === 'brawl') fmtEl.value = 'commander';
+  };
+  nameEl.focus();
+  $('nd-cancel').onclick = closeModal;
+  const submit = async () => {
+    const name = nameEl.value.trim();
+    if (!name) { nameEl.focus(); return; }
+    $('nd-go').disabled = true;
+    try {
+      const r = await api('/api/decks', {
+        method: 'POST',
+        body: JSON.stringify({ name, format: fmtEl.value, kind: kindEl.value }),
+      });
+      closeModal();
+      toast(`Created "${r.deck.name}"`);
+      await loadDecks();
+      openDeck(r.deck.id);
+    } catch (e) {
+      $('nd-go').disabled = false;
+      toast(e.message, true);
+    }
+  };
+  $('nd-go').onclick = submit;
+  nameEl.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
 };
 
 // Another deck opening: its outline while it loads, never the last deck's cards under its name
@@ -1967,7 +2216,8 @@ function renderDeckBuilder() {
   const hero = $('deck-hero');
   hero.style.backgroundImage = d.cover_image ? `url('${d.cover_image}')` : 'none';
   $('db-name').value = d.name;
-  $('db-format').value = d.format;
+  const dbFmt = $('db-format');
+  dbFmt.value = ensureFormatOption(dbFmt, d.format) || 'commander';
   if ($('db-exact-set')) $('db-exact-set').checked = !!d.exact_set;
   $('db-pips').innerHTML = renderColorPips(d.color_identity);
   const pct = d.card_count ? Math.round((d.owned_count / d.card_count) * 100) : 0;
@@ -2116,17 +2366,22 @@ function alsoInHtml(c) {
   return ` <span class="pill muted also-in" title="Also in: ${esc(names)}">also in ${uses.length === 1 ? esc(uses[0].deck) : uses.length + ' decks'}</span>`;
 }
 
-function modalShell(title, body, wide = false) {
+function closeModal() {
+  const root = $('modal-root');
+  if (root) root.innerHTML = '';
+}
+
+function modalShell(title, body, wide = false, showClose = true) {
   const root = $('modal-root');
   root.innerHTML = `
     <div class="modal-backdrop" id="modal-bg">
       <div class="modal ${wide ? '' : 'narrow'}">
-        <div class="modal-hdr"><h2>${title}</h2><button class="ghost" id="m-close">&times; Close</button></div>
+        <div class="modal-hdr"><h2>${title}</h2>${showClose ? '<button class="ghost" id="m-close">&times; Close</button>' : ''}</div>
         ${body}
       </div>
     </div>`;
   const close = () => { root.innerHTML = ''; };
-  $('m-close').onclick = close;
+  if ($('m-close')) $('m-close').onclick = close;
   $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
   return close;
 }
@@ -2637,6 +2892,457 @@ function playTone(kind) {
   } catch { /* audio blocked */ }
 }
 
+const WEBCAM_ID = '__webcam__';
+const WEBCAM = {
+  stream: null,
+  video: null,
+  overlay: null,
+  hud: null,
+  deviceId: localStorage.getItem('cs_webcam_dev') || '',
+  mirror: localStorage.getItem('cs_webcam_mirror') !== '0',
+  auto: false,
+  busy: false,
+  rafId: 0,
+  autoTimer: 0,
+  autoState: 'ready', // 'ready' | 'wait_change'
+  prevGray: null,
+  scannedGray: null,
+  noCardGray: null,
+  steadySince: 0,
+  steadyPct: 0,
+  lastAttemptAt: 0,
+  flashQuad: null,
+  hudTimer: 0,
+  sampleCanvas: null,
+  sampleCtx: null,
+};
+const isWebcamMode = () => S.activeStationId === WEBCAM_ID;
+
+function webcamGuideRect(vw, vh) {
+  const ratio = 63 / 88;
+  let gh = vh * 0.78;
+  let gw = gh * ratio;
+  if (gw > vw * 0.72) {
+    gw = vw * 0.72;
+    gh = gw / ratio;
+  }
+  const x0 = (vw - gw) / 2;
+  const y0 = (vh - gh) / 2;
+  return { x0: x0 / vw, y0: y0 / vh, x1: (x0 + gw) / vw, y1: (y0 + gh) / vh };
+}
+
+function setWebcamHud(text, tone = '', ttlMs = 0) {
+  if (!WEBCAM.hud) return;
+  clearTimeout(WEBCAM.hudTimer);
+  WEBCAM.hud.textContent = text;
+  WEBCAM.hud.className = 'webcam-hud' + (tone ? ' ' + tone : '');
+  if (ttlMs > 0) {
+    WEBCAM.hudTimer = setTimeout(() => {
+      if (!WEBCAM.hud || !isWebcamMode()) return;
+      WEBCAM.hud.className = 'webcam-hud';
+      WEBCAM.hud.textContent = WEBCAM.auto
+        ? (WEBCAM.autoState === 'wait_change' ? 'Show next card inside the frame' : 'Auto-Scan active — hold card steady inside the frame')
+        : 'Hold card inside frame · Press Space or click Capture';
+    }, ttlMs);
+  }
+}
+
+function stopWebcam() {
+  if (WEBCAM.rafId) { cancelAnimationFrame(WEBCAM.rafId); WEBCAM.rafId = 0; }
+  if (WEBCAM.autoTimer) { clearInterval(WEBCAM.autoTimer); WEBCAM.autoTimer = 0; }
+  clearTimeout(WEBCAM.hudTimer);
+  if (WEBCAM.stream) {
+    WEBCAM.stream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+    WEBCAM.stream = null;
+  }
+  WEBCAM.video = null;
+  WEBCAM.overlay = null;
+  WEBCAM.hud = null;
+  WEBCAM.prevGray = null;
+  WEBCAM.scannedGray = null;
+  WEBCAM.noCardGray = null;
+  WEBCAM.steadySince = 0;
+  WEBCAM.steadyPct = 0;
+  WEBCAM.autoState = 'ready';
+  WEBCAM.flashQuad = null;
+}
+
+function drawWebcamOverlay() {
+  if (!WEBCAM.overlay || !WEBCAM.video) return;
+  const canvas = WEBCAM.overlay;
+  const video = WEBCAM.video;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10 || !video.videoWidth || !video.videoHeight) {
+    WEBCAM.rafId = requestAnimationFrame(drawWebcamOverlay);
+    return;
+  }
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cw = Math.round(rect.width * dpr);
+  const ch = Math.round(rect.height * dpr);
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+
+  // Exact letterboxed display rectangle of the <video> inside .webcam-stage
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const scale = Math.min(rect.width / vw, rect.height / vh);
+  const dispW = vw * scale;
+  const dispH = vh * scale;
+  const ox = (rect.width - dispW) / 2;
+  const oy = (rect.height - dispH) / 2;
+
+  const g = webcamGuideRect(vw, vh);
+  const gx = ox + g.x0 * dispW;
+  const gy = oy + g.y0 * dispH;
+  const gw = (g.x1 - g.x0) * dispW;
+  const gh = (g.y1 - g.y0) * dispH;
+
+  // Subtle dark mask outside the card guide rectangle
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.42)';
+  ctx.beginPath();
+  ctx.rect(0, 0, rect.width, rect.height);
+  ctx.rect(gx, gy, gw, gh);
+  ctx.fill('evenodd');
+
+  // Guide corner brackets
+  const now = performance.now();
+  const flashActive = WEBCAM.flashQuad && now < WEBCAM.flashQuad.until;
+  const bracketColor = WEBCAM.busy
+    ? '#38bdf8'
+    : (WEBCAM.steadyPct > 0.05 ? '#22c55e' : 'rgba(248, 250, 252, 0.88)');
+  const br = Math.max(14, Math.min(26, gw * 0.14));
+  ctx.strokeStyle = bracketColor;
+  ctx.lineWidth = 2.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  // Top-left
+  ctx.moveTo(gx, gy + br); ctx.lineTo(gx, gy); ctx.lineTo(gx + br, gy);
+  // Top-right
+  ctx.moveTo(gx + gw - br, gy); ctx.lineTo(gx + gw, gy); ctx.lineTo(gx + gw, gy + br);
+  // Bottom-right
+  ctx.moveTo(gx + gw, gy + gh - br); ctx.lineTo(gx + gw, gy + gh); ctx.lineTo(gx + gw - br, gy + gh);
+  // Bottom-left
+  ctx.moveTo(gx + br, gy + gh); ctx.lineTo(gx, gy + gh); ctx.lineTo(gx, gy + gh - br);
+  ctx.stroke();
+
+  // Subtle dashed outline connecting the guide
+  ctx.save();
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.22)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 5]);
+  ctx.strokeRect(gx, gy, gw, gh);
+  ctx.restore();
+
+  // Hold-steady progress bar along the bottom edge of the guide
+  if (WEBCAM.auto && WEBCAM.steadyPct > 0.02 && !WEBCAM.busy) {
+    const pct = Math.min(1, WEBCAM.steadyPct);
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.9)';
+    ctx.fillRect(gx + 3, gy + gh - 5, (gw - 6) * pct, 4);
+  }
+
+  // Flash server-detected CornerNet quad (mirror X when preview is mirrored)
+  if (flashActive) {
+    const pts = WEBCAM.flashQuad.pts;
+    ctx.strokeStyle = WEBCAM.flashQuad.color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    pts.forEach(([nx, ny], idx) => {
+      const mx = WEBCAM.mirror ? (1 - nx) : nx;
+      const px = ox + mx * dispW;
+      const py = oy + ny * dispH;
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+  WEBCAM.rafId = requestAnimationFrame(drawWebcamOverlay);
+}
+
+function sampleWebcamGuideGray() {
+  const video = WEBCAM.video;
+  if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) return null;
+  const sw = 64;
+  const sh = 90;
+  if (!WEBCAM.sampleCanvas) {
+    WEBCAM.sampleCanvas = document.createElement('canvas');
+    WEBCAM.sampleCanvas.width = sw;
+    WEBCAM.sampleCanvas.height = sh;
+    WEBCAM.sampleCtx = WEBCAM.sampleCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const g = webcamGuideRect(vw, vh);
+  WEBCAM.sampleCtx.drawImage(
+    video,
+    g.x0 * vw, g.y0 * vh, (g.x1 - g.x0) * vw, (g.y1 - g.y0) * vh,
+    0, 0, sw, sh,
+  );
+  const rgba = WEBCAM.sampleCtx.getImageData(0, 0, sw, sh).data;
+  const gray = new Uint8Array(sw * sh);
+  for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+    gray[i] = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+  }
+  // Average local gradient magnitude (rejects flat empty walls / dark lens)
+  let edgeSum = 0;
+  let edgeCnt = 0;
+  for (let y = 1; y < sh - 1; y += 2) {
+    const row = y * sw;
+    for (let x = 1; x < sw - 1; x += 2) {
+      const i = row + x;
+      edgeSum += Math.abs(gray[i + 1] - gray[i - 1]) + Math.abs(gray[i + sw] - gray[i - sw]);
+      edgeCnt++;
+    }
+  }
+  return { gray, edgeEnergy: edgeCnt ? edgeSum / edgeCnt : 0 };
+}
+
+function meanAbsDiff(a, b) {
+  if (!a || !b || a.length !== b.length) return 999;
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]);
+  return s / a.length;
+}
+
+function startWebcamAutoLoop() {
+  if (WEBCAM.autoTimer) clearInterval(WEBCAM.autoTimer);
+  WEBCAM.autoTimer = setInterval(() => {
+    if (!isWebcamMode() || !WEBCAM.auto || WEBCAM.busy || document.hidden) return;
+    const sample = sampleWebcamGuideGray();
+    if (!sample) return;
+    const { gray, edgeEnergy } = sample;
+    const now = Date.now();
+
+    if (WEBCAM.autoState === 'wait_change') {
+      const diffFromScanned = meanAbsDiff(gray, WEBCAM.scannedGray);
+      WEBCAM.steadySince = 0;
+      WEBCAM.steadyPct = 0;
+      WEBCAM.prevGray = gray;
+      if (diffFromScanned > 16) {
+        WEBCAM.autoState = 'ready';
+        WEBCAM.scannedGray = null;
+        WEBCAM.noCardGray = null;
+        setWebcamHud('Auto-Scan active — hold card steady inside the frame');
+      }
+      return;
+    }
+
+    // If our last auto attempt saw no card, wait until the guide region actually changes
+    if (WEBCAM.noCardGray && meanAbsDiff(gray, WEBCAM.noCardGray) < 10) {
+      WEBCAM.steadySince = 0;
+      WEBCAM.steadyPct = 0;
+      WEBCAM.prevGray = gray;
+      return;
+    }
+    WEBCAM.noCardGray = null;
+
+    const diffPrev = meanAbsDiff(gray, WEBCAM.prevGray);
+    WEBCAM.prevGray = gray;
+
+    if (edgeEnergy >= 6.0 && diffPrev < 5.0) {
+      if (!WEBCAM.steadySince) WEBCAM.steadySince = now;
+      const heldMs = now - WEBCAM.steadySince;
+      WEBCAM.steadyPct = Math.min(1, heldMs / 450);
+      if (heldMs >= 450 && now - WEBCAM.lastAttemptAt >= 900) {
+        WEBCAM.steadySince = 0;
+        WEBCAM.steadyPct = 0;
+        WEBCAM.lastAttemptAt = now;
+        captureWebcamFrame(true, gray);
+      }
+    } else {
+      WEBCAM.steadySince = 0;
+      WEBCAM.steadyPct = 0;
+    }
+  }, 120);
+}
+
+async function populateWebcamDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    const sel = $('webcam-device');
+    if (!sel) return;
+    if (devs.length <= 1) {
+      sel.hidden = true;
+      return;
+    }
+    const activeTrack = WEBCAM.stream?.getVideoTracks?.()[0];
+    const activeId = activeTrack?.getSettings?.()?.deviceId || WEBCAM.deviceId;
+    sel.innerHTML = devs.map((d, idx) => `<option value="${esc(d.deviceId)}">${esc(d.label || `Camera ${idx + 1}`)}</option>`).join('');
+    if (activeId && devs.some((d) => d.deviceId === activeId)) sel.value = activeId;
+    sel.hidden = !isWebcamMode();
+  } catch { /* ignore */ }
+}
+
+async function startWebcam() {
+  if (document.hidden) { stopWebcam(); return; }
+  if (WEBCAM.stream && WEBCAM.video && $('video-box').contains(WEBCAM.video)) return;
+  stopWebcam();
+  endStream();
+
+  const pill = $('st-status-pill');
+  if (!navigator.mediaDevices?.getUserMedia) {
+    pill.textContent = 'Webcam unavailable';
+    pill.className = 'pill muted';
+    $('video-box').innerHTML = `<div class="muted" style="padding:1rem;text-align:center;max-width:28rem">
+      Browser webcam access requires a secure context (<code>http://localhost</code> or <code>https://</code>).
+      Open this page on <code>localhost</code> or over HTTPS to use your device camera.
+    </div>`;
+    return;
+  }
+
+  pill.textContent = 'Starting camera…';
+  pill.className = 'pill muted';
+  $('video-box').innerHTML = '<span class="muted">Requesting webcam access…</span>';
+
+  const videoConstraints = {
+    width: { ideal: 1280 },
+    height: { ideal: 720 },
+    facingMode: WEBCAM.deviceId ? undefined : 'user',
+  };
+  if (WEBCAM.deviceId) videoConstraints.deviceId = { ideal: WEBCAM.deviceId };
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+    if (!isWebcamMode() || S.activeTab !== 'scanner' || document.hidden) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    WEBCAM.stream = stream;
+    $('video-box').innerHTML = `
+      <div class="webcam-stage">
+        <video id="webcam-video" autoplay playsinline muted class="${WEBCAM.mirror ? 'mirrored' : ''}"></video>
+        <canvas id="webcam-overlay" class="webcam-overlay"></canvas>
+        <div id="webcam-hud" class="webcam-hud"></div>
+      </div>`;
+    WEBCAM.video = $('webcam-video');
+    WEBCAM.overlay = $('webcam-overlay');
+    WEBCAM.hud = $('webcam-hud');
+    WEBCAM.video.srcObject = stream;
+    await WEBCAM.video.play();
+
+    const settings = stream.getVideoTracks()[0]?.getSettings?.() || {};
+    pill.textContent = settings.width ? `Webcam ${settings.width}×${settings.height}` : 'Webcam live';
+    pill.className = 'pill';
+    $('btn-capture').classList.remove('dim');
+    $('btn-capture').title = 'Capture the card in view now (Space)';
+    setWebcamHud(WEBCAM.auto
+      ? 'Auto-Scan active — hold card steady inside the frame'
+      : 'Hold card inside frame · Press Space or click Capture');
+    await populateWebcamDevices();
+    WEBCAM.rafId = requestAnimationFrame(drawWebcamOverlay);
+    if (WEBCAM.auto) startWebcamAutoLoop();
+  } catch (e) {
+    stopWebcam();
+    pill.textContent = 'Camera blocked';
+    pill.className = 'pill muted';
+    $('btn-capture').classList.add('dim');
+    const msg = e?.name === 'NotAllowedError'
+      ? 'Camera permission denied — allow camera access in your browser and reload.'
+      : (e?.name === 'NotReadableError'
+        ? 'Camera is busy (possibly in use by card-station or another app). Pick another camera or release it.'
+        : (e?.message || 'Could not open webcam'));
+    $('video-box').innerHTML = `<div class="muted" style="padding:1rem;text-align:center;max-width:28rem">
+      ${esc(msg)}<div style="margin-top:0.6rem"><button type="button" class="sm" id="btn-webcam-retry">Retry Camera</button></div>
+    </div>`;
+    if ($('btn-webcam-retry')) $('btn-webcam-retry').onclick = () => startWebcam();
+  }
+}
+
+async function captureWebcamFrame(isAuto = false, sampleGray = null) {
+  if (WEBCAM.busy || !WEBCAM.video || !WEBCAM.video.videoWidth || !WEBCAM.video.videoHeight) return;
+  WEBCAM.busy = true;
+  if (!isAuto) setWebcamHud('Scanning…');
+  else setWebcamHud('Auto-scanning…');
+
+  try {
+    const video = WEBCAM.video;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const cap = document.createElement('canvas');
+    cap.width = vw;
+    cap.height = vh;
+    // Always capture un-mirrored so card text and artwork are in true orientation
+    cap.getContext('2d').drawImage(video, 0, 0, vw, vh);
+    const blob = await new Promise((resolve) => cap.toBlob(resolve, 'image/jpeg', 0.92));
+    if (!blob) throw new Error('Could not grab frame from webcam');
+
+    const g = webcamGuideRect(vw, vh);
+    const fd = new FormData();
+    fd.append('image', blob, 'webcam.jpg');
+    fd.append('auto', isAuto ? '1' : '0');
+    fd.append('guide', `${g.x0.toFixed(4)},${g.y0.toFixed(4)},${g.x1.toFixed(4)},${g.y1.toFixed(4)}`);
+
+    const res = await api('/api/scan/webcam', { method: 'POST', body: fd });
+
+    if (res.status === 'no_card') {
+      if (isAuto) {
+        WEBCAM.noCardGray = sampleGray ? sampleGray.slice() : null;
+        setWebcamHud('Hold a card upright inside the frame', '', 1600);
+      } else {
+        setWebcamHud(res.message || 'No card detected — hold card inside frame', 'warn', 2400);
+        toast(res.message || 'No card detected', true);
+      }
+      return;
+    }
+
+    if (res.status === 'clipped') {
+      if (res.quad) WEBCAM.flashQuad = { pts: res.quad, color: '#f59e0b', until: performance.now() + 1100 };
+      setWebcamHud('Card edge cut off — center it inside the frame', 'warn', 2200);
+      if (!isAuto) toast(res.message || 'Card partially out of frame', true);
+      return;
+    }
+
+    if (res.status === 'card_back') {
+      if (res.quad) WEBCAM.flashQuad = { pts: res.quad, color: '#f59e0b', until: performance.now() + 1100 };
+      setWebcamHud('Card back detected — show the front of the card', 'warn', 2400);
+      if (isAuto && sampleGray) {
+        WEBCAM.scannedGray = sampleGray.slice();
+        WEBCAM.autoState = 'wait_change';
+      }
+      return;
+    }
+
+    if (res.status === 'review') {
+      if (res.quad) WEBCAM.flashQuad = { pts: res.quad, color: '#f59e0b', until: performance.now() + 1200 };
+      setWebcamHud(res.used_guide_crop ? 'Guide crop sent to Review Queue' : 'No exact match — sent to Review Queue', 'warn', 2600);
+      if (!isAuto) toast('No exact match — added to Review Queue', true);
+    } else if (res.status === 'duplicate_skipped') {
+      if (res.quad) WEBCAM.flashQuad = { pts: res.quad, color: '#38bdf8', until: performance.now() + 1000 };
+      setWebcamHud('Duplicate scan skipped — show next card', '', 2000);
+    } else {
+      const item = res.tray_item || res.added;
+      const label = item ? `${item.card_name} (${(item.set_code || '').toUpperCase()})` : 'Card matched';
+      if (res.quad) WEBCAM.flashQuad = { pts: res.quad, color: '#22c55e', until: performance.now() + 1200 };
+      setWebcamHud(`✓ ${label}`, 'ok', 2600);
+      if (!isAuto) toast(`Matched ${label}`);
+    }
+
+    if (isAuto) {
+      const snap = sampleGray || sampleWebcamGuideGray()?.gray;
+      if (snap) {
+        WEBCAM.scannedGray = snap.slice();
+        WEBCAM.autoState = 'wait_change';
+      }
+    }
+    loadScanState();
+    S.colLoaded = false;
+  } catch (e) {
+    setWebcamHud(e.message || 'Webcam scan failed', 'warn', 2600);
+    if (!isAuto) toast(e.message, true);
+  } finally {
+    WEBCAM.busy = false;
+  }
+}
+
 // An MJPEG <img> taken out of the page is not always closed by the browser: its connection stays
 // open, and after six of them every other request to the server waited (refreshing the station
 // list restarted the stream each time). The old one is ended first; the same stream is kept.
@@ -2644,7 +3350,7 @@ function endStream() {
   const img = $('video-box').querySelector('img');
   if (img) { img.src = ''; img.dataset.station = ''; }
 }
-function stopStream() { endStream(); $('video-box').innerHTML = '<span class="muted">Stream paused</span>'; }
+function stopStream() { stopWebcam(); endStream(); $('video-box').innerHTML = '<span class="muted">Stream paused</span>'; }
 
 // The preview keeps the station's camera decoding, finding the card and encoding about 10 pictures a
 // second (some 40% of a core): it runs only while someone can see it - not while the page is hidden
@@ -2669,17 +3375,23 @@ setInterval(() => {
 }, 15000);
 document.addEventListener('visibilitychange', () => {
   if (S.activeTab !== 'scanner') return;
-  if (document.hidden) endStream();
+  if (document.hidden) { stopWebcam(); endStream(); }
+  else if (isWebcamMode()) { startWebcam(); }
   else if (!previewIdlePaused) { previewTouchedAt = Date.now(); startStream(S.activeStationId); }
 });
 
 function startStream(id) {
+  if (id === WEBCAM_ID) {
+    startWebcam();
+    return;
+  }
+  stopWebcam();
   if (document.hidden) { endStream(); return; }
-  if (!id) { previewIdlePaused = false; endStream(); $('video-box').innerHTML = '<span class="muted">Select a connected station or click <b>Upload Photo</b> to test OCR</span>'; return; }
+  if (!id) { previewIdlePaused = false; endStream(); $('video-box').innerHTML = '<span class="muted">Select a connected station, <b>This Device (Webcam)</b>, or click <b>Upload Photo</b></span>'; return; }
   const st = S.stations.find((s) => s.id === id);
   if (!st || !st.connected) {
     endStream();
-    $('video-box').innerHTML = '<span class="muted">Station is offline — waiting for connection (or click <b>Upload Photo</b>)</span>';
+    $('video-box').innerHTML = '<span class="muted">Station is offline — switch to <b>This Device (Webcam)</b> or click <b>Upload Photo</b></span>';
     return;
   }
   if (previewIdlePaused && !S.autoCapture) { previewPaused('Preview paused after 5 minutes untouched, to spare the computer'); return; }
@@ -2695,26 +3407,55 @@ async function loadStations() {
     const res = await api('/api/stations');
     S.stations = res.stations || [];
     const sel = $('station-select');
-    sel.innerHTML = S.stations.map((s) => {
+    const stationOpts = S.stations.map((s) => {
       const online = !!s.connected;
       const tag = s.owner_user_id ? 'Personal' : (s.active_user_id ? `Shared · ${esc(s.active_display_name || 'Claimed')}` : 'Shared · Available');
       return `<option value="${esc(s.id)}">${esc(s.name)} (${tag}) ${online ? '●' : '○'}</option>`;
-    }).join('') || '<option value="">No stations paired</option>';
-    if (S.stations.length) {
+    }).join('');
+    sel.innerHTML = stationOpts + `<option value="${WEBCAM_ID}">This Device (Webcam)</option>`;
+
+    if (S.activeStationId === WEBCAM_ID) {
+      sel.value = WEBCAM_ID;
+      updateStationControls();
+      if (S.activeTab === 'scanner') startStream(WEBCAM_ID);
+    } else if (S.stations.length) {
       if (!S.activeStationId || !S.stations.find((s) => s.id === S.activeStationId)) S.activeStationId = S.stations[0].id;
       sel.value = S.activeStationId;
       updateStationControls();
       if (S.activeTab === 'scanner') startStream(S.activeStationId);
     } else {
-      $('st-status-pill').textContent = 'No station';
-      $('st-status-pill').className = 'pill muted';
+      S.activeStationId = WEBCAM_ID;
+      sel.value = WEBCAM_ID;
+      updateStationControls();
+      if (S.activeTab === 'scanner') startStream(WEBCAM_ID);
     }
   } catch (e) { toast(e.message, true); }
 }
 
 function updateStationControls() {
-  const st = S.stations.find((s) => s.id === S.activeStationId);
   const pill = $('st-status-pill');
+  const webcam = isWebcamMode();
+  $('btn-rotate').hidden = webcam;
+  $('btn-focus-lock').hidden = webcam;
+  $('btn-webcam-mirror').hidden = !webcam;
+  $('btn-webcam-mirror').textContent = `Mirror: ${WEBCAM.mirror ? 'On' : 'Off'}`;
+  if (!webcam) $('webcam-device').hidden = true;
+
+  if (webcam) {
+    $('btn-claim').hidden = true; $('btn-release').hidden = true;
+    $('btn-st-rename').hidden = true; $('btn-st-forget').hidden = true;
+    $('btn-capture').classList.toggle('dim', !WEBCAM.stream);
+    $('btn-capture').title = 'Capture the card in view now (Space)';
+    $('btn-autocap').textContent = `Auto-Scan: ${WEBCAM.auto ? 'On' : 'Off'}`;
+    $('btn-autocap').classList.toggle('primary', WEBCAM.auto);
+    if (!WEBCAM.stream) {
+      pill.textContent = 'Webcam';
+      pill.className = 'pill muted';
+    }
+    return;
+  }
+
+  const st = S.stations.find((s) => s.id === S.activeStationId);
   if (!st) {
     pill.textContent = 'No station'; pill.className = 'pill muted';
     $('btn-capture').classList.add('dim');
@@ -2803,6 +3544,18 @@ async function reloadStations() {
 }
 
 $('station-select').onchange = () => { S.activeStationId = $('station-select').value; previewIdlePaused = false; previewTouchedAt = Date.now(); updateStationControls(); startStream(S.activeStationId); };
+$('webcam-device').onchange = () => {
+  WEBCAM.deviceId = $('webcam-device').value;
+  localStorage.setItem('cs_webcam_dev', WEBCAM.deviceId);
+  stopWebcam();
+  startWebcam();
+};
+$('btn-webcam-mirror').onclick = () => {
+  WEBCAM.mirror = !WEBCAM.mirror;
+  localStorage.setItem('cs_webcam_mirror', WEBCAM.mirror ? '1' : '0');
+  $('btn-webcam-mirror').textContent = `Mirror: ${WEBCAM.mirror ? 'On' : 'Off'}`;
+  if (WEBCAM.video) WEBCAM.video.classList.toggle('mirrored', WEBCAM.mirror);
+};
 $('btn-claim').onclick = async () => { await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/claim`, { method: 'POST', body: JSON.stringify({}) }); toast('Station claimed'); loadStations(); };
 $('btn-release').onclick = async () => { await api(`/api/stations/${encodeURIComponent(S.activeStationId)}/release`, { method: 'POST' }); toast('Station released'); loadStations(); };
 
@@ -2842,6 +3595,10 @@ function stationCamera() {
 }
 let captureBusy = false;
 $('btn-capture').onclick = async () => {
+  if (isWebcamMode()) {
+    await captureWebcamFrame(false);
+    return;
+  }
   if (captureBusy) return;
   captureBusy = true;
   try {
@@ -2859,6 +3616,23 @@ function syncAutoCaptureBtn(on) {
   $('btn-autocap').classList.toggle('primary', S.autoCapture);
 }
 async function setAutoCapture(enabled, stationId = S.activeStationId) {
+  if (stationId === WEBCAM_ID || (isWebcamMode() && stationId === S.activeStationId)) {
+    WEBCAM.auto = !!enabled;
+    WEBCAM.autoState = 'ready';
+    WEBCAM.steadySince = 0;
+    WEBCAM.steadyPct = 0;
+    WEBCAM.noCardGray = null;
+    $('btn-autocap').textContent = `Auto-Scan: ${WEBCAM.auto ? 'On' : 'Off'}`;
+    $('btn-autocap').classList.toggle('primary', WEBCAM.auto);
+    if (WEBCAM.auto) {
+      startWebcamAutoLoop();
+      setWebcamHud('Auto-Scan active — hold card steady inside the frame');
+    } else {
+      if (WEBCAM.autoTimer) { clearInterval(WEBCAM.autoTimer); WEBCAM.autoTimer = 0; }
+      setWebcamHud('Hold card inside frame · Press Space or click Capture');
+    }
+    return true;
+  }
   if (!stationId) { toast('No station selected', true); return false; }
   const prev = S.autoCapture;
   const next = !!enabled;
@@ -2873,7 +3647,7 @@ async function setAutoCapture(enabled, stationId = S.activeStationId) {
     return true;
   } catch (e) { syncAutoCaptureBtn(prev); toast(e.message, true); return false; }
 }
-$('btn-autocap').onclick = () => setAutoCapture(!S.autoCapture);
+$('btn-autocap').onclick = () => setAutoCapture(isWebcamMode() ? !WEBCAM.auto : !S.autoCapture);
 $('btn-rotate').onclick = async () => {
   SCAN.rotation = (SCAN.rotation + 90) % 360;
   const r = await sendStationCmd('set_rotation', [SCAN.rotation]);
@@ -3160,9 +3934,15 @@ async function undoLastScan() {
 }
 $('btn-scan-undo').onclick = undoLastScan;
 document.addEventListener('keydown', (ev) => {
-  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && S.activeTab === 'scanner' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+  if (S.activeTab !== 'scanner') return;
+  const tag = document.activeElement?.tagName || '';
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !['INPUT', 'TEXTAREA'].includes(tag)) {
     ev.preventDefault();
     undoLastScan();
+  } else if (ev.code === 'Space' && isWebcamMode() && !ev.ctrlKey && !ev.metaKey && !ev.altKey
+    && !['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(tag) && !$('modal-root')?.innerHTML) {
+    ev.preventDefault();
+    captureWebcamFrame(false);
   }
 });
 
@@ -4242,6 +5022,11 @@ function connectEvents() {
   S.sse.addEventListener('card_back_stop', (m) => {
     try {
       const ev = JSON.parse(m.data);
+      if (ev.station === 'webcam') {
+        playTone('review');
+        setWebcamHud('Card back detected — show the front of the card', 'warn', 2400);
+        return;
+      }
       if (!ev.station || ev.station === S.activeStationId) syncAutoCaptureBtn(false);
       playTone('review');
       showScanAlert('card_back', 'Card back seen',
@@ -4320,12 +5105,14 @@ function connectEvents() {
       const ev = JSON.parse(m.data);
       playTone('review');
       if (ev.action === 'pause') {
-        if (!ev.station || ev.station === S.activeStationId) syncAutoCaptureBtn(false);
+        const targetId = ev.station === 'webcam' ? WEBCAM_ID : ev.station;
+        if (targetId === WEBCAM_ID) setAutoCapture(false, WEBCAM_ID);
+        else if (!targetId || targetId === S.activeStationId) syncAutoCaptureBtn(false);
         showScanAlert('duplicate', `Same card twice${ev.card_name ? `: ${ev.card_name} (${String(ev.set_code || '').toUpperCase()} #${ev.collector_number || ''})` : ''}`,
           'Auto-capture paused. Check the review, then turn it on again.',
-          [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(ev.station) },
+          [{ label: 'Auto-Capture On', primary: true, run: () => autoCaptureOnAgain(targetId) },
            { label: 'Open Review', run: openReviewPanel }]);
-        loadStations();
+        if (targetId !== WEBCAM_ID) loadStations();
       } else {
         toast(ev.message || 'Duplicate scan detected', true);
       }

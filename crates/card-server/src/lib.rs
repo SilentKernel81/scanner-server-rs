@@ -405,6 +405,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/scan/telemetry", get(routes::scan::get_scan_telemetry))
         .route("/api/scan/prefs", patch(routes::scan::update_scan_prefs))
         .route("/api/scan/upload", post(routes::scan::upload_manual_scan))
+        .route("/api/scan/webcam", post(routes::scan::upload_webcam_scan))
         .route(
             "/api/scan/tray/to-collection",
             get(routes::scan::tray_to_collection_info),

@@ -247,8 +247,9 @@ pub async fn discover_provider_models(
     if key.is_empty() {
         return Ok(Vec::new());
     }
+    let timeout_secs = 8;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("http client: {e}"))?;
     match p.as_str() {
@@ -263,7 +264,7 @@ pub async fn discover_provider_models(
                 .bearer_auth(key)
                 .send()
                 .await
-                .map_err(|e| format!("OpenAI request failed: {e}"))?;
+                .map_err(|e| describe_reqwest_err("OpenAI", &e, timeout_secs))?;
             if !resp.status().is_success() {
                 return Err(format!("OpenAI HTTP {}", resp.status()));
             }
@@ -296,7 +297,7 @@ pub async fn discover_provider_models(
                 .get(&url)
                 .send()
                 .await
-                .map_err(|e| format!("Gemini request failed: {e}"))?;
+                .map_err(|e| describe_reqwest_err("Gemini", &e, timeout_secs))?;
             if !resp.status().is_success() {
                 return Err(format!("Gemini HTTP {}", resp.status()));
             }
@@ -328,7 +329,7 @@ pub async fn discover_provider_models(
                 .header("anthropic-version", "2023-06-01")
                 .send()
                 .await
-                .map_err(|e| format!("Anthropic request failed: {e}"))?;
+                .map_err(|e| describe_reqwest_err("Anthropic", &e, timeout_secs))?;
             if !resp.status().is_success() {
                 return Err(format!("Anthropic HTTP {}", resp.status()));
             }
@@ -366,8 +367,9 @@ pub async fn test_provider(cfg: &VisionAiConfig) -> Result<VisionAiTestResult, S
     }
     let model = cfg.effective_model();
     let t0 = Instant::now();
+    let timeout_secs = 12;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("http client: {e}"))?;
 
@@ -402,7 +404,7 @@ pub async fn test_provider(cfg: &VisionAiConfig) -> Result<VisionAiTestResult, S
                 .bearer_auth(key)
                 .send()
                 .await
-                .map_err(|e| format!("OpenAI request failed: {e}"))?;
+                .map_err(|e| describe_reqwest_err("OpenAI", &e, timeout_secs))?;
             if !resp.status().is_success() {
                 return Err(format!("OpenAI HTTP {}", resp.status()));
             }
@@ -420,7 +422,7 @@ pub async fn test_provider(cfg: &VisionAiConfig) -> Result<VisionAiTestResult, S
                 .get(&url)
                 .send()
                 .await
-                .map_err(|e| format!("Gemini request failed: {e}"))?;
+                .map_err(|e| describe_reqwest_err("Gemini", &e, timeout_secs))?;
             if !resp.status().is_success() {
                 return Err(format!("Gemini HTTP {}", resp.status()));
             }
@@ -437,7 +439,7 @@ pub async fn test_provider(cfg: &VisionAiConfig) -> Result<VisionAiTestResult, S
                 .header("anthropic-version", "2023-06-01")
                 .send()
                 .await
-                .map_err(|e| format!("Anthropic request failed: {e}"))?;
+                .map_err(|e| describe_reqwest_err("Anthropic", &e, timeout_secs))?;
             if !resp.status().is_success() {
                 return Err(format!("Anthropic HTTP {}", resp.status()));
             }
@@ -470,6 +472,16 @@ pub struct VisionAiResult {
     pub provider: String,
 }
 
+fn describe_reqwest_err(provider: &str, err: &reqwest::Error, timeout_secs: u64) -> String {
+    if err.is_timeout() {
+        return format!("{provider} timed out after {timeout_secs}s (model may still be loading)");
+    }
+    if err.is_connect() {
+        return format!("Cannot connect to {provider}: {err}");
+    }
+    format!("{provider} request failed: {err}")
+}
+
 /// Ask the Vision AI provider for one picture (the review screen's "Search with AI").
 pub async fn identify_with_vision_ai(
     jpeg_bytes: &[u8],
@@ -479,17 +491,20 @@ pub async fn identify_with_vision_ai(
     if !cfg.enabled || cfg.provider == "none" || cfg.provider.is_empty() {
         return Err("Vision AI is disabled".into());
     }
+    let provider_low = cfg.provider.to_ascii_lowercase();
+    // Local/LAN Ollama models often take 30-90s on cold VRAM load + vision tokens.
+    let timeout_secs = if provider_low == "ollama" { 120 } else { 45 };
     let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg_bytes);
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("http client error: {e}"))?;
 
-    let raw_text = match cfg.provider.to_ascii_lowercase().as_str() {
-        "openai" => call_openai(&client, cfg, &b64).await?,
-        "gemini" => call_gemini(&client, cfg, &b64).await?,
-        "anthropic" => call_anthropic(&client, cfg, &b64).await?,
-        "ollama" => call_ollama(&client, cfg, &b64).await?,
+    let raw_text = match provider_low.as_str() {
+        "openai" => call_openai(&client, cfg, &b64, timeout_secs).await?,
+        "gemini" => call_gemini(&client, cfg, &b64, timeout_secs).await?,
+        "anthropic" => call_anthropic(&client, cfg, &b64, timeout_secs).await?,
+        "ollama" => call_ollama(&client, cfg, &b64, timeout_secs).await?,
         other => return Err(format!("Unsupported Vision AI provider: {other}")),
     };
 
@@ -506,6 +521,7 @@ async fn call_openai(
     client: &reqwest::Client,
     cfg: &VisionAiConfig,
     b64: &str,
+    timeout_secs: u64,
 ) -> Result<String, String> {
     let key = cfg.effective_api_key();
     if key.is_empty() {
@@ -536,7 +552,7 @@ async fn call_openai(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("OpenAI request failed: {e}"))?;
+        .map_err(|e| describe_reqwest_err("OpenAI", &e, timeout_secs))?;
     let status = resp.status();
     let val: Value = resp.json().await.map_err(|e| format!("OpenAI decode: {e}"))?;
     if !status.is_success() {
@@ -552,6 +568,7 @@ async fn call_gemini(
     client: &reqwest::Client,
     cfg: &VisionAiConfig,
     b64: &str,
+    timeout_secs: u64,
 ) -> Result<String, String> {
     let key = cfg.effective_api_key();
     if key.is_empty() {
@@ -576,7 +593,7 @@ async fn call_gemini(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Gemini request failed: {e}"))?;
+        .map_err(|e| describe_reqwest_err("Gemini", &e, timeout_secs))?;
     let status = resp.status();
     let val: Value = resp.json().await.map_err(|e| format!("Gemini decode: {e}"))?;
     if !status.is_success() {
@@ -592,6 +609,7 @@ async fn call_anthropic(
     client: &reqwest::Client,
     cfg: &VisionAiConfig,
     b64: &str,
+    timeout_secs: u64,
 ) -> Result<String, String> {
     let key = cfg.effective_api_key();
     if key.is_empty() {
@@ -617,7 +635,7 @@ async fn call_anthropic(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Anthropic request failed: {e}"))?;
+        .map_err(|e| describe_reqwest_err("Anthropic", &e, timeout_secs))?;
     let status = resp.status();
     let val: Value = resp.json().await.map_err(|e| format!("Anthropic decode: {e}"))?;
     if !status.is_success() {
@@ -633,6 +651,7 @@ async fn call_ollama(
     client: &reqwest::Client,
     cfg: &VisionAiConfig,
     b64: &str,
+    timeout_secs: u64,
 ) -> Result<String, String> {
     let base = if cfg.base_url.trim().is_empty() {
         "http://127.0.0.1:11434"
@@ -641,23 +660,49 @@ async fn call_ollama(
     };
     let model = cfg.effective_model();
     let prompt = cfg.effective_prompt();
-    let body = json!({
+    let url = format!("{base}/api/chat");
+
+    // Disable thinking tokens by default so thinking+vision models (e.g. Qwen3.5, Gemma4)
+    // respond in seconds instead of spending 30s+ on hidden reasoning tokens. If an older
+    // non-thinking model rejects `think: false` with HTTP 400, retry once without it.
+    let mut body = json!({
         "model": model,
         "stream": false,
+        "think": false,
+        "format": "json",
+        "options": { "temperature": 0.0 },
         "messages": [{
             "role": "user",
             "content": prompt,
             "images": [b64]
         }]
     });
-    let resp = client
-        .post(format!("{base}/api/chat"))
+    let mut resp = client
+        .post(&url)
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Ollama request failed: {e}"))?;
-    let status = resp.status();
-    let val: Value = resp.json().await.map_err(|e| format!("Ollama decode: {e}"))?;
+        .map_err(|e| describe_reqwest_err("Ollama", &e, timeout_secs))?;
+    let mut status = resp.status();
+    let mut val: Value = resp.json().await.map_err(|e| format!("Ollama decode: {e}"))?;
+    if status == reqwest::StatusCode::BAD_REQUEST
+        && val
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|e| e.to_ascii_lowercase().contains("think"))
+    {
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("think");
+        }
+        resp = client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| describe_reqwest_err("Ollama", &e, timeout_secs))?;
+        status = resp.status();
+        val = resp.json().await.map_err(|e| format!("Ollama decode: {e}"))?;
+    }
     if !status.is_success() {
         return Err(format!("Ollama HTTP {status}: {val}"));
     }

@@ -6,6 +6,8 @@ use crate::reading::{IndexUpdater, ReadingEngine};
 use crate::scryfall::CatalogUpdater;
 use crate::station_hub::{EventHub, StationHub};
 use crate::user_store::UserStore;
+use card_cv::corner_net::CornerNet;
+use card_cv::detector::ObjectDetector;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,6 +24,7 @@ pub struct AppState {
     pub event_hub: Arc<EventHub>,
     pub ocr: Arc<InProcessOcr>,
     pub reading: Arc<ReadingEngine>,
+    pub card_detector: Arc<ObjectDetector>,
     pub pending_notify: Arc<Notify>,
     pub catalog_updater: CatalogUpdater,
     pub index_updater: IndexUpdater,
@@ -46,6 +49,7 @@ impl AppState {
         let shop_prices = ShopPricesDb::new(data_dir.join("shop_prices.db"));
         let ocr_pref = std::env::var("OCR_PROVIDER").unwrap_or_else(|_| "auto".to_string());
         let reading = Arc::new(ReadingEngine::load(data_dir, &cards_db));
+        let card_detector = Arc::new(ObjectDetector::new(false, CornerNet::load("auto", data_dir)));
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
             db: Arc::new(db),
@@ -55,6 +59,7 @@ impl AppState {
             event_hub: Arc::new(EventHub::default()),
             ocr: Arc::new(InProcessOcr::new(ocr_pref)),
             reading,
+            card_detector,
             pending_notify: Arc::new(Notify::new()),
             catalog_updater: CatalogUpdater::default(),
             index_updater: IndexUpdater::default(),

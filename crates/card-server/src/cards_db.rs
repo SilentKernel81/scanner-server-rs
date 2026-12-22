@@ -30,6 +30,7 @@ pub struct CardInfo {
     pub frame: String,
     pub border_color: String,
     pub finishes: Vec<String>,
+    pub games: Vec<String>,
     pub legalities: HashMap<String, String>,
     /// What sets this printing apart (Borderless, Showcase, Extended Art, Full Art, Retro
     /// frame, Etched, Surge Foil...): the card data's frame effects, promo types and so on
@@ -152,7 +153,7 @@ impl CardsDb {
              COALESCE(colors,''), COALESCE(color_identity,''), cmc,
              COALESCE(price, price_usd), COALESCE(price_foil, price_usd_foil), COALESCE(price_etched, price_usd_etched),
              COALESCE(image_uri,''), {}, COALESCE(oracle_text,''), COALESCE(released_at,''),
-             {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
+             {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
             opt("back_image_uri"),
             opt("oracle_id"),
             opt("flavor_name"),
@@ -165,6 +166,7 @@ impl CardsDb {
             opt("frame_effects"),
             opt_num("full_art"),
             opt("promo_types"),
+            opt("games"),
         )
     }
 
@@ -494,6 +496,17 @@ impl CardsDb {
             return Vec::new();
         };
         let cols = Self::select_cols(&conn);
+        let has_flavor = Self::columns(&conn).contains("flavor_name");
+        let flavor_where = if has_flavor {
+            " OR LOWER(COALESCE(flavor_name,'')) LIKE ?3"
+        } else {
+            ""
+        };
+        let flavor_where_q = if has_flavor {
+            " OR LOWER(COALESCE(flavor_name,'')) LIKE ?1"
+        } else {
+            ""
+        };
         let q = query.trim();
         let lim = limit.clamp(1, 100) as i64;
         let like = format!("%{}%", q.to_ascii_lowercase());
@@ -504,7 +517,7 @@ impl CardsDb {
             let mut stmt = match conn.prepare(&format!(
                 "SELECT {cols} FROM cards
                  WHERE LOWER(set_code) = ?1
-                   AND (?2 = '' OR LOWER(name) LIKE ?3 OR LOWER(COALESCE(flavor_name,'')) LIKE ?3 OR collector_number = ?2)
+                   AND (?2 = '' OR LOWER(name) LIKE ?3{flavor_where} OR collector_number = ?2)
                  ORDER BY CASE WHEN LOWER(name) LIKE ?4 THEN 0 ELSE 1 END, released_at DESC, name ASC
                  LIMIT ?5"
             )) {
@@ -529,7 +542,7 @@ impl CardsDb {
         } else {
             let mut stmt = match conn.prepare(&format!(
                 "SELECT {cols} FROM cards
-                 WHERE LOWER(name) LIKE ?1 OR LOWER(COALESCE(flavor_name,'')) LIKE ?1
+                 WHERE LOWER(name) LIKE ?1{flavor_where_q}
                  ORDER BY CASE WHEN LOWER(name) = ?2 THEN 0 WHEN LOWER(name) LIKE ?3 THEN 1 ELSE 2 END,
                           released_at DESC, name ASC
                  LIMIT ?4"
@@ -1440,6 +1453,7 @@ fn row_to_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardInfo> {
             &r.get::<_, String>(28)?,
         ),
         finishes: parse_finishes(&raw_finishes),
+        games: parse_finishes(&r.get::<_, String>(29)?),
         legalities,
     })
 }
@@ -1457,7 +1471,7 @@ mod finish_price_tests {
             price_usd_foil: Some(27.21), price_usd_etched: None, price_eur: None, price_eur_foil: None,
             image_uri: String::new(), back_image_uri: String::new(), oracle_text: String::new(),
             released_at: String::new(), oracle_id: String::new(), flavor_name: String::new(), frame: String::new(),
-            border_color: String::new(), finishes: vec!["foil".into()], legalities: HashMap::new(), treatments: vec![],
+            border_color: String::new(), finishes: vec!["foil".into()], games: vec![], legalities: HashMap::new(), treatments: vec![],
         };
         assert_eq!(CardsDb::price_for_finish(&card, "surge"), Some(27.21));
         assert_eq!(CardsDb::price_for_finish(&card, "foil"), Some(27.21));

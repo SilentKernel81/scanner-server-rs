@@ -41,7 +41,23 @@ pub struct ArenaImportResult {
 }
 
 fn now_iso() -> String {
-    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// Normalize bare UTC timestamps (`"YYYY-MM-DD HH:MM:SS"`) to explicit ISO-8601 UTC (`...Z`).
+fn normalize_utc_ts(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() == 19
+        && s.as_bytes().get(4) == Some(&b'-')
+        && s.as_bytes().get(7) == Some(&b'-')
+        && s.as_bytes().get(10) == Some(&b' ')
+        && s.as_bytes().get(13) == Some(&b':')
+        && s.as_bytes().get(16) == Some(&b':')
+    {
+        format!("{}T{}Z", &s[..10], &s[11..])
+    } else {
+        s.to_string()
+    }
 }
 
 pub(crate) fn open_arena_db(path: &Path) -> Result<Connection, DbError> {
@@ -115,10 +131,10 @@ pub fn read_arena_summary(arena_db_path: &Path) -> ArenaSummary {
     }
 
     if let Some(s) = kv.get("imported").and_then(Value::as_str) {
-        sum.imported = s.to_string();
+        sum.imported = normalize_utc_ts(s);
     }
     if let Some(s) = kv.get("exported").and_then(Value::as_str) {
-        sum.exported = s.to_string();
+        sum.exported = normalize_utc_ts(s);
     }
     if let Some(s) = kv.get("revision").and_then(Value::as_str) {
         sum.revision = s.to_string();
@@ -171,18 +187,75 @@ pub fn list_arena_inventory(
     };
     let off = filter.offset as i64;
 
-    let total: i64 = conn.query_row("SELECT COUNT(*) FROM inventory", [], |r| r.get(0))?;
-    let mut stmt = conn.prepare(
+    let mut wheres: Vec<String> = Vec::new();
+    let mut vals: Vec<rusqlite::types::Value> = Vec::new();
+
+    if let Some(ref s) = filter.search {
+        let q = s.trim();
+        if !q.is_empty() {
+            let pat = format!("%{}%", q.to_ascii_lowercase());
+            let idx = vals.len() + 1;
+            wheres.push(format!(
+                "(LOWER(card_name) LIKE ?{idx} OR LOWER(COALESCE(set_name,'')) LIKE ?{idx} OR LOWER(COALESCE(set_code,'')) LIKE ?{idx} OR LOWER(COALESCE(type_line,'')) LIKE ?{idx})"
+            ));
+            vals.push(rusqlite::types::Value::Text(pat));
+        }
+    }
+    if let Some(ref sc) = filter.set_code {
+        let q = sc.trim();
+        if !q.is_empty() {
+            let idx = vals.len() + 1;
+            wheres.push(format!("LOWER(COALESCE(set_code,'')) = ?{idx}"));
+            vals.push(rusqlite::types::Value::Text(q.to_ascii_lowercase()));
+        }
+    }
+    if let Some(ref fin) = filter.finish {
+        let q = fin.trim();
+        if !q.is_empty() {
+            let idx = vals.len() + 1;
+            wheres.push(format!("LOWER(COALESCE(finish,'regular')) = ?{idx}"));
+            vals.push(rusqlite::types::Value::Text(q.to_ascii_lowercase()));
+        }
+    }
+    if let Some(ref loc) = filter.location {
+        let q = loc.trim();
+        if !q.is_empty() {
+            let idx = vals.len() + 1;
+            wheres.push(format!("LOWER(COALESCE(location,'')) = ?{idx}"));
+            vals.push(rusqlite::types::Value::Text(q.to_ascii_lowercase()));
+        }
+    }
+    let where_sql = if wheres.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", wheres.join(" AND "))
+    };
+
+    let count_sql = format!("SELECT COUNT(*) FROM inventory {where_sql}");
+    let total: i64 = conn.query_row(
+        &count_sql,
+        rusqlite::params_from_iter(vals.iter().cloned()),
+        |r| r.get(0),
+    )?;
+
+    let lim_idx = vals.len() + 1;
+    let off_idx = vals.len() + 2;
+    let select_sql = format!(
         "SELECT id, COALESCE(game,'mtg'), card_id, card_name, set_name, set_code,
                 COALESCE(card_number,''), rarity, type_line, mana_cost, colors, color_identity,
                 quantity, COALESCE(condition,'Near Mint'), COALESCE(finish,'regular'),
                 timestamp, added_at, COALESCE(location,''), COALESCE(tags,'')
          FROM inventory
+         {where_sql}
          ORDER BY card_name ASC, id ASC
-         LIMIT ?1 OFFSET ?2",
-    )?;
+         LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+    );
+    let mut query_vals = vals;
+    query_vals.push(rusqlite::types::Value::Integer(lim));
+    query_vals.push(rusqlite::types::Value::Integer(off));
+    let mut stmt = conn.prepare(&select_sql)?;
     let mut items: Vec<InventoryItem> = stmt
-        .query_map(params![lim, off], |r| {
+        .query_map(rusqlite::params_from_iter(query_vals), |r| {
             Ok(InventoryItem {
                 id: r.get(0)?,
                 game: r.get(1)?,

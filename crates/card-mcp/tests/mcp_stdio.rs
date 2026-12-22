@@ -764,3 +764,219 @@ async fn mcp_import_arena() {
     srv.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn mcp_arena_find_card_rarity_exact_set_and_compact_decks() {
+    let tmp = std::env::temp_dir().join(format!("card-mcp-regressions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let data = tmp.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    seed_catalog(&data);
+
+    // Add `games` column + multiple printings of Burst Lightning (newer paper-only rare promo vs older Arena common)
+    // plus two distinct Island printings and 120 alphabetical filler cards so Arena search must filter in SQL.
+    {
+        let conn = Connection::open(data.join("cards_database.db")).unwrap();
+        conn.execute_batch("ALTER TABLE cards ADD COLUMN games TEXT;").unwrap();
+        let std_legal = r#"{"standard":"legal","commander":"legal","vintage":"legal"}"#;
+        conn.execute(
+            "INSERT INTO cards
+             (id, name, set_code, set_name, collector_number, rarity, type_line, mana_cost, cmc,
+              colors, color_identity, oracle_text, price_usd, released_at, image_uri, back_image_uri, legalities, games)
+             VALUES ('c-bl-pw26','Burst Lightning','pw26','Promo','25','rare','Instant','{R}',1.0,'R','R',
+                     'Kicker {4}',5.0,'2026-11-20','','',?1,'[\"paper\"]')",
+            params![std_legal],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO cards
+             (id, name, set_code, set_name, collector_number, rarity, type_line, mana_cost, cmc,
+              colors, color_identity, oracle_text, price_usd, released_at, image_uri, back_image_uri, legalities, games)
+             VALUES ('c-bl-fdn','Burst Lightning','fdn','Foundations','192','common','Instant','{R}',1.0,'R','R',
+                     'Kicker {4}',0.1,'2024-11-15','','',?1,'[\"paper\",\"arena\"]')",
+            params![std_legal],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO cards
+             (id, name, set_code, set_name, collector_number, rarity, type_line, mana_cost, cmc,
+              colors, color_identity, oracle_text, price_usd, released_at, image_uri, back_image_uri, legalities, games)
+             VALUES ('c-isl-fdn','Island','fdn','Foundations','274','common','Basic Land — Island','',0.0,'U','U',
+                     '',0.05,'2024-11-15','','',?1,'[\"paper\",\"arena\"]')",
+            params![std_legal],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO cards
+             (id, name, set_code, set_name, collector_number, rarity, type_line, mana_cost, cmc,
+              colors, color_identity, oracle_text, price_usd, released_at, image_uri, back_image_uri, legalities, games)
+             VALUES ('c-isl-st','Island','st','Star Trek','1','common','Basic Land — Island','',0.0,'U','U',
+                     '',0.5,'2026-01-01','','',?1,'[\"paper\"]')",
+            params![std_legal],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO cards
+             (id, name, set_code, set_name, collector_number, rarity, type_line, mana_cost, cmc,
+              colors, color_identity, oracle_text, price_usd, released_at, image_uri, back_image_uri, legalities, games)
+             VALUES ('c-lonely','The Lonely Mountain','ltr','LTR','260','rare','Land','',0.0,'R','R',
+                     '',1.0,'2023-06-23','','',?1,'[\"paper\",\"arena\"]')",
+            params![std_legal],
+        ).unwrap();
+        for i in 0..110 {
+            conn.execute(
+                "INSERT INTO cards
+                 (id, name, set_code, set_name, collector_number, rarity, type_line, mana_cost, cmc,
+                  colors, color_identity, oracle_text, price_usd, released_at, image_uri, back_image_uri, legalities, games)
+                 VALUES (?1, ?2, 'fdn', 'Foundations', ?3, 'common', 'Creature', '{1}', 1.0, 'C', 'C',
+                         '', 0.1, '2024-11-15', '', '', ?4, '[\"paper\",\"arena\"]')",
+                params![format!("c-aaa-{i:03}"), format!("Aaa Filler {i:03}"), format!("{i}"), std_legal],
+            ).unwrap();
+        }
+    }
+
+    let state = AppState::open(&data).unwrap();
+    let pw = hash_password("password123").unwrap();
+    let user = state.db.bootstrap_first_admin("alice", "Alice", &pw).unwrap();
+    let store = state.user_store(&user.id).unwrap();
+    let cdb = CollectionDb::open(&store.collection_db()).unwrap();
+
+    // Import 110 'Aaa Filler' cards + Burst Lightning (4) + The Lonely Mountain (1) into Arena
+    let mut arena_cards = Vec::new();
+    for i in 0..110 {
+        arena_cards.push(json!({"name": format!("Aaa Filler {i:03}"), "set": "FDN", "collector_number": format!("{i}"), "count": 1, "rarity": "common"}));
+    }
+    arena_cards.push(json!({"name": "Burst Lightning", "set": "FDN", "collector_number": "192", "count": 4, "rarity": "common"}));
+    arena_cards.push(json!({"name": "The Lonely Mountain", "set": "LTR", "collector_number": "260", "count": 1, "rarity": "rare"}));
+    let export_json = json!({"exported_at": "2026-12-21T23:55:00", "cards": arena_cards}).to_string();
+    card_server::arena::import_arena_files(&store.arena_inventory_db(), &cdb, &state.cards_db, &[export_json]).unwrap();
+
+    // Paper collection: 20 FDN Islands (NOT Star Trek Islands), plus 2 printings of Burst Lightning
+    for (cid, qty) in [("c-isl-fdn", 20), ("c-bl-fdn", 2), ("c-bl-pw26", 1)] {
+        cdb.add_inventory(
+            &AddInventoryInput {
+                game: None, card_id: Some(cid.into()), card_name: None, set_name: None, set_code: None,
+                card_number: None, rarity: None, type_line: None, mana_cost: None, colors: None,
+                color_identity: None, price_usd: None, quantity: Some(qty), condition: None, finish: None,
+                location: Some("Binder".into()), tags: None,
+            },
+            &state.cards_db,
+        ).unwrap();
+    }
+
+    // Two paper decks using Burst Lightning, plus one exact_set paper deck needing 17 Star Trek Islands
+    for dname in ["Deck A", "Deck B"] {
+        let dk = cdb.create_deck(&CreateDeckInput {
+            game: None, name: dname.into(), format: Some("vintage".into()), notes: None,
+            kind: Some("paper".into()), exact_set: Some(false),
+        }).unwrap();
+        cdb.upsert_deck_card(
+            dk.id,
+            &UpsertDeckCardInput { card_id: Some("c-bl-fdn".into()), card_name: "Burst Lightning".into(), quantity: Some(1), board: Some("main".into()) },
+            &state.cards_db,
+        ).unwrap();
+    }
+    let st_deck = cdb.create_deck(&CreateDeckInput {
+        game: None, name: "Welcome: Star Trek Blue".into(), format: Some("vintage".into()), notes: None,
+        kind: Some("paper".into()), exact_set: Some(true),
+    }).unwrap();
+    cdb.upsert_deck_card(
+        st_deck.id,
+        &UpsertDeckCardInput { card_id: Some("c-isl-st".into()), card_name: "Island".into(), quantity: Some(17), board: Some("main".into()) },
+        &state.cards_db,
+    ).unwrap();
+    cdb.upsert_deck_card(
+        st_deck.id,
+        &UpsertDeckCardInput { card_id: Some("c-bl-fdn".into()), card_name: "Burst Lightning".into(), quantity: Some(2), board: Some("main".into()) },
+        &state.cards_db,
+    ).unwrap();
+
+    // Arena deck to test propose_deck_changes rarity
+    let _arena_deck = cdb.create_deck(&CreateDeckInput {
+        game: None, name: "Arena Red".into(), format: Some("standard".into()), notes: None,
+        kind: Some("arena".into()), exact_set: Some(false),
+    }).unwrap();
+
+    let ro_raw = format!("csapi_{}", generate_token());
+    state.db.create_api_token(&hash_token(&ro_raw), &user.id, "RO", false).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = build_router(state);
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let api = ScannerApi::new(&format!("http://{addr}"), Some(ro_raw)).unwrap();
+
+    let resps = run_mcp_session(
+        api,
+        false,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find_card","arguments":{"name":"The Lonely Mountain","collection":"arena"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_card","arguments":{"name":"Burst Lightning","collection":"arena"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"propose_deck_changes","arguments":{"deck":"Arena Red","add":[{"name":"Burst Lightning","quantity":4}]}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_decks","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"missing_cards","arguments":{"deck":"Welcome: Star Trek Blue"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"find_card","arguments":{"name":"Burst Lightning","collection":"paper"}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"collection_summary","arguments":{"collection":"arena"}}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"find_card","arguments":{"name":"Island","collection":"paper"}}}),
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"find_spare_cards","arguments":{"preset":"buylist"}}}),
+            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"check_deck","arguments":{"deck":"Welcome: Star Trek Blue"}}}),
+        ],
+    ).await;
+
+    // 1. Arena find_card works even past row 100 alphabetically
+    let lonely = &resps[0]["result"]["structuredContent"];
+    assert_eq!(lonely["total_owned"], 1, "{lonely}");
+
+    // 2. Arena find_card & propose_deck_changes report common (FDN Arena printing), not rare (PW26 paper promo)
+    let bl_arena = &resps[1]["result"]["structuredContent"];
+    assert_eq!(bl_arena["total_owned"], 4, "{bl_arena}");
+    assert_eq!(bl_arena["card"]["rarity"], "common", "{bl_arena}");
+    let prop = &resps[2]["result"]["structuredContent"];
+    assert_eq!(prop["add"][0]["rarity"], "common", "{prop}");
+
+    // 3. list_decks and missing_cards agree on exact_set paper deck AND surface owned_in_other_printings
+    let st_summary = resps[3]["result"]["structuredContent"]["decks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "Welcome: Star Trek Blue")
+        .unwrap();
+    let st_missing = &resps[4]["result"]["structuredContent"];
+    assert_eq!(st_summary["missing"], 17, "{st_summary}");
+    assert_eq!(st_summary["owned_in_other_printings"], 17, "{st_summary}");
+    assert_eq!(st_summary["missing_any_printing"], 0, "{st_summary}");
+    assert_eq!(st_missing["copies_missing"], 17, "{st_missing}");
+    assert_eq!(st_missing["exact_set"], true, "{st_missing}");
+    assert_eq!(st_missing["copies_owned_in_other_printings"], 17, "{st_missing}");
+    assert_eq!(st_missing["copies_missing_any_printing"], 0, "{st_missing}");
+    assert_eq!(st_missing["cost_excluding_other_printings"], 0.0, "{st_missing}");
+    assert_eq!(st_missing["missing_cards"][0]["owned_in_other_printings"], 20, "{st_missing}");
+
+    // 4. find_card hoists in_decks once at top level, omits per-copy decks, and does NOT assign non-exact printings to exact_set decks
+    let bl_paper = &resps[5]["result"]["structuredContent"];
+    assert_eq!(bl_paper["total_owned"], 3, "{bl_paper}");
+    let in_decks: Vec<&str> = bl_paper["in_decks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(in_decks.contains(&"Deck A") && in_decks.contains(&"Deck B"), "{bl_paper}");
+    for entry in bl_paper["owned_entries"].as_array().unwrap() {
+        assert!(entry.get("decks").is_none(), "should not repeat decks per copy: {entry}");
+    }
+    let isl_paper = &resps[7]["result"]["structuredContent"];
+    let isl_decks: Vec<&str> = isl_paper["in_decks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(!isl_decks.contains(&"Welcome: Star Trek Blue"), "FDN Island must not claim exact_set Star Trek deck: {isl_paper}");
+
+    // 5. Arena imported timestamp explicitly marks UTC with 'Z'
+    let summary = &resps[6]["result"]["structuredContent"];
+    let imported = summary["arena"]["imported"].as_str().unwrap_or("");
+    assert!(imported.ends_with('Z'), "expected UTC Z suffix, got '{imported}'");
+
+    // 6. find_spare_cards preset=buylist explains when buylist data is not loaded
+    let spares = &resps[8]["result"]["structuredContent"];
+    assert!(spares["buylist_note"].as_str().unwrap_or("").contains("Update Shop Prices"), "{spares}");
+
+    // 7. check_deck totals also include owned_in_other_printings and missing_any_printing
+    let chk = &resps[9]["result"]["structuredContent"];
+    assert_eq!(chk["totals"]["missing"], 17, "{chk}");
+    assert_eq!(chk["totals"]["owned_in_other_printings"], 17, "{chk}");
+    assert_eq!(chk["totals"]["missing_any_printing"], 0, "{chk}");
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

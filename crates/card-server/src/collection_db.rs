@@ -136,11 +136,21 @@ pub struct DeckSummary {
     pub card_count: i64,
     pub owned_count: i64,
     pub missing_count: i64,
+    /// When `exact_set = true`, how many missing exact-printing slots are covered by other printings owned.
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub owned_other_printings_count: i64,
+    /// When `exact_set = true`, how many cards are still missing even counting any printing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_any_printing: Option<i64>,
     pub color_identity: String,
     pub total_value: Option<f64>,
     pub commanders: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,6 +162,9 @@ pub struct DeckCardItem {
     pub quantity: i64,
     pub board: String,
     pub owned_quantity: i64,
+    /// When the deck has `exact_set = true`, how many copies the user owns in OTHER printings.
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub owned_other_printings: i64,
     pub image_uri: Option<String>,
     pub back_image_uri: Option<String>,
     pub mana_cost: Option<String>,
@@ -855,8 +868,8 @@ impl CollectionDb {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        // Map lowercase card_name -> Vec<deck_name> for the user's paper decks
-        let decks_by_card = self.decks_by_card_name("paper");
+        // Map lowercase card_name -> Vec<deck_name> (non-exact decks) and card_id -> Vec<deck_name> (exact_set decks)
+        let (decks_by_name, decks_by_exact_id) = self.decks_by_card_for_paper();
         let trade_holds = self.open_trade_holds();
         let batch_map = self.batches_by_inventory();
 
@@ -918,9 +931,21 @@ impl CollectionDb {
                     }
                 }
             }
-            if let Some(ds) = decks_by_card.get(&item.card_name.to_ascii_lowercase()) {
-                item.decks = ds.clone();
+            let mut dlist: Vec<String> = decks_by_name
+                .get(&item.card_name.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default();
+            if let Some(ref cid) = item.card_id {
+                if let Some(ex) = decks_by_exact_id.get(cid) {
+                    for d in ex {
+                        if !dlist.contains(d) {
+                            dlist.push(d.clone());
+                        }
+                    }
+                }
             }
+            dlist.sort();
+            item.decks = dlist;
             if let Some((hq, tnames)) = trade_holds.get(&item.id) {
                 item.held_quantity = *hq;
                 item.trades = tnames.clone();
@@ -1709,6 +1734,42 @@ impl CollectionDb {
 
     // ---- Decks ----
 
+    pub fn decks_by_card_for_paper(&self) -> (HashMap<String, Vec<String>>, HashMap<String, Vec<String>>) {
+        let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+        let mut by_id: HashMap<String, Vec<String>> = HashMap::new();
+        if let Ok(mut st) = self.conn.prepare(
+            "SELECT LOWER(dc.card_name), COALESCE(dc.card_id,''), d.name, COALESCE(d.exact_set,0)
+             FROM deck_cards dc
+             JOIN decks d ON d.id = dc.deck_id
+             WHERE d.kind = 'paper'
+             ORDER BY d.name ASC",
+        ) {
+            if let Ok(rows) = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                ))
+            }) {
+                for (cname, cid, dname, exact) in rows.flatten() {
+                    if exact && !cid.is_empty() {
+                        let entry = by_id.entry(cid).or_default();
+                        if !entry.contains(&dname) {
+                            entry.push(dname);
+                        }
+                    } else {
+                        let entry = by_name.entry(cname).or_default();
+                        if !entry.contains(&dname) {
+                            entry.push(dname);
+                        }
+                    }
+                }
+            }
+        }
+        (by_name, by_id)
+    }
+
     pub fn decks_by_card_name(&self, deck_kind: &str) -> HashMap<String, Vec<String>> {
         let mut map: HashMap<String, Vec<String>> = HashMap::new();
         if let Ok(mut st) = self.conn.prepare(
@@ -1788,6 +1849,8 @@ impl CollectionDb {
                 card_count: r.get(8)?,
                 owned_count: 0,
                 missing_count: 0,
+                owned_other_printings_count: 0,
+                missing_any_printing: None,
                 color_identity: String::new(),
                 total_value: None,
                 commanders: Vec::new(),
@@ -1831,6 +1894,15 @@ impl CollectionDb {
                 "SELECT LOWER(card_name), SUM(quantity) FROM inventory GROUP BY LOWER(card_name)",
             )?;
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.flatten().collect()
+        };
+        let owned_paper_by_id: HashMap<String, i64> = {
+            let mut st = self.conn.prepare(
+                "SELECT card_id, SUM(quantity) FROM inventory WHERE COALESCE(card_id,'') != '' GROUP BY card_id",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
             rows.flatten().collect()
         };
         let owned_arena: HashMap<String, i64> = arena_db_path
@@ -1878,11 +1950,14 @@ impl CollectionDb {
         for d in &mut decks {
             let mut owned_total = 0i64;
             let mut missing_total = 0i64;
+            let mut other_total = 0i64;
+            let mut missing_any_total = 0i64;
             let mut val_total = 0.0f64;
             let mut ci_flags = [false; 5]; // W U B R G
             let mut cover_art: Option<String> = None;
             let mut best_val_art: Option<(f64, String)> = None;
             let is_arena = d.kind == "arena";
+            let exact_set = !is_arena && d.exact_set;
             let owned_map = if is_arena { &owned_arena } else { &owned_paper };
 
             if let Some(cards) = by_deck.get(&d.id) {
@@ -1894,18 +1969,35 @@ impl CollectionDb {
                         .or_else(|| by_name.get(&c.card_name.to_ascii_lowercase()));
                     // A commander deck's side board: cards being considered, not part of the deck
                     let considered = c.board == "side" && crate::legality::is_commander_format(&d.format);
-                    let mut owned = owned_map
+                    let total_by_name = owned_map
                         .get(&c.card_name.to_ascii_lowercase())
                         .copied()
                         .unwrap_or(0);
+                    let (mut owned, owned_other) = if exact_set {
+                        let by_id = c
+                            .card_id
+                            .as_ref()
+                            .and_then(|id| owned_paper_by_id.get(id))
+                            .copied()
+                            .unwrap_or(0);
+                        (by_id, (total_by_name - by_id).max(0))
+                    } else {
+                        (total_by_name, 0)
+                    };
                     // Arena hands out basic lands (as the deck's own page counts them)
                     if is_arena && info.is_some_and(|i| crate::legality::is_basic_land(&i.type_line, &i.name)) {
                         owned = owned.max(c.quantity);
                     }
                     let have = owned.min(c.quantity);
                     if !considered {
+                        let need = (c.quantity - have).max(0);
                         owned_total += have;
-                        missing_total += (c.quantity - have).max(0);
+                        missing_total += need;
+                        if exact_set {
+                            let covered = need.min(owned_other);
+                            other_total += covered;
+                            missing_any_total += (need - covered).max(0);
+                        }
                     }
                     if let Some(info) = info {
                         for ch in info.color_identity.chars() {
@@ -1939,6 +2031,8 @@ impl CollectionDb {
 
             d.owned_count = owned_total;
             d.missing_count = missing_total;
+            d.owned_other_printings_count = other_total;
+            d.missing_any_printing = exact_set.then_some(missing_any_total);
             d.cover_image = cover_art.or_else(|| best_val_art.map(|(_, a)| a));
             let mut ci = String::new();
             for (flag, ch) in ci_flags.iter().zip(['W', 'U', 'B', 'R', 'G']) {
@@ -2028,6 +2122,8 @@ impl CollectionDb {
                         card_count: r.get(8)?,
                         owned_count: 0,
                         missing_count: 0,
+                        owned_other_printings_count: 0,
+                        missing_any_printing: None,
                         color_identity: String::new(),
                         total_value: None,
                         commanders: Vec::new(),
@@ -2108,16 +2204,19 @@ impl CollectionDb {
             .query_map(params![deck_id], |r| {
                 let cname: String = r.get(2)?;
                 let cid: Option<String> = r.get(3)?;
-                let owned = if exact_set {
-                    cid.as_ref()
+                let total_by_name = owned_by_name
+                    .get(&cname.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or(0);
+                let (owned, owned_other) = if exact_set {
+                    let by_id = cid
+                        .as_ref()
                         .and_then(|id| owned_by_id.get(id))
                         .copied()
-                        .unwrap_or(0)
+                        .unwrap_or(0);
+                    (by_id, (total_by_name - by_id).max(0))
                 } else {
-                    owned_by_name
-                        .get(&cname.to_ascii_lowercase())
-                        .copied()
-                        .unwrap_or(0)
+                    (total_by_name, 0)
                 };
                 Ok(DeckCardItem {
                     id: r.get(0)?,
@@ -2127,6 +2226,7 @@ impl CollectionDb {
                     quantity: r.get(4)?,
                     board: r.get(5)?,
                     owned_quantity: owned,
+                    owned_other_printings: owned_other,
                     image_uri: None,
                     back_image_uri: None,
                     mana_cost: None,
@@ -2156,6 +2256,8 @@ impl CollectionDb {
         let mut total_val = 0.0f64;
         let mut owned_total = 0i64;
         let mut missing_total = 0i64;
+        let mut other_total = 0i64;
+        let mut missing_any_total = 0i64;
         let mut ci_flags = [false; 5];
         let mut cover_art: Option<String> = None;
         let mut fallback_art: Option<String> = None;
@@ -2179,8 +2281,14 @@ impl CollectionDb {
             let considered = c.board == "side" && crate::legality::is_commander_format(&deck.format);
             let have = c.owned_quantity.min(c.quantity);
             if !considered {
+                let need = (c.quantity - have).max(0);
                 owned_total += have;
-                missing_total += (c.quantity - have).max(0);
+                missing_total += need;
+                if exact_set {
+                    let covered = need.min(c.owned_other_printings);
+                    other_total += covered;
+                    missing_any_total += (need - covered).max(0);
+                }
             }
 
             if let Some(info) = info {
@@ -2242,6 +2350,8 @@ impl CollectionDb {
 
         deck.owned_count = owned_total;
         deck.missing_count = missing_total;
+        deck.owned_other_printings_count = other_total;
+        deck.missing_any_printing = exact_set.then_some(missing_any_total);
         deck.cover_image = cover_art.or(fallback_art);
         let mut ci = String::new();
         for (flag, ch) in ci_flags.iter().zip(['W', 'U', 'B', 'R', 'G']) {

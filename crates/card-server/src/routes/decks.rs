@@ -587,34 +587,73 @@ async fn precon_by_file(
     Ok((listing, entries))
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct PreconViewQuery {
+    pub kind: Option<String>,
+}
+
 /// `GET /api/precons/{file}`: a printed precon's cards (the printings in the box) and the
-/// copies of each owned (paper).
+/// copies of each owned (`kind=paper` default, or `kind=arena`).
 pub async fn precon_view(
     State(st): State<AppState>,
     auth: AuthUser,
     Path(file): Path<String>,
+    Query(q): Query<PreconViewQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (listing, entries) = precon_by_file(&st, &file).await?;
     let (found, unknown) = deck_ideas::resolve_precon(&st.cards_db, &entries);
-    let owned = owned_of(&auth, "paper")?;
+    let is_arena = q.kind.as_deref().is_some_and(|k| k.eq_ignore_ascii_case("arena"));
+    let owned = owned_of(&auth, if is_arena { "arena" } else { "paper" })?;
     let mut total = 0i64;
     let mut have = 0i64;
+    let mut missing_val = 0.0f64;
+    let mut missing_wc: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let cards: Vec<_> = found
         .iter()
         .map(|(e, c)| {
-            let o = owned.get(&c.name.to_lowercase()).copied().unwrap_or(0);
+            let mut o = owned.get(&c.name.to_lowercase()).copied().unwrap_or(0);
+            let is_basic = crate::legality::is_basic_land(&c.type_line, &c.name);
+            if is_arena && is_basic {
+                o = o.max(e.quantity);
+            }
+            let h = o.min(e.quantity);
+            let miss = (e.quantity - h).max(0);
             total += e.quantity;
-            have += o.min(e.quantity);
+            have += h;
+            if miss > 0 {
+                if is_arena {
+                    if !is_basic && !c.rarity.is_empty() {
+                        *missing_wc.entry(c.rarity.to_ascii_lowercase()).or_insert(0) += miss;
+                    }
+                } else if let Some(p) = c.price_usd {
+                    missing_val += p * miss as f64;
+                }
+            }
             json!({
                 "name": c.name, "card_id": c.id, "quantity": e.quantity, "board": e.board,
                 "set": c.set_code, "number": c.collector_number, "finish": e.finish,
-                "image_uri": c.image_uri, "type_line": c.type_line, "owned": o,
+                "rarity": c.rarity, "image_uri": c.image_uri, "type_line": c.type_line, "owned": o,
             })
         })
         .collect();
+    let missing = (total - have).max(0);
+    let owned_percent = if total > 0 {
+        ((have as f64 / total as f64) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
     Ok(Json(json!({
-        "success": true, "precon": listing, "cards": cards, "unknown": unknown,
-        "total": total, "owned": have,
+        "success": true,
+        "precon": listing,
+        "kind": if is_arena { "arena" } else { "paper" },
+        "cards": cards,
+        "unknown": unknown,
+        "total": total,
+        "owned": have,
+        "missing": missing,
+        "owned_percent": owned_percent,
+        "missing_value_usd": (!is_arena).then(|| (missing_val * 100.0).round() / 100.0),
+        "missing_wildcards": missing_wc,
     })))
 }
 
@@ -707,10 +746,15 @@ pub async fn precon_own(
             board: e.board.clone(),
         });
     }
+    let deck_format = if matches!(listing.kind.as_str(), "Welcome Deck" | "Jumpstart") {
+        "casual".to_string()
+    } else {
+        listing.format.clone()
+    };
     let deck = cdb.create_deck(&CreateDeckInput {
         game: Some("mtg".into()),
         name,
-        format: Some(listing.format.clone()),
+        format: Some(deck_format),
         notes: Some(format!("{} ({}, {})", listing.name, listing.set, listing.kind)),
         kind: Some("paper".into()),
         exact_set: Some(true),

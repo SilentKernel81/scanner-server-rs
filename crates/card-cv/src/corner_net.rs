@@ -1,6 +1,6 @@
-use card_cv::geom::Point;
-use card_cv::img::{warp_window_replicate, ImgRgb};
-use card_cv::ort_loader;
+use crate::geom::Point;
+use crate::img::{warp_window_replicate, ImgRgb};
+use crate::ort_loader;
 use ort::session::Session;
 use ort::value::Tensor;
 use std::path::{Path, PathBuf};
@@ -57,10 +57,25 @@ impl CornerNet {
     }
 
     fn find_model(top_dir: &Path) -> Option<PathBuf> {
-        let mut candidates = vec![top_dir.join("models/corner_net.onnx")];
+        let mut candidates = Vec::new();
+        if let Ok(env_p) = std::env::var("CORNER_NET_PATH") {
+            if !env_p.is_empty() {
+                candidates.push(PathBuf::from(env_p));
+            }
+        }
+        candidates.push(top_dir.join("models/corner_net.onnx"));
+        candidates.push(top_dir.join("corner_net.onnx"));
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 candidates.push(dir.join("corner_net.onnx"));
+                for anc in dir.ancestors().take(5) {
+                    candidates.push(anc.join("models/corner_net.onnx"));
+                }
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            for anc in cwd.ancestors().take(4) {
+                candidates.push(anc.join("models/corner_net.onnx"));
             }
         }
         candidates.into_iter().find(|p| p.is_file())

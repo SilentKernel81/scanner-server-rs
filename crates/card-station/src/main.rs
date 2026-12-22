@@ -1,8 +1,6 @@
 mod camera;
 mod config;
-mod corner_net;
 mod debug_trace;
-mod detector;
 mod dropper;
 mod focus;
 mod login;
@@ -11,6 +9,8 @@ mod server_link;
 mod setup_web;
 mod tray;
 mod uploader;
+
+pub use card_cv::{corner_net, detector};
 
 use clap::Parser;
 use config::{

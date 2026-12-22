@@ -1,8 +1,8 @@
-use crate::corner_net::CornerNet;
-use card_cv::geom::{
+use crate::corner_net::{CornerNet, STAGE1_SKIP_REFINE};
+use crate::geom::{
     convex_hull, find_component_boundaries, min_area_rect, order_card_corners, polygon_area, Point,
 };
-use card_cv::img::{
+use crate::img::{
     canny_edges, gaussian_blur_5x5, morph_close, resize_area_rgb,
     warp_perspective_linear_replicate, ImgRgb,
 };
@@ -81,7 +81,7 @@ pub fn bbox_from_corners(c: &[Point; 4], w: usize, h: usize) -> (usize, usize, u
     (min_x, min_y, max_x, max_y)
 }
 
-/// Perspective-corrected card warp (portrait 630x880 or sized to actual pixel density).
+/// Perspective-corrected card warp (portrait sized to actual pixel density).
 pub fn warp_card(rgb: &ImgRgb, corners: [Point; 4]) -> Option<ImgRgb> {
     let c = order_card_corners(corners);
     let w = c[0].dist(c[1]).max(c[3].dist(c[2])).round() as usize;
@@ -110,7 +110,7 @@ impl ObjectDetector {
     pub fn detect_with(&self, rgb: &ImgRgb, previous: Option<[Point; 4]>, outline_when_sure: bool) -> Option<Detection> {
         if let Some(ref net) = self.neural {
             let found = net.find(rgb, previous);
-            if !outline_when_sure && found.is_some_and(|(_, score)| score < crate::corner_net::STAGE1_SKIP_REFINE) {
+            if !outline_when_sure && found.is_some_and(|(_, score)| score < STAGE1_SKIP_REFINE) {
                 return None;
             }
             if let Some((corners, score)) = found {
@@ -132,7 +132,7 @@ impl ObjectDetector {
     /// (within 25%), upright unless landscape is allowed, and not the whole picture.
     /// Returns `(ordered, clipped)` where `clipped = true` if any corner extends more than 3%
     /// outside the frame (up to 20% — catches half-dropped cards hanging off the tray edge).
-    fn plausible_neural_checked(&self, corners: [Point; 4], score: f32, rgb: &ImgRgb) -> Option<([Point; 4], bool)> {
+    pub fn plausible_neural_checked(&self, corners: [Point; 4], score: f32, rgb: &ImgRgb) -> Option<([Point; 4], bool)> {
         if score < 0.5 || corners.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
             return None;
         }
@@ -195,8 +195,7 @@ impl ObjectDetector {
     /// The card's corners measured again on the full-resolution capture frame, when live tracking ran
     /// at half resolution (legacy `_refine_capture_corners`): one corner-network window around them.
     /// Kept only when the network is sure, the result is a card, and no corner moved more than 3% of
-    /// the card's diagonal; otherwise the tracked corners stand. Measured 2026-12-19 on six live
-    /// frames: picture similarity 0.624 -> 0.639 on average, the lead higher in five of six.
+    /// the card's diagonal; otherwise the tracked corners stand.
     pub fn refine_for_capture(&self, frame: &ImgRgb, corners: [Point; 4]) -> [Point; 4] {
         let Some(ref net) = self.neural else {
             return corners;
@@ -341,7 +340,7 @@ mod capture_refine_tests {
     #[test]
     fn a_capture_measures_the_corners_again_at_full_resolution_within_bounds() {
         let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        if card_cv::ort_loader::find_ort_dylib().is_none() {
+        if crate::ort_loader::find_ort_dylib().is_none() {
             eprintln!("skipped: no ONNX runtime");
             return;
         }

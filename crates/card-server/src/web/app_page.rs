@@ -254,14 +254,17 @@ const APP_HTML: &str = r#"<!doctype html>
                 <option value="">All formats</option>
                 <option value="commander">Commander</option>
                 <option value="standard">Standard</option>
-                <option value="historic">Historic</option>
-                <option value="brawl">Brawl</option>
-                <option value="timeless">Timeless</option>
-                <option value="alchemy">Alchemy</option>
                 <option value="modern">Modern</option>
                 <option value="pioneer">Pioneer</option>
                 <option value="pauper">Pauper</option>
                 <option value="legacy">Legacy</option>
+                <option value="vintage">Vintage</option>
+                <option value="historic">Historic</option>
+                <option value="brawl">Brawl</option>
+                <option value="standardbrawl">Standard Brawl</option>
+                <option value="timeless">Timeless</option>
+                <option value="alchemy">Alchemy</option>
+                <option value="oathbreaker">Oathbreaker</option>
                 <option value="casual">Casual</option>
               </select>
               <select id="deck-sort">
@@ -300,6 +303,13 @@ const APP_HTML: &str = r#"<!doctype html>
                   <option value="pioneer">Pioneer</option>
                   <option value="pauper">Pauper</option>
                   <option value="legacy">Legacy</option>
+                  <option value="vintage">Vintage</option>
+                  <option value="historic">Historic</option>
+                  <option value="brawl">Brawl</option>
+                  <option value="standardbrawl">Standard Brawl</option>
+                  <option value="timeless">Timeless</option>
+                  <option value="alchemy">Alchemy</option>
+                  <option value="oathbreaker">Oathbreaker</option>
                   <option value="casual">Casual</option>
                 </select>
                 <button class="sm" id="db-save-meta">Save</button>
@@ -480,12 +490,14 @@ const APP_HTML: &str = r#"<!doctype html>
 
           <div class="row" style="margin-bottom:0.65rem">
             <select id="station-select" style="min-width:190px"></select>
+            <select id="webcam-device" hidden title="Choose camera device" style="max-width:190px"></select>
             <button id="btn-claim" hidden>Use Station</button>
             <button id="btn-release" hidden>Release</button>
             <button class="sm" id="btn-st-rename" hidden title="Give this station a name of your own">Rename</button>
             <button class="sm danger" id="btn-st-forget" hidden title="Remove this station from the list (it must be off)">Forget</button>
             <button class="primary big" id="btn-capture">Capture</button>
             <button class="big" id="btn-autocap">Auto-Capture: Off</button>
+            <button class="sm" id="btn-webcam-mirror" hidden title="Mirror live preview (captured image is never flipped)">Mirror: On</button>
             <button class="sm" id="btn-rotate">Rotate 90&deg;</button>
             <button class="sm" id="btn-focus-lock">Lock Focus</button>
           </div>

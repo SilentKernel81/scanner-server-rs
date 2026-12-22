@@ -214,12 +214,14 @@ pub async fn find_spares(
     )?;
     let total_value: f64 = items.iter().map(|i| i.total_value).sum();
     let total_copies: i64 = items.iter().map(|i| i.spare_quantity).sum();
+    let shop_stats = st.shop_prices.stats();
     Ok(Json(json!({
         "success": true,
         "count": items.len(),
         "total_copies": total_copies,
         "total_value": (total_value * 100.0).round() / 100.0,
         "price_source": src,
+        "buylist_date": shop_stats.get("buylist_date").cloned().unwrap_or(serde_json::Value::Null),
         "items": items,
     })))
 }
