@@ -295,7 +295,8 @@ details.multi-filter .multi-panel {
   background: var(--bg-deep); border: 1px solid var(--border); color: var(--muted);
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.mini-tag.deck { border-color: rgba(56, 189, 248, 0.4); color: #7dd3fc; background: rgba(56, 189, 248, 0.1); }
+.mini-tag.deck { border-color: rgba(56, 189, 248, 0.4); color: #7dd3fc; background: rgba(56, 189, 248, 0.1); cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; }
+.mini-tag.deck:hover { background: rgba(56, 189, 248, 0.24); border-color: rgba(56, 189, 248, 0.75); color: #bae6fd; }
 .mini-tag.free { border-color: rgba(52, 211, 153, 0.45); color: #6ee7b7; background: rgba(16, 185, 129, 0.12); }
 
 /* Rarity indicator dot */

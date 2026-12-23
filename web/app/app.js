@@ -857,6 +857,39 @@ function toggleSelect(id, idx, shiftKey, checked) {
   updateBulkBar();
 }
 
+function deckTagHtml(name, isArena = false) {
+  return `<span class="mini-tag deck" data-deck-name="${esc(name)}" data-deck-kind="${isArena ? 'arena' : 'paper'}" title="Open deck: ${esc(name)}">${esc(name)}</span>`;
+}
+
+function wireDeckTagClicks(root) {
+  if (!root) return;
+  root.querySelectorAll('.mini-tag.deck[data-deck-name]').forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      openDeckByName(el.dataset.deckName, el.dataset.deckKind || 'paper');
+    };
+  });
+}
+
+async function openDeckByName(deckName, kind = 'paper') {
+  if (!deckName) return;
+  if (!S.decks.length) {
+    try {
+      const res = await api('/api/decks');
+      S.decks = res.decks || [];
+    } catch (_) {}
+  }
+  const match = S.decks.find((d) => d.name === deckName && (d.kind || 'paper') === kind)
+    || S.decks.find((d) => d.name === deckName);
+  if (!match) {
+    toast(`Deck "${deckName}" not found`, true);
+    return;
+  }
+  if ($('modal-root') && $('modal-root').innerHTML) closeCardWindow();
+  S.activeDeckId = match.id;
+  switchTab('decks');
+}
+
 function renderCollection() {
   hideHoverPreview();
   const wrap = $('col-content');
@@ -893,7 +926,7 @@ function renderCollection() {
         : `<div class="art-fallback">${esc(it.card_name)}</div>`;
       const extraTags = [];
       if (!isArena && it.location) extraTags.push(`<span class="mini-tag">${esc(it.location)}</span>`);
-      for (const dn of (it.decks || []).slice(0, 2)) extraTags.push(`<span class="mini-tag deck">${esc(dn)}</span>`);
+      for (const dn of (it.decks || []).slice(0, 2)) extraTags.push(deckTagHtml(dn, isArena));
       if (it.decks && it.decks.length && it.free_quantity != null && it.free_quantity > 0) {
         extraTags.push(`<span class="mini-tag free" title="${it.free_quantity} spare ${it.free_quantity === 1 ? 'copy' : 'copies'} not needed by decks">${it.free_quantity} free</span>`);
       }
@@ -929,6 +962,7 @@ function renderCollection() {
           tile.classList.toggle('selected', S.selectedIds.has(it.id));
         };
       }
+      wireDeckTagClicks(tile);
       tile.dataset.item = itemKey(it);
       tile.onclick = () => openCardModal(it, tile.querySelector('.card-tile-art img') || tile);
       grid.appendChild(tile);
@@ -999,7 +1033,7 @@ function renderCollection() {
       const fin = it.finish && it.finish !== 'regular' ? `<span class="pill foil">${esc(it.finish)}</span>` : `<span class="muted">regular</span>`;
       const locDecks = [
         (!isArena && it.location) ? `<span class="mini-tag">${esc(it.location)}</span>` : '',
-        ...(it.decks || []).slice(0, 2).map((d) => `<span class="mini-tag deck">${esc(d)}</span>`),
+        ...(it.decks || []).slice(0, 2).map((d) => deckTagHtml(d, isArena)),
         (it.decks && it.decks.length && it.free_quantity != null && it.free_quantity > 0)
           ? `<span class="mini-tag free" title="${it.free_quantity} spare ${it.free_quantity === 1 ? 'copy' : 'copies'} not needed by decks">${it.free_quantity} free</span>`
           : '',
@@ -1036,6 +1070,7 @@ function renderCollection() {
         tr.querySelector('.q-dec').onclick = (ev) => { ev.stopPropagation(); stepQty(it, -1); };
         tr.querySelector('.q-inc').onclick = (ev) => { ev.stopPropagation(); stepQty(it, +1); };
       }
+      wireDeckTagClicks(tr);
       hoverPicture(tr.querySelector('img.thumb'), it.image_uri);
       tr.dataset.item = itemKey(it);
       tr.onclick = () => openCardModal(it, tr.querySelector('img.thumb') || tr);
@@ -1294,7 +1329,7 @@ async function openCardModal(it, origin = null) {
                 <span class="pill muted">${esc(it.set_name || '')}</span>
                 <span class="pill arena">Owned in Arena: &times;${it.quantity}</span>
               </div>
-              ${it.decks && it.decks.length ? `<div class="row" style="margin:0.5rem 0"><span class="muted">In Arena decks:</span> ${it.decks.map((d) => `<span class="mini-tag deck">${esc(d)}</span>`).join('')}</div>` : ''}
+              ${it.decks && it.decks.length ? `<div class="row" style="margin:0.5rem 0"><span class="muted">In Arena decks:</span> ${it.decks.map((d) => deckTagHtml(d, true)).join('')}</div>` : ''}
               ${arenaDecks.length ? `<div class="row" style="margin-top:0.9rem"><select id="m-deck">${deckOpts}</select><button class="sm primary" id="m-add-deck">+ Add to Arena Deck</button></div>` : ''}
               <p class="muted" style="margin-top:0.9rem">MTG Arena cards are read-only here — re-import from Arena to update counts.</p>
             </div>
@@ -1303,6 +1338,7 @@ async function openCardModal(it, origin = null) {
       </div>`;
     const close = () => closeCardWindow();
     growCardWindow();
+    wireDeckTagClicks(root);
     $('m-close').onclick = close;
     $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
     if ($('m-flip')) $('m-flip').onclick = () => { modalShowingBack = !modalShowingBack; $('m-art').src = modalShowingBack ? it.back_image_uri : it.image_uri; };
@@ -1344,7 +1380,7 @@ async function openCardModal(it, origin = null) {
           <div>
             <div style="font-weight:600;color:var(--text-strong)">${esc(it.type_line || '')}</div>
             ${it.oracle_text ? `<div class="oracle-box">${esc(it.oracle_text)}</div>` : ''}
-            ${it.decks && it.decks.length ? `<div class="row" style="margin:0.5rem 0"><span class="muted">In decks:</span> ${it.decks.map((d) => `<span class="mini-tag deck">${esc(d)}</span>`).join('')}${it.free_quantity != null && it.free_quantity > 0 ? `<span class="mini-tag free">${it.free_quantity} free</span>` : ''}</div>` : ''}
+            ${it.decks && it.decks.length ? `<div class="row" style="margin:0.5rem 0"><span class="muted">In decks:</span> ${it.decks.map((d) => deckTagHtml(d, false)).join('')}${it.free_quantity != null && it.free_quantity > 0 ? `<span class="mini-tag free">${it.free_quantity} free</span>` : ''}</div>` : ''}
             ${it.trades && it.trades.length ? `<div class="row" style="margin:0.4rem 0"><span class="muted">Open trade hold (&times;${it.held_quantity || 1}):</span> ${it.trades.map((t) => `<span class="mini-tag trade">${esc(t)}</span>`).join('')}</div>` : ''}
             ${it.buylist_usd != null ? `<div class="muted" style="font-size:0.8rem;margin:0.3rem 0">Card Kingdom Buylist: <strong style="color:var(--accent-ink)">${fmtMoney(it.buylist_usd, '$')}</strong> / copy</div>` : ''}
 
@@ -1388,6 +1424,7 @@ async function openCardModal(it, origin = null) {
 
   const close = (changed) => closeCardWindow(changed === true);
   growCardWindow();
+  wireDeckTagClicks(root);
   $('m-close').onclick = close;
   $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
   if ($('m-flip')) {
@@ -2498,7 +2535,7 @@ function renderDeckBuilder() {
             <span>${c.quantity}</span>
             <button class="dc-inc">+</button>
           </div>
-          <div class="deck-row-name" title="${esc(c.card_name)}"><span>${esc(c.card_name)}</span>${alsoInHtml(c)}</div>
+          <div class="deck-row-name" title="${esc(c.card_name)}"><span>${esc(c.card_name)}</span>${d.exact_set && c.set_code ? ` <span class="muted" style="font-size:0.75rem">${esc(c.set_code.toUpperCase())}${c.card_number ? ' #' + esc(c.card_number) : ''}</span>` : ''}${alsoInHtml(c)}</div>
           <span style="white-space:nowrap">${renderManaCost(c.mana_cost)}</span>
           <span class="${miss ? 'owned-miss' : 'owned-ok'}">${miss ? `Need ${miss}` : '✓'}</span>
           <span class="muted num" style="font-size:0.78rem">${c.price_usd != null ? fmtMoney(c.price_usd) : ''}</span>`;
