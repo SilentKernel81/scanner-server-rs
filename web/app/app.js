@@ -686,13 +686,14 @@ function applyFiltersAndRender() {
     return true;
   };
 
+  const allInDeck = (it) => (it.free_quantity != null ? it.free_quantity <= 0 : !!(it.decks && it.decks.length > 0));
   const out = S.allItems.filter((it) => {
     if (hasInvertibleFilter) {
       const matched = matchesActiveFilters(it);
       if (f.not ? matched : !matched) return false;
-      if (f.notInDeck && it.decks && it.decks.length > 0) return false;
+      if (f.notInDeck && allInDeck(it)) return false;
     } else if (f.notInDeck) {
-      const inDeck = !!(it.decks && it.decks.length > 0);
+      const inDeck = allInDeck(it);
       if (f.not ? !inDeck : inDeck) return false;
     }
     return true;
@@ -893,6 +894,9 @@ function renderCollection() {
       const extraTags = [];
       if (!isArena && it.location) extraTags.push(`<span class="mini-tag">${esc(it.location)}</span>`);
       for (const dn of (it.decks || []).slice(0, 2)) extraTags.push(`<span class="mini-tag deck">${esc(dn)}</span>`);
+      if (it.decks && it.decks.length && it.free_quantity != null && it.free_quantity > 0) {
+        extraTags.push(`<span class="mini-tag free" title="${it.free_quantity} spare ${it.free_quantity === 1 ? 'copy' : 'copies'} not needed by decks">${it.free_quantity} free</span>`);
+      }
       if (!isArena && it.trades && it.trades.length) {
         extraTags.push(`<span class="mini-tag trade" title="Held in open trade: ${esc(it.trades.join(', '))}">Trade &times;${it.held_quantity || 1}</span>`);
       }
@@ -996,6 +1000,9 @@ function renderCollection() {
       const locDecks = [
         (!isArena && it.location) ? `<span class="mini-tag">${esc(it.location)}</span>` : '',
         ...(it.decks || []).slice(0, 2).map((d) => `<span class="mini-tag deck">${esc(d)}</span>`),
+        (it.decks && it.decks.length && it.free_quantity != null && it.free_quantity > 0)
+          ? `<span class="mini-tag free" title="${it.free_quantity} spare ${it.free_quantity === 1 ? 'copy' : 'copies'} not needed by decks">${it.free_quantity} free</span>`
+          : '',
         (!isArena && it.trades && it.trades.length) ? `<span class="mini-tag trade">Trade &times;${it.held_quantity || 1}</span>` : '',
       ].filter(Boolean).join(' ');
       const total = it.price_usd != null ? fmtMoney(it.price_usd * it.quantity) : '—';
@@ -1337,7 +1344,7 @@ async function openCardModal(it, origin = null) {
           <div>
             <div style="font-weight:600;color:var(--text-strong)">${esc(it.type_line || '')}</div>
             ${it.oracle_text ? `<div class="oracle-box">${esc(it.oracle_text)}</div>` : ''}
-            ${it.decks && it.decks.length ? `<div class="row" style="margin:0.5rem 0"><span class="muted">In decks:</span> ${it.decks.map((d) => `<span class="mini-tag deck">${esc(d)}</span>`).join('')}</div>` : ''}
+            ${it.decks && it.decks.length ? `<div class="row" style="margin:0.5rem 0"><span class="muted">In decks:</span> ${it.decks.map((d) => `<span class="mini-tag deck">${esc(d)}</span>`).join('')}${it.free_quantity != null && it.free_quantity > 0 ? `<span class="mini-tag free">${it.free_quantity} free</span>` : ''}</div>` : ''}
             ${it.trades && it.trades.length ? `<div class="row" style="margin:0.4rem 0"><span class="muted">Open trade hold (&times;${it.held_quantity || 1}):</span> ${it.trades.map((t) => `<span class="mini-tag trade">${esc(t)}</span>`).join('')}</div>` : ''}
             ${it.buylist_usd != null ? `<div class="muted" style="font-size:0.8rem;margin:0.3rem 0">Card Kingdom Buylist: <strong style="color:var(--accent-ink)">${fmtMoney(it.buylist_usd, '$')}</strong> / copy</div>` : ''}
 
@@ -2160,7 +2167,7 @@ function renderDeckGallery() {
     if (S.deckKind !== 'all' && d.kind !== S.deckKind) return false;
     if (fmt && (d.format || '').trim().toLowerCase() !== fmt) return false;
     if (q) {
-      const hay = `${d.name} ${(d.commanders || []).join(' ')} ${d.format}`.toLowerCase();
+      const hay = `${d.name} ${(d.commanders || []).join(' ')} ${d.format} ${d.location || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -2198,6 +2205,7 @@ function renderDeckGallery() {
           <div class="row" style="gap:0.35rem">
             <span class="pill muted">${esc(d.format)}</span>
             ${d.kind === 'arena' ? '<span class="pill arena">ARENA</span>' : ''}
+            ${d.location ? `<span class="pill muted" title="Linked box / location">${esc(d.location)}</span>` : ''}
           </div>
           <span>${renderColorPips(d.color_identity)}</span>
         </div>
@@ -2343,12 +2351,34 @@ function renderDeckBuilder() {
   $('db-name').value = d.name;
   const dbFmt = $('db-format');
   dbFmt.value = ensureFormatOption(dbFmt, d.format) || 'commander';
-  if ($('db-exact-set')) $('db-exact-set').checked = !!d.exact_set;
+  const isArenaDeck = d.kind === 'arena';
+  if ($('db-exact-set')) {
+    $('db-exact-set').checked = !!d.exact_set;
+    if ($('db-exact-set').parentElement) $('db-exact-set').parentElement.hidden = isArenaDeck;
+  }
+  if ($('db-location')) {
+    $('db-location').hidden = isArenaDeck;
+    $('db-location').value = d.location || '';
+    const dl = $('db-location-list');
+    if (dl && !isArenaDeck) {
+      const locs = new Set();
+      if (S.area === 'paper') {
+        for (const it of S.allItems) {
+          if (it.location && it.location.trim()) locs.add(it.location.trim());
+        }
+      }
+      if (d.location && d.location.trim()) locs.add(d.location.trim());
+      dl.innerHTML = [...locs].sort((a, b) => a.localeCompare(b)).map((l) => `<option value="${esc(l)}">`).join('');
+    }
+  }
   $('db-pips').innerHTML = renderColorPips(d.color_identity);
   const pct = d.card_count ? Math.round((d.owned_count / d.card_count) * 100) : 0;
+  const otherHint = d.owned_other_printings_count > 0
+    ? ` <span class="muted">(${d.owned_other_printings_count} in other ${d.location ? 'locations/printings' : 'printings'})</span>`
+    : '';
   $('db-totals').innerHTML =
     `<strong>${d.card_count}</strong> cards &middot; <span class="owned-ok">${d.owned_count} owned (${pct}%)</span>` +
-    (d.missing_count ? ` &middot; <span class="owned-miss">${d.missing_count} missing</span>` : '') +
+    (d.missing_count ? ` &middot; <span class="owned-miss">${d.missing_count} missing</span>${otherHint}` : '') +
     ` &middot; <strong style="color:var(--accent-ink)">${fmtMoney(det.total_value)}</strong>`;
 
   // Format Legality badge & expandable issue list
@@ -2718,8 +2748,10 @@ $('db-save-meta').onclick = async () => {
       name: $('db-name').value.trim(),
       format: $('db-format').value,
       exact_set: $('db-exact-set') ? $('db-exact-set').checked : false,
+      location: $('db-location') ? $('db-location').value.trim() : undefined,
     }),
   });
+  S.colLoaded = false;
   toast('Deck updated');
   openDeck(S.activeDeckId);
 };
@@ -2731,6 +2763,7 @@ if ($('db-exact-set')) {
         method: 'PATCH',
         body: JSON.stringify({ exact_set: $('db-exact-set').checked }),
       });
+      S.colLoaded = false;
       toast($('db-exact-set').checked ? 'Matching exact printings only' : 'Matching any printing by card name');
       openDeck(S.activeDeckId);
     } catch (e) { toast(e.message, true); }

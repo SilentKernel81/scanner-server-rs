@@ -282,6 +282,7 @@ pub fn list_arena_inventory(
                 image_uri: None,
                 back_image_uri: None,
                 decks: Vec::new(),
+                free_quantity: r.get(12)?,
                 trades: Vec::new(),
                 held_quantity: 0,
                 buylist_usd: None,
@@ -291,6 +292,13 @@ pub fn list_arena_inventory(
         .collect::<Result<Vec<_>, _>>()?;
 
     let arena_decks_by_card = collection_db.decks_by_card_name("arena");
+    let arena_owned_by_name = owned_by_name_arena(arena_db_path);
+    let arena_needed_by_name: HashMap<String, i64> = collection_db
+        .needed_by_name("arena")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, uses)| (k, uses.iter().map(|u| u.quantity).sum()))
+        .collect();
 
     let ids: Vec<String> = items.iter().filter_map(|i| i.card_id.clone()).collect();
     let catalog = cards_db.lookup_many(&ids);
@@ -335,9 +343,14 @@ pub fn list_arena_inventory(
                 item.rarity = Some(card.rarity.clone());
             }
         }
-        if let Some(ds) = arena_decks_by_card.get(&item.card_name.to_ascii_lowercase()) {
+        let name_key = item.card_name.to_ascii_lowercase();
+        if let Some(ds) = arena_decks_by_card.get(&name_key) {
             item.decks = ds.clone();
         }
+        let total_owned = arena_owned_by_name.get(&name_key).copied().unwrap_or(item.quantity);
+        let total_needed = arena_needed_by_name.get(&name_key).copied().unwrap_or(0);
+        let spare = (total_owned - total_needed).max(0);
+        item.free_quantity = item.quantity.min(spare);
     }
 
     Ok((items, total))

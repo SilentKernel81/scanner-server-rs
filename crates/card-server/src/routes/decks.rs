@@ -43,6 +43,7 @@ pub struct CreateDeckReq {
     pub notes: Option<String>,
     pub kind: Option<String>,
     pub exact_set: Option<bool>,
+    pub location: Option<String>,
     /// A Moxfield or Archidekt deck to start from (its name and format when none is given)
     pub url: Option<String>,
     /// EDHREC average deck commander name(s) (1 commander or 2 partners)
@@ -119,6 +120,7 @@ pub async fn create_deck(
         notes: req.notes.clone(),
         kind: req.kind.clone(),
         exact_set: req.exact_set,
+        location: req.location.clone(),
     })?;
     let added = if entries.is_empty() { 0 } else { cdb.import_deck_entries(deck.id, &entries, false)? };
     tx.commit().map_err(crate::db::DbError::from)?;
@@ -353,6 +355,7 @@ pub async fn create_deck_from_precon(
         notes: Some(precon.description.clone()),
         kind: req.kind.clone(),
         exact_set: Some(false),
+        location: None,
     })?;
     for c in &precon.cards {
         let _ = cdb.upsert_deck_card(
@@ -758,6 +761,7 @@ pub async fn precon_own(
         notes: Some(format!("{} ({}, {})", listing.name, listing.set, listing.kind)),
         kind: Some("paper".into()),
         exact_set: Some(true),
+        location: Some(location.clone()),
     })?;
     cdb.import_deck_entries(deck.id, &deck_entries, false)?;
     tx.commit().map_err(crate::db::DbError::from)?;

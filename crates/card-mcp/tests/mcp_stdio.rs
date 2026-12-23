@@ -129,6 +129,7 @@ async fn mcp_stdio_end_to_end_readonly_and_writes() {
             notes: None,
             kind: None,
             exact_set: None,
+            location: None,
         })
         .unwrap();
     cdb.upsert_deck_card(
@@ -326,6 +327,7 @@ async fn mcp_suggest_for_deck() {
                 notes: None,
                 kind: None,
                 exact_set: None,
+                location: None,
             })
             .unwrap();
         for (name, board) in cards {
@@ -601,7 +603,7 @@ async fn mcp_import_arena() {
         let dk = cdb
             .create_deck(&CreateDeckInput {
                 game: None, name: name.into(), format: Some("standard".into()), notes: None,
-                kind: Some(kind.into()), exact_set: None,
+                kind: Some(kind.into()), exact_set: None, location: None,
             })
             .unwrap();
         cdb.upsert_deck_card(
@@ -864,7 +866,7 @@ async fn mcp_arena_find_card_rarity_exact_set_and_compact_decks() {
     for dname in ["Deck A", "Deck B"] {
         let dk = cdb.create_deck(&CreateDeckInput {
             game: None, name: dname.into(), format: Some("vintage".into()), notes: None,
-            kind: Some("paper".into()), exact_set: Some(false),
+            kind: Some("paper".into()), exact_set: Some(false), location: None,
         }).unwrap();
         cdb.upsert_deck_card(
             dk.id,
@@ -874,7 +876,7 @@ async fn mcp_arena_find_card_rarity_exact_set_and_compact_decks() {
     }
     let st_deck = cdb.create_deck(&CreateDeckInput {
         game: None, name: "Welcome: Star Trek Blue".into(), format: Some("vintage".into()), notes: None,
-        kind: Some("paper".into()), exact_set: Some(true),
+        kind: Some("paper".into()), exact_set: Some(true), location: None,
     }).unwrap();
     cdb.upsert_deck_card(
         st_deck.id,
@@ -890,7 +892,7 @@ async fn mcp_arena_find_card_rarity_exact_set_and_compact_decks() {
     // Arena deck to test propose_deck_changes rarity
     let _arena_deck = cdb.create_deck(&CreateDeckInput {
         game: None, name: "Arena Red".into(), format: Some("standard".into()), notes: None,
-        kind: Some("arena".into()), exact_set: Some(false),
+        kind: Some("arena".into()), exact_set: Some(false), location: None,
     }).unwrap();
 
     let ro_raw = format!("csapi_{}", generate_token());

@@ -117,7 +117,7 @@ const APP_HTML: &str = r#"<!doctype html>
               <button type="button" data-mode="or">OR</button>
             </div>
           </div>
-          <label class="chip-toggle" title="Hide cards used in any deck"><input type="checkbox" id="f-not-in-deck"><span>Not in a deck</span></label>
+          <label class="chip-toggle" title="Show only cards with free copies not used by any deck"><input type="checkbox" id="f-not-in-deck"><span>Not in a deck</span></label>
           <button class="sm ghost" id="f-clear">Clear</button>
         </div>
 
@@ -326,6 +326,8 @@ const APP_HTML: &str = r#"<!doctype html>
                   <option value="oathbreaker">Oathbreaker</option>
                   <option value="casual">Casual</option>
                 </select>
+                <input id="db-location" list="db-location-list" placeholder="Deck box / location" style="width:170px" title="Optional: link this deck (e.g. a Pre-Con) to a physical box/location so only copies in that location count as in this deck">
+                <datalist id="db-location-list"></datalist>
                 <button class="sm" id="db-save-meta">Save</button>
                 <label class="chip-toggle" title="Only count copies matching the exact set/printing"><input type="checkbox" id="db-exact-set"><span>Exact Set</span></label>
                 <button type="button" class="sm" id="db-legality-btn" hidden></button>

@@ -646,8 +646,15 @@ pub async fn list_decks(api: &ScannerApi) -> Result<Vec<Value>, ApiError> {
                 "owned_percent": pct,
                 "total_value": d["total_value"],
             });
-            if d.get("exact_set").and_then(Value::as_bool) == Some(true) {
+            let loc = d.get("location").and_then(Value::as_str).unwrap_or("").trim();
+            if !loc.is_empty() {
+                obj["location"] = json!(loc);
+            }
+            let exact = d.get("exact_set").and_then(Value::as_bool) == Some(true);
+            if exact {
                 obj["exact_set"] = json!(true);
+            }
+            if exact || !loc.is_empty() {
                 obj["owned_in_other_printings"] = json!(d.get("owned_other_printings_count").and_then(Value::as_i64).unwrap_or(0));
                 if let Some(m_any) = d.get("missing_any_printing").and_then(Value::as_i64) {
                     obj["missing_any_printing"] = json!(m_any);
@@ -710,13 +717,15 @@ async fn get_deck(api: &ScannerApi, query: &str, with_text: bool) -> Result<Valu
         "missing": deck["missing_count"],
         "total_value": if arena { Value::Null } else { det["total_value"].clone() },
     });
-    if !arena && deck.get("exact_set").and_then(Value::as_bool) == Some(true) {
+    let deck_loc = deck.get("location").and_then(Value::as_str).unwrap_or("").trim();
+    let constrained = !arena && (deck.get("exact_set").and_then(Value::as_bool) == Some(true) || !deck_loc.is_empty());
+    if constrained {
         totals["owned_in_other_printings"] = json!(deck.get("owned_other_printings_count").and_then(Value::as_i64).unwrap_or(0));
         if let Some(m_any) = deck.get("missing_any_printing").and_then(Value::as_i64) {
             totals["missing_any_printing"] = json!(m_any);
         }
     }
-    Ok(json!({
+    let mut out = json!({
         "id": deck["id"],
         "name": deck["name"],
         "format": deck["format"],
@@ -726,7 +735,11 @@ async fn get_deck(api: &ScannerApi, query: &str, with_text: bool) -> Result<Valu
         "totals": totals,
         "legality": det["legality"],
         "boards": boards,
-    }))
+    });
+    if !deck_loc.is_empty() {
+        out["location"] = json!(deck_loc);
+    }
+    Ok(out)
 }
 
 /// EDHREC's cards for a deck's commander (the server's `/api/decks/{id}/suggestions`), trimmed.
