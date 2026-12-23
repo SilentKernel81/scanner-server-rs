@@ -2490,10 +2490,18 @@ function renderDeckBuilder() {
     return;
   }
 
+  // Order groups shortest-list first (keeping Commander first) so long lists like Creatures
+  // sit in the bottom row instead of pushing shorter groups far down the page.
+  const orderedGroups = [...groups.entries()].sort((a, b) => {
+    if (a[0] === 'Commander' && b[0] !== 'Commander') return -1;
+    if (b[0] === 'Commander' && a[0] !== 'Commander') return 1;
+    return (a[1].length - b[1].length) || a[0].localeCompare(b[0]);
+  });
+
   if (S.deckView === 'stacks') {
     const stacks = document.createElement('div');
     stacks.className = 'deck-stacks';
-    for (const [grpName, list] of groups.entries()) {
+    for (const [grpName, list] of orderedGroups) {
       const col = document.createElement('div');
       col.className = 'stack-col';
       const total = list.reduce((a, c) => a + c.quantity, 0);
@@ -2519,7 +2527,7 @@ function renderDeckBuilder() {
   } else {
     const cols = document.createElement('div');
     cols.className = 'deck-columns';
-    for (const [grpName, list] of groups.entries()) {
+    for (const [grpName, list] of orderedGroups) {
       const box = document.createElement('div');
       box.className = 'deck-group';
       const total = list.reduce((a, c) => a + c.quantity, 0);
