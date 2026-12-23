@@ -495,7 +495,12 @@ pub async fn admin_update_reading_config(
     Ok(Json(json!({ "success": true, "reading": cfg })))
 }
 
-fn dir_stats(path: &std::path::Path) -> (usize, u64) {
+fn dir_stats_with_seen(
+    path: &std::path::Path,
+    seen: &mut std::collections::HashSet<(u64, u64)>,
+) -> (usize, u64) {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     let mut files = 0usize;
     let mut bytes = 0u64;
     if let Ok(rd) = std::fs::read_dir(path) {
@@ -503,9 +508,15 @@ fn dir_stats(path: &std::path::Path) -> (usize, u64) {
             if let Ok(m) = e.metadata() {
                 if m.is_file() {
                     files += 1;
-                    bytes += m.len();
+                    #[cfg(unix)]
+                    let unique = seen.insert((m.dev(), m.ino()));
+                    #[cfg(not(unix))]
+                    let unique = true;
+                    if unique {
+                        bytes += m.len();
+                    }
                 } else if m.is_dir() {
-                    let (f, b) = dir_stats(&e.path());
+                    let (f, b) = dir_stats_with_seen(&e.path(), seen);
                     files += f;
                     bytes += b;
                 }
@@ -513,6 +524,11 @@ fn dir_stats(path: &std::path::Path) -> (usize, u64) {
         }
     }
     (files, bytes)
+}
+
+fn dir_stats(path: &std::path::Path) -> (usize, u64) {
+    let mut seen = std::collections::HashSet::new();
+    dir_stats_with_seen(path, &mut seen)
 }
 
 pub async fn admin_storage_stats(
@@ -529,26 +545,33 @@ pub async fn admin_storage_stats(
         let (_, shield_bytes) = dir_stats(&data_dir.join("shield_index"));
         let mut capture_files = 0usize;
         let mut capture_bytes = 0u64;
-        let mut backup_files = 0usize;
+        let mut backup_snapshots = 0usize;
         let mut backup_bytes = 0u64;
+        let mut combined_user_bytes = 0u64;
+        let mut seen_all = std::collections::HashSet::new();
         for u in &users {
             let root = data_dir.join("users").join(&u.id);
             let (cf, cb) = dir_stats(&root.join("captures"));
             capture_files += cf;
             capture_bytes += cb;
-            let (bf, bb) = dir_stats(&root.join("backups"));
-            backup_files += bf;
+            let (_, bb) = dir_stats(&root.join("backups"));
             backup_bytes += bb;
+            if let Ok(store) = crate::user_store::UserStore::for_user(&data_dir, &u.id) {
+                backup_snapshots += crate::backups::list_backups(&store).map(|v| v.len()).unwrap_or(0);
+            }
+            // Deduplicate hardlinks shared between captures/ and backups/ for real total disk usage
+            combined_user_bytes += dir_stats_with_seen(&root.join("captures"), &mut seen_all).1;
+            combined_user_bytes += dir_stats_with_seen(&root.join("backups"), &mut seen_all).1;
         }
         let total_bytes =
-            cards_db_bytes + shop_prices_bytes + index_bytes + shield_bytes + capture_bytes + backup_bytes;
+            cards_db_bytes + shop_prices_bytes + index_bytes + shield_bytes + combined_user_bytes;
         json!({
             "cards_db_bytes": cards_db_bytes,
             "shop_prices_bytes": shop_prices_bytes,
             "index_bytes": index_bytes + shield_bytes,
             "capture_files": capture_files,
             "capture_bytes": capture_bytes,
-            "backup_files": backup_files,
+            "backup_files": backup_snapshots,
             "backup_bytes": backup_bytes,
             "total_bytes": total_bytes,
         })
