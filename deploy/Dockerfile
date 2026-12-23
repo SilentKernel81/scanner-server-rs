@@ -72,6 +72,7 @@ COPY --from=server-builder /build/target/release/card-server /app/bin/card-serve
 COPY --from=server-builder /build/target/release/card-ocr /app/bin/card-ocr
 COPY models/foil_net.onnx /app/bin/foil_net.onnx
 COPY models/ft_net.onnx /app/bin/ft_net.onnx
+COPY models/corner_net.onnx /app/bin/corner_net.onnx
 COPY --from=ocr-assets /ocr-out/libonnxruntime*.so* /app/bin/
 COPY --from=ocr-assets /ocr-out/ocr_models /app/ocr_models
 RUN mkdir -p data scanned_cards && chown 1000:1000 data scanned_cards

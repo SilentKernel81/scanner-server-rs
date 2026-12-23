@@ -1364,6 +1364,7 @@ pub struct PrintingFact {
     pub finishes: String,
     pub released_at: String,
     pub frame: String,
+    pub border_color: String,
 }
 
 impl CardsDb {
@@ -1375,7 +1376,8 @@ impl CardsDb {
         };
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, COALESCE(name,''), COALESCE(set_code,''), COALESCE(collector_number,''),
-                    COALESCE(oracle_id,''), COALESCE(finishes,''), COALESCE(released_at,''), COALESCE(frame,'')
+                    COALESCE(oracle_id,''), COALESCE(finishes,''), COALESCE(released_at,''), COALESCE(frame,''),
+                    COALESCE(border_color,'')
              FROM cards",
         ) else {
             return out;
@@ -1389,6 +1391,7 @@ impl CardsDb {
             let raw_finishes: String = r.get(5)?;
             let released_at: String = r.get(6)?;
             let frame: String = r.get(7)?;
+            let border_color: String = r.get(8)?;
             let finishes = parse_finishes(&raw_finishes).join(",");
             Ok((
                 id,
@@ -1400,6 +1403,7 @@ impl CardsDb {
                     finishes,
                     released_at,
                     frame,
+                    border_color,
                 },
             ))
         }) {

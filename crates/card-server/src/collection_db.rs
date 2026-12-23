@@ -906,12 +906,10 @@ impl CollectionDb {
                 if !card.oracle_text.is_empty() {
                     item.oracle_text = Some(card.oracle_text.clone());
                 }
-                if item.colors.as_deref().unwrap_or("").is_empty() && !card.colors.is_empty() {
+                if !card.colors.is_empty() {
                     item.colors = Some(card.colors.clone());
                 }
-                if item.color_identity.as_deref().unwrap_or("").is_empty()
-                    && !card.color_identity.is_empty()
-                {
+                if !card.color_identity.is_empty() {
                     item.color_identity = Some(card.color_identity.clone());
                 }
                 if item.mana_cost.as_deref().unwrap_or("").is_empty() && !card.mana_cost.is_empty()
@@ -1668,7 +1666,7 @@ impl CollectionDb {
         let col_cond = find_col(&["condition"]);
         let col_loc = find_col(&["location", "binder"]);
         let col_tags = find_col(&["tags"]);
-        let col_id = find_col(&["scryfall id", "card_id", "scryfall_id"]);
+        let col_id = find_col(&["scryfall id", "card id", "card_id", "scryfall_id"]);
 
         let csv_batch = format!("csv-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let mut imported = 0usize;

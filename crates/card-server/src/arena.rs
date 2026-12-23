@@ -319,12 +319,10 @@ pub fn list_arena_inventory(
             if !card.oracle_text.is_empty() {
                 item.oracle_text = Some(card.oracle_text.clone());
             }
-            if item.colors.as_deref().unwrap_or("").is_empty() && !card.colors.is_empty() {
+            if !card.colors.is_empty() {
                 item.colors = Some(card.colors.clone());
             }
-            if item.color_identity.as_deref().unwrap_or("").is_empty()
-                && !card.color_identity.is_empty()
-            {
+            if !card.color_identity.is_empty() {
                 item.color_identity = Some(card.color_identity.clone());
             }
             if item.mana_cost.as_deref().unwrap_or("").is_empty() && !card.mana_cost.is_empty() {

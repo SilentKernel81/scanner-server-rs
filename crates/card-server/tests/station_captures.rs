@@ -656,3 +656,84 @@ async fn a_capture_over_two_megabytes_is_taken() {
     assert_eq!(st, StatusCode::OK, "{a}");
     assert_ne!(a["success"], false, "{a}");
 }
+
+/// Phase 1 Android compat: `GET /api/stations/{id}/status` validates `X-Station-Token`,
+/// reports personal vs shared + claim state, enforces station entitlement, and `/scan/{id}`
+/// redirects to `/?tab=scanner`; legacy `"Card ID"` CSV imports resolve exact Scryfall IDs.
+#[tokio::test]
+async fn station_status_probe_redirect_and_legacy_csv_alias() {
+    let s = Server::start("cap-status-probe").await;
+
+    // Missing or wrong token -> 401
+    let (st, _) = call(&s.app, Method::GET, "/api/stations/phone-1/status", &[], Body::empty()).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _) = call(
+        &s.app,
+        Method::GET,
+        "/api/stations/phone-1/status",
+        &[("X-Station-Token", "not-a-real-token")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Personal token -> 200 ready
+    let (st, a) = s.station_get("/api/stations/phone-1/status").await;
+    assert_eq!(st, StatusCode::OK, "{a}");
+    assert_eq!(a["token_kind"], "personal");
+    assert_eq!(a["owner"], "Admin");
+    assert_eq!(a["ready"], true);
+    assert_eq!(a["station_known"], false);
+
+    // Shared token -> unclaimed until claimed
+    let (c, tok) = call_json(&s.app, Method::POST, "/api/station-tokens", &s.cookie, json!({"label": "Hall", "shared": true})).await;
+    assert_eq!(c, StatusCode::CREATED);
+    let shared = tok["token"].as_str().unwrap().to_string();
+    let (st, a) = call(&s.app, Method::GET, "/api/stations/hall-phone/status", &[("X-Station-Token", &shared)], Body::empty()).await;
+    assert_eq!(st, StatusCode::OK, "{a}");
+    assert_eq!(a["token_kind"], "shared");
+    assert_eq!(a["claimed"], false);
+    assert_eq!(a["ready"], false);
+
+    // Register & claim hall-phone -> claimed=true, ready=true
+    let _ = s.upload_with("hall-phone", "warmup", "0", &shared).await;
+    let (cl, _) = call_json(&s.app, Method::POST, "/api/stations/hall-phone/claim", &s.cookie, json!({})).await;
+    assert_eq!(cl, StatusCode::OK);
+    let (st, a) = call(&s.app, Method::GET, "/api/stations/hall-phone/status", &[("X-Station-Token", &shared)], Body::empty()).await;
+    assert_eq!(st, StatusCode::OK, "{a}");
+    assert_eq!(a["claimed"], true);
+    assert_eq!(a["claimed_by"], "Admin");
+    assert_eq!(a["ready"], true);
+
+    // Another user's personal token cannot probe admin's personal station -> 403
+    s.upload("desk-admin", "cap-1", "10").await;
+    let (cu, _) = call_json(&s.app, Method::POST, "/api/admin/users", &s.cookie,
+        json!({"username": "carol", "display_name": "Carol", "password": "carolpassword123", "role": "member"})).await;
+    assert_eq!(cu, StatusCode::CREATED);
+    let login = s.app.clone().oneshot(
+        Request::builder().method("POST").uri("/api/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"username":"carol","password":"carolpassword123"}"#)).unwrap(),
+    ).await.unwrap();
+    let carol_tok = personal_token(&s.app, &cookie_of(&login)).await;
+    let (st, _) = call(&s.app, Method::GET, "/api/stations/desk-admin/status", &[("X-Station-Token", &carol_tok)], Body::empty()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Legacy /scan/{id} redirects to /?tab=scanner
+    let redir = s.app.clone().oneshot(
+        Request::builder().method("GET").uri("/scan/phone-1").body(Body::empty()).unwrap(),
+    ).await.unwrap();
+    assert!(redir.status().is_redirection());
+    assert_eq!(redir.headers().get("location").unwrap(), "/?tab=scanner");
+
+    // Legacy CSV with "Card ID" header imports with exact Scryfall ID
+    let csv = "Card Name,Set,Set Code,Card Number,Finish,Quantity,Condition,Card ID\nLightning Bolt,Mystical Archive,sta,42,foil,2,Near Mint,c-bolt\n";
+    let (st, res) = call_json(&s.app, Method::POST, "/api/collection/import", &s.cookie, json!({"csv": csv})).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["imported"], 1);
+    let cdb = s.admin_collection();
+    let (items, _) = cdb.list_inventory(&Default::default(), &s.state.cards_db, true, true).unwrap();
+    assert_eq!(items[0].card_id.as_deref(), Some("c-bolt"));
+    assert_eq!(items[0].finish, "foil");
+    assert_eq!(items[0].quantity, 2);
+}

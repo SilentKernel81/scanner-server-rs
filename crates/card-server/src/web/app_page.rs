@@ -54,6 +54,12 @@ pub async fn index_page(State(st): State<AppState>, headers: HeaderMap) -> Respo
     Html(APP_HTML).into_response()
 }
 
+/// Legacy station page redirect (`GET /scan/{id}` -> `/?tab=scanner`), so older Android builds
+/// and bookmarks land on the Scanner tab instead of 404.
+pub async fn legacy_scan_redirect() -> impl IntoResponse {
+    Redirect::to("/?tab=scanner")
+}
+
 const APP_HTML: &str = r#"<!doctype html>
 <html lang="en">
 <head>
@@ -96,7 +102,7 @@ const APP_HTML: &str = r#"<!doctype html>
             <button data-sub="stats">Statistics</button>
           </div>
           <input type="search" id="f-search" class="filter-search" placeholder="Search name, text, or set:MH3 type:elf rarity:mythic loc:&quot;Binder&quot; qty:>2 -set:CMM" title="Supports plain text and fielded queries: set:, name:, type:, rarity:, loc:, tag:, finish:, number:, qty:, cmc:, deck:, o:, and -negation">
-          <label class="chip-toggle" title="Invert search query"><input type="checkbox" id="f-not"><span>Not</span></label>
+          <label class="chip-toggle" title="Invert active filters (show cards NOT matching your search/filters)"><input type="checkbox" id="f-not"><span>Not</span></label>
           <div class="color-group">
             <div class="color-pips" id="f-colors" title="Color identity">
               <button type="button" class="pip-btn pip-W" data-c="W" title="White">W</button>
@@ -132,12 +138,21 @@ const APP_HTML: &str = r#"<!doctype html>
               <option value="added">Last added</option>
               <option value="price_desc">Price: high to low</option>
               <option value="price_asc">Price: low to high</option>
-              <option value="value_desc">Total value (price × qty)</option>
+              <option value="value_desc">Total value: high to low</option>
+              <option value="value_asc">Total value: low to high</option>
               <option value="name">Name A–Z</option>
+              <option value="name_desc">Name Z–A</option>
               <option value="qty_desc">Quantity: most first</option>
+              <option value="qty_asc">Quantity: fewest first</option>
               <option value="rarity">Rarity: mythic first</option>
-              <option value="set">Set &amp; number</option>
-              <option value="cmc">Mana value (CMC)</option>
+              <option value="set">Set &amp; number (A–Z)</option>
+              <option value="set_desc">Set &amp; number (Z–A)</option>
+              <option value="cmc">Mana value: low to high</option>
+              <option value="cmc_desc">Mana value: high to low</option>
+              <option value="finish">Finish (A–Z)</option>
+              <option value="finish_desc">Finish (Z–A)</option>
+              <option value="location">Location / Decks (A–Z)</option>
+              <option value="location_desc">Location / Decks (Z–A)</option>
             </select>
             <select id="col-pagesize" title="Cards per page">
               <option value="48">48 / pg</option>
@@ -179,7 +194,6 @@ const APP_HTML: &str = r#"<!doctype html>
             </select>
             <button class="sm" id="btn-import-csv">Import CSV</button>
             <input type="file" id="csv-file-input" accept=".csv,text/csv" hidden>
-            <button class="sm" id="btn-backups">Backups</button>
           </div>
         </div>
 

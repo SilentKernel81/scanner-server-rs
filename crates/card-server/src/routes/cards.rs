@@ -891,6 +891,17 @@ pub async fn admin_support_bundle(
 /* ---- Android Standalone Picture Index Download ---- */
 
 #[derive(Debug, Deserialize)]
+struct DownloadBackManifest {
+    count: usize,
+    hashes: String,
+    ids: String,
+    #[serde(default)]
+    hashes_sha256: String,
+    #[serde(default)]
+    ids_sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct DownloadManifest {
     descriptor: String,
     generation: String,
@@ -904,6 +915,76 @@ struct DownloadManifest {
     hashes_sha256: String,
     #[serde(default)]
     ids_sha256: String,
+    #[serde(default)]
+    backs: Option<DownloadBackManifest>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DownloadShieldsManifest {
+    descriptor: String,
+    #[serde(default)]
+    generation: String,
+    count: usize,
+    width: usize,
+    height: usize,
+    #[serde(default)]
+    built: String,
+    patches: String,
+    ids: String,
+    #[serde(default)]
+    patches_sha256: String,
+    #[serde(default)]
+    ids_sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DownloadFtManifest {
+    descriptor: String,
+    #[serde(default)]
+    generation: String,
+    count: usize,
+    dim: usize,
+    scale: f32,
+    #[serde(default)]
+    built: String,
+    vectors: String,
+    ids: String,
+    #[serde(default)]
+    vectors_sha256: String,
+    #[serde(default)]
+    ids_sha256: String,
+}
+
+fn load_shields_download_manifest(dir: &std::path::Path) -> Option<DownloadShieldsManifest> {
+    let raw = std::fs::read_to_string(dir.join(crate::reading::set_symbol::MANIFEST_NAME)).ok()?;
+    let m: DownloadShieldsManifest = serde_json::from_str(&raw).ok()?;
+    if m.descriptor != crate::reading::set_symbol::DESCRIPTOR
+        || !safe_single_filename(&m.patches)
+        || !safe_single_filename(&m.ids)
+    {
+        return None;
+    }
+    Some(m)
+}
+
+fn load_ft_download_manifest(dir: &std::path::Path) -> Option<DownloadFtManifest> {
+    let raw = std::fs::read_to_string(dir.join(crate::reading::ft_index::MANIFEST_NAME)).ok()?;
+    let m: DownloadFtManifest = serde_json::from_str(&raw).ok()?;
+    if m.descriptor != crate::reading::ft_index::DESCRIPTOR
+        || !safe_single_filename(&m.vectors)
+        || !safe_single_filename(&m.ids)
+    {
+        return None;
+    }
+    Some(m)
+}
+
+fn ft_model_info() -> Option<(std::path::PathBuf, u64, String)> {
+    let path = crate::reading::ft_index::find_ft_model()?;
+    let bytes = std::fs::read(&path).ok()?;
+    let len = bytes.len() as u64;
+    let sha = sha256_hex_bytes(&bytes);
+    Some((path, len, sha))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -998,8 +1079,8 @@ fn build_or_cached_printings_table(
         .map_err(|e| format!("read ids: {e}"))?;
     let facts = st.cards_db.printing_facts();
 
-    let mut tsv = String::with_capacity(manifest.count * 80);
-    tsv.push_str("id\tset\tnumber\toracle_id\tfinishes\tname\treleased_at\tframe\n");
+    let mut tsv = String::with_capacity(manifest.count * 90);
+    tsv.push_str("id\tset\tnumber\toracle_id\tfinishes\tname\treleased_at\tframe\tborder_color\n");
     for printing_id in ids_raw.split_whitespace() {
         if let Some(f) = facts.get(printing_id) {
             tsv.push_str(&clean_tsv_field(printing_id));
@@ -1017,6 +1098,8 @@ fn build_or_cached_printings_table(
             tsv.push_str(&clean_tsv_field(&f.released_at));
             tsv.push('\t');
             tsv.push_str(&clean_tsv_field(&f.frame));
+            tsv.push('\t');
+            tsv.push_str(&clean_tsv_field(&f.border_color));
             tsv.push('\n');
         }
     }
@@ -1194,7 +1277,108 @@ pub async fn image_index_download(
 
     let build = st.index_updater.status();
     let cat = st.catalog_updater.status();
-    Json(json!({
+
+    let backs_json = manifest.backs.as_ref().and_then(|bm| {
+        if !safe_single_filename(&bm.hashes) || !safe_single_filename(&bm.ids) {
+            return None;
+        }
+        let bh_size = std::fs::metadata(folder.join(&bm.hashes)).ok()?.len();
+        let bi_size = std::fs::metadata(folder.join(&bm.ids)).ok()?.len();
+        Some(json!({
+            "count": bm.count,
+            "generation": manifest.generation,
+            "hashes_sha256": bm.hashes_sha256,
+            "ids_sha256": bm.ids_sha256,
+            "files": [
+                {
+                    "kind": "back_hashes",
+                    "bytes": bh_size,
+                    "sha256": bm.hashes_sha256,
+                    "url": format!("/api/image_index/download/back_hashes?generation={}", manifest.generation),
+                },
+                {
+                    "kind": "back_ids",
+                    "bytes": bi_size,
+                    "sha256": bm.ids_sha256,
+                    "url": format!("/api/image_index/download/back_ids?generation={}", manifest.generation),
+                }
+            ]
+        }))
+    });
+
+    let shields_json = load_shields_download_manifest(&folder).and_then(|sm| {
+        let p_size = std::fs::metadata(folder.join(&sm.patches)).ok()?.len();
+        let i_size = std::fs::metadata(folder.join(&sm.ids)).ok()?.len();
+        let sgen = if sm.generation.is_empty() { sm.patches_sha256.chars().take(16).collect::<String>() } else { sm.generation.clone() };
+        Some(json!({
+            "descriptor": sm.descriptor,
+            "generation": sgen,
+            "count": sm.count,
+            "width": sm.width,
+            "height": sm.height,
+            "built": sm.built,
+            "patches_sha256": sm.patches_sha256,
+            "ids_sha256": sm.ids_sha256,
+            "files": [
+                {
+                    "kind": "shields",
+                    "bytes": p_size,
+                    "sha256": sm.patches_sha256,
+                    "url": format!("/api/image_index/download/shields?generation={sgen}"),
+                },
+                {
+                    "kind": "shields_ids",
+                    "bytes": i_size,
+                    "sha256": sm.ids_sha256,
+                    "url": format!("/api/image_index/download/shields_ids?generation={sgen}"),
+                }
+            ]
+        }))
+    });
+
+    let ft_json = load_ft_download_manifest(&folder).and_then(|fm| {
+        let v_size = std::fs::metadata(folder.join(&fm.vectors)).ok()?.len();
+        let i_size = std::fs::metadata(folder.join(&fm.ids)).ok()?.len();
+        let fgen = if fm.generation.is_empty() { fm.vectors_sha256.chars().take(16).collect::<String>() } else { fm.generation.clone() };
+        let mut ft_files = vec![
+            json!({
+                "kind": "ft_vecs",
+                "bytes": v_size,
+                "sha256": fm.vectors_sha256,
+                "url": format!("/api/image_index/download/ft_vecs?generation={fgen}"),
+            }),
+            json!({
+                "kind": "ft_ids",
+                "bytes": i_size,
+                "sha256": fm.ids_sha256,
+                "url": format!("/api/image_index/download/ft_ids?generation={fgen}"),
+            }),
+        ];
+        let mut model_sha = None;
+        if let Some((_, m_len, m_sha)) = ft_model_info() {
+            ft_files.push(json!({
+                "kind": "ft_model",
+                "bytes": m_len,
+                "sha256": m_sha,
+                "url": format!("/api/image_index/download/ft_model?version={m_sha}"),
+            }));
+            model_sha = Some(m_sha);
+        }
+        Some(json!({
+            "descriptor": fm.descriptor,
+            "generation": fgen,
+            "count": fm.count,
+            "dim": fm.dim,
+            "scale": fm.scale,
+            "built": fm.built,
+            "vectors_sha256": fm.vectors_sha256,
+            "ids_sha256": fm.ids_sha256,
+            "model_sha256": model_sha,
+            "files": ft_files,
+        }))
+    });
+
+    let mut payload = json!({
         "success": true,
         "descriptor": manifest.descriptor,
         "generation": gen,
@@ -1227,11 +1411,21 @@ pub async fn image_index_download(
                 "url": format!("/api/image_index/download/printings?generation={}&version={}", manifest.generation, table_sha),
             }
         ]
-    }))
-    .into_response()
+    });
+    if let Some(b) = backs_json {
+        payload["backs"] = b;
+    }
+    if let Some(s) = shields_json {
+        payload["shields"] = s;
+    }
+    if let Some(f) = ft_json {
+        payload["ft"] = f;
+    }
+    Json(payload).into_response()
 }
 
-/// `GET /api/image_index/download/{kind}`: serve `hashes`, `ids`, or `printings` of the current
+/// `GET /api/image_index/download/{kind}`: serve `hashes`, `ids`, `printings`, `back_hashes`,
+/// `back_ids`, `shields`, `shields_ids`, `ft_vecs`, `ft_ids`, or `ft_model` of the current
 /// generation, with Range resume + ETag + 409 stale-generation protection.
 pub async fn image_index_download_file(
     State(st): State<AppState>,
@@ -1247,13 +1441,43 @@ pub async fn image_index_download_file(
         )
             .into_response();
     }
-    if !matches!(kind.as_str(), "hashes" | "ids" | "printings") {
+    if !matches!(
+        kind.as_str(),
+        "hashes" | "ids" | "printings" | "back_hashes" | "back_ids" | "shields" | "shields_ids" | "ft_vecs" | "ft_ids" | "ft_model"
+    ) {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "success": false, "message": "No such file" })),
         )
             .into_response();
     }
+    if kind == "ft_model" {
+        let Some((path, _, sha)) = ft_model_info() else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "message": "This server has no ft_net.onnx model" })),
+            )
+                .into_response();
+        };
+        if let Some(ver) = query.version.as_deref() {
+            if ver != sha {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "success": false, "message": "The model changed - ask for /api/image_index/download again", "version": sha })),
+                )
+                    .into_response();
+            }
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "message": "Model file missing" })),
+            )
+                .into_response();
+        };
+        return serve_resumable_bytes(bytes, "application/octet-stream", "ft_net.onnx", &sha, &headers);
+    }
+
     let Some((manifest, folder)) = load_download_manifest(&st) else {
         return (
             StatusCode::NOT_FOUND,
@@ -1261,6 +1485,61 @@ pub async fn image_index_download_file(
         )
             .into_response();
     };
+
+    if matches!(kind.as_str(), "shields" | "shields_ids") {
+        let Some(sm) = load_shields_download_manifest(&folder) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "message": "This server has no shield index" })),
+            )
+                .into_response();
+        };
+        let sgen = if sm.generation.is_empty() { sm.patches_sha256.chars().take(16).collect::<String>() } else { sm.generation.clone() };
+        if query.generation.as_deref() != Some(sgen.as_str()) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "success": false, "message": "The shield index changed - ask for /api/image_index/download again", "generation": sgen })),
+            )
+                .into_response();
+        }
+        let (name, sha) = if kind == "shields" { (&sm.patches, &sm.patches_sha256) } else { (&sm.ids, &sm.ids_sha256) };
+        let Ok(bytes) = std::fs::read(folder.join(name)) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "message": "Shield index file missing" })),
+            )
+                .into_response();
+        };
+        return serve_resumable_bytes(bytes, "application/octet-stream", name, sha, &headers);
+    }
+
+    if matches!(kind.as_str(), "ft_vecs" | "ft_ids") {
+        let Some(fm) = load_ft_download_manifest(&folder) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "message": "This server has no ft embedding index" })),
+            )
+                .into_response();
+        };
+        let fgen = if fm.generation.is_empty() { fm.vectors_sha256.chars().take(16).collect::<String>() } else { fm.generation.clone() };
+        if query.generation.as_deref() != Some(fgen.as_str()) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "success": false, "message": "The ft index changed - ask for /api/image_index/download again", "generation": fgen })),
+            )
+                .into_response();
+        }
+        let (name, sha) = if kind == "ft_vecs" { (&fm.vectors, &fm.vectors_sha256) } else { (&fm.ids, &fm.ids_sha256) };
+        let Ok(bytes) = std::fs::read(folder.join(name)) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "message": "ft index file missing" })),
+            )
+                .into_response();
+        };
+        return serve_resumable_bytes(bytes, "application/octet-stream", name, sha, &headers);
+    }
+
     if query.generation.as_deref() != Some(manifest.generation.as_str()) {
         return (
             StatusCode::CONFLICT,
@@ -1271,6 +1550,31 @@ pub async fn image_index_download_file(
             })),
         )
             .into_response();
+    }
+    if matches!(kind.as_str(), "back_hashes" | "back_ids") {
+        let Some(ref bm) = manifest.backs else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "message": "This index has no back-face hashes" })),
+            )
+                .into_response();
+        };
+        let (name, sha) = if kind == "back_hashes" { (&bm.hashes, &bm.hashes_sha256) } else { (&bm.ids, &bm.ids_sha256) };
+        if !safe_single_filename(name) {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "message": "No such file" })),
+            )
+                .into_response();
+        }
+        let Ok(bytes) = std::fs::read(folder.join(name)) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "message": "Back-face index file missing" })),
+            )
+                .into_response();
+        };
+        return serve_resumable_bytes(bytes, "application/octet-stream", name, sha, &headers);
     }
     if kind == "printings" {
         let st_clone = st.clone();

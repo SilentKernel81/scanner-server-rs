@@ -62,6 +62,7 @@ async fn health(State(st): State<AppState>) -> Json<serde_json::Value> {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(web::app_page::index_page))
+        .route("/scan/{id}", get(web::app_page::legacy_scan_redirect))
         .route("/assets/app.css", get(web::app_page::app_css))
         .route("/assets/favicon.svg", get(web::app_page::favicon_svg))
         .route("/favicon.ico", get(web::app_page::favicon_ico))
@@ -376,6 +377,10 @@ pub fn build_router(state: AppState) -> Router {
             delete(routes::stations::revoke_station_token),
         )
         .route("/api/stations", get(routes::stations::list_stations))
+        .route(
+            "/api/stations/{id}/status",
+            get(routes::stations::station_status),
+        )
         .route(
             "/api/stations/{id}",
             patch(routes::stations::rename_station).delete(routes::stations::forget_station),

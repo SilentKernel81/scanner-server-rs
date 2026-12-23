@@ -312,6 +312,14 @@ table.data-table th, table.data-table td {
   vertical-align: middle;
 }
 table.data-table th { color: var(--muted); font-weight: 700; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
+table.data-table th.sortable { cursor: pointer; user-select: none; transition: color 0.12s; }
+table.data-table th.sortable:hover { color: var(--text-strong); }
+table.data-table th.sortable.sorted { color: var(--accent-ink); }
+table.data-table th.sortable.sorted-2 { color: #93c5fd; }
+table.data-table th.sortable .sort-ind { display: inline-block; margin-left: 0.25rem; font-size: 0.72em; opacity: 0.35; }
+table.data-table th.sortable:hover .sort-ind { opacity: 0.75; }
+table.data-table th.sortable.sorted .sort-ind,
+table.data-table th.sortable.sorted-2 .sort-ind { opacity: 1; }
 table.data-table tbody tr { transition: background 0.1s; cursor: pointer; }
 table.data-table tbody tr:hover { background: rgba(30, 41, 59, 0.9); }
 table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }

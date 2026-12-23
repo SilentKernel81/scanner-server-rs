@@ -17,6 +17,8 @@ services:
     user: "${SCANNER_UID:-1000}:${SCANNER_GID:-1000}"
     ports:
       - "${SCANNER_BIND:+${SCANNER_BIND}:}${SCANNER_PORT:-5000}:5000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ../data:/app/data
       - /etc/localtime:/etc/localtime:ro

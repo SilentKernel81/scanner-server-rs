@@ -155,10 +155,34 @@ const MAIN_TYPES = ['Creature', 'Instant', 'Sorcery', 'Artifact', 'Enchantment',
 
 function extractColors(raw) {
   if (!raw) return [];
-  const s = String(raw).toUpperCase();
+  if (Array.isArray(raw)) {
+    const out = [];
+    for (const c of COLOR_ORDER) if (raw.some((x) => String(x).toUpperCase() === c)) out.push(c);
+    return out;
+  }
+  const s = String(raw).trim();
+  if (!s) return [];
+  const lo = s.toLowerCase();
+  if (lo === '[]' || lo === 'colorless' || lo === 'multicolor' || lo === 'land') return [];
+  if (lo === 'white') return ['W'];
+  if (lo === 'blue') return ['U'];
+  if (lo === 'black') return ['B'];
+  if (lo === 'red') return ['R'];
+  if (lo === 'green') return ['G'];
+  const upper = s.toUpperCase();
   const out = [];
-  for (const c of COLOR_ORDER) if (s.includes(c)) out.push(c);
+  if (/^[WUBRG\s,\[\]"'{}]+$/.test(upper)) {
+    for (const c of COLOR_ORDER) if (upper.includes(c)) out.push(c);
+    return out;
+  }
+  for (const c of COLOR_ORDER) if (new RegExp(`\\b${c}\\b`).test(upper)) out.push(c);
   return out;
+}
+
+function itemColorIdentity(it) {
+  const rawCi = String(it.color_identity || '').trim();
+  if (rawCi && rawCi.toLowerCase() !== 'multicolor') return extractColors(rawCi);
+  return extractColors(it.colors);
 }
 
 function renderManaCost(cost) {
@@ -304,6 +328,7 @@ const S = {
   pageSize: Number(localStorage.getItem('cs_pagesize') || 48),
   page: 1,
   sort: localStorage.getItem('cs_sort') || 'added',
+  sort2: localStorage.getItem('cs_sort2') || '',
   sellRate: Number(localStorage.getItem('cs_sellrate') ?? 70),
   priceSymbol: '$',
   priceSource: null,
@@ -617,17 +642,18 @@ function applyFiltersAndRender() {
   const tokens = parseSearchTokens(f.text);
   const pMin = f.priceMin !== '' ? Number(f.priceMin) : null;
   const pMax = f.priceMax !== '' ? Number(f.priceMax) : null;
+  const hasMin = pMin != null && !isNaN(pMin);
+  const hasMax = pMax != null && !isNaN(pMax);
   const colArr = [...f.colors];
+  const hasInvertibleFilter =
+    tokens.length > 0 || colArr.length > 0 || hasMin || hasMax ||
+    f.types.size > 0 || f.rarities.size > 0 || f.sets.size > 0 ||
+    f.finishes.size > 0 || f.locations.size > 0 || f.tags.size > 0 || !!f.batch;
 
-  const out = S.allItems.filter((it) => {
-    // Text query + optional NOT
-    if (tokens.length) {
-      const matched = tokens.every((t) => matchToken(it, t));
-      if (f.not ? matched : !matched) return false;
-    }
-    // Color identity
+  const matchesActiveFilters = (it) => {
+    if (tokens.length && !tokens.every((t) => matchToken(it, t))) return false;
     if (colArr.length) {
-      const ci = extractColors(it.color_identity || it.colors);
+      const ci = itemColorIdentity(it);
       const isColorless = ci.length === 0;
       if (f.colorMode === 'and') {
         for (const c of colArr) {
@@ -639,9 +665,8 @@ function applyFiltersAndRender() {
         if (!hit) return false;
       }
     }
-    if (f.notInDeck && it.decks && it.decks.length > 0) return false;
-    if (pMin != null && !isNaN(pMin) && (it.price_usd == null || it.price_usd < pMin)) return false;
-    if (pMax != null && !isNaN(pMax) && (it.price_usd == null || it.price_usd > pMax)) return false;
+    if (hasMin && (it.price_usd == null || it.price_usd < pMin)) return false;
+    if (hasMax && (it.price_usd == null || it.price_usd > pMax)) return false;
     if (f.types.size) {
       const pt = cardPrimaryTypes(it.type_line);
       if (!pt.some((t) => f.types.has(t))) return false;
@@ -659,30 +684,85 @@ function applyFiltersAndRender() {
     }
     if (f.batch && !(it.batches || []).includes(f.batch)) return false;
     return true;
+  };
+
+  const out = S.allItems.filter((it) => {
+    if (hasInvertibleFilter) {
+      const matched = matchesActiveFilters(it);
+      if (f.not ? matched : !matched) return false;
+      if (f.notInDeck && it.decks && it.decks.length > 0) return false;
+    } else if (f.notInDeck) {
+      const inDeck = !!(it.decks && it.decks.length > 0);
+      if (f.not ? !inDeck : inDeck) return false;
+    }
+    return true;
   });
 
-  // Sort
-  const s = S.sort;
-  out.sort((a, b) => {
-    switch (s) {
+  // Sort (primary S.sort + optional secondary S.sort2 via Shift+Click on column header)
+  const s1 = S.sort;
+  const s2 = S.sort2 || '';
+  const locKey = (it) => {
+    const loc = (S.area !== 'arena' ? (it.location || '') : '').trim();
+    const deck = (it.decks && it.decks[0]) || '';
+    return loc || deck;
+  };
+  const cmpLoc = (a, b, desc) => {
+    const ka = locKey(a);
+    const kb = locKey(b);
+    if (!ka && !kb) return 0;
+    if (!ka) return 1; // keep unassigned at bottom in both directions
+    if (!kb) return -1;
+    const d = ka.localeCompare(kb);
+    return desc ? -d : d;
+  };
+  const cmpBy = (key, a, b, hasSecondary) => {
+    switch (key) {
       case 'name': return (a.card_name || '').localeCompare(b.card_name || '');
+      case 'name_desc': return (b.card_name || '').localeCompare(a.card_name || '');
       case 'price_desc': return (b.price_usd ?? -1) - (a.price_usd ?? -1);
       case 'price_asc': return (a.price_usd ?? 1e9) - (b.price_usd ?? 1e9);
       case 'value_desc': return ((b.price_usd ?? 0) * b.quantity) - ((a.price_usd ?? 0) * a.quantity);
-      case 'qty_desc': return b.quantity - a.quantity || (a.card_name || '').localeCompare(b.card_name || '');
+      case 'value_asc': return ((a.price_usd ?? 1e9) * a.quantity) - ((b.price_usd ?? 1e9) * b.quantity);
+      case 'qty_desc': return b.quantity - a.quantity;
+      case 'qty_asc': return a.quantity - b.quantity;
       case 'rarity': {
         const ra = RARITY_ORDER[(a.rarity || '').toLowerCase()] ?? 9;
         const rb = RARITY_ORDER[(b.rarity || '').toLowerCase()] ?? 9;
-        return ra - rb || (b.price_usd ?? -1) - (a.price_usd ?? -1);
+        return ra - rb;
       }
-      case 'set':
-        return (a.set_code || '').localeCompare(b.set_code || '') ||
-          (parseInt(a.card_number, 10) || 0) - (parseInt(b.card_number, 10) || 0);
-      case 'cmc': return (a.cmc ?? 99) - (b.cmc ?? 99) || (a.card_name || '').localeCompare(b.card_name || '');
+      case 'set': {
+        const sc = (a.set_code || '').localeCompare(b.set_code || '');
+        if (sc || hasSecondary) return sc;
+        return (parseInt(a.card_number, 10) || 0) - (parseInt(b.card_number, 10) || 0);
+      }
+      case 'set_desc': {
+        const sc = (b.set_code || '').localeCompare(a.set_code || '');
+        if (sc || hasSecondary) return sc;
+        return (parseInt(b.card_number, 10) || 0) - (parseInt(a.card_number, 10) || 0);
+      }
+      case 'cmc': return (a.cmc ?? 99) - (b.cmc ?? 99);
+      case 'cmc_desc': return (b.cmc ?? -1) - (a.cmc ?? -1);
+      case 'finish': return (a.finish || 'regular').localeCompare(b.finish || 'regular');
+      case 'finish_desc': return (b.finish || 'regular').localeCompare(a.finish || 'regular');
+      case 'location': return cmpLoc(a, b, false);
+      case 'location_desc': return cmpLoc(a, b, true);
       case 'added':
       default:
         return (b.added_at || b.timestamp || '').localeCompare(a.added_at || a.timestamp || '') || b.id - a.id;
     }
+  };
+  out.sort((a, b) => {
+    const primary = cmpBy(s1, a, b, !!s2);
+    if (primary) return primary;
+    if (s2) {
+      const secondary = cmpBy(s2, a, b, false);
+      if (secondary) return secondary;
+    }
+    // Natural fallback tie-breaker
+    if (s1 === 'rarity') return (b.price_usd ?? -1) - (a.price_usd ?? -1);
+    if (s1 === 'set') return (parseInt(a.card_number, 10) || 0) - (parseInt(b.card_number, 10) || 0);
+    if (s1 === 'set_desc') return (parseInt(b.card_number, 10) || 0) - (parseInt(a.card_number, 10) || 0);
+    return (a.card_name || '').localeCompare(b.card_name || '');
   });
 
   S.filteredItems = out;
@@ -696,7 +776,8 @@ function renderActiveChips() {
   const el = $('active-chips');
   const f = S.filters;
   const chips = [];
-  if (f.text.trim()) chips.push({ lbl: (f.not ? 'NOT ' : '') + `"${f.text.trim()}"`, clear: () => { f.text = ''; f.not = false; $('f-search').value = ''; $('f-not').checked = false; } });
+  if (f.not) chips.push({ lbl: 'NOT (inverted)', clear: () => { f.not = false; $('f-not').checked = false; } });
+  if (f.text.trim()) chips.push({ lbl: `"${f.text.trim()}"`, clear: () => { f.text = ''; $('f-search').value = ''; } });
   if (f.colors.size) chips.push({ lbl: `Color (${f.colorMode.toUpperCase()}): ${[...f.colors].join('')}`, clear: () => { f.colors.clear(); updateColorButtons(); } });
   if (f.notInDeck) chips.push({ lbl: 'Not in a deck', clear: () => { f.notInDeck = false; $('f-not-in-deck').checked = false; } });
   if (f.priceMin !== '' || f.priceMax !== '') chips.push({ lbl: `Price: $${f.priceMin || '0'} – $${f.priceMax || '∞'}`, clear: () => { f.priceMin = ''; f.priceMax = ''; $('f-pmin').value = ''; $('f-pmax').value = ''; } });
@@ -705,6 +786,10 @@ function renderActiveChips() {
   }
   if (f.batch) {
     chips.push({ lbl: `Batch: ${f.batch}`, clear: () => { f.batch = ''; if ($('f-batch')) $('f-batch').value = ''; updateBatchRemoveBtn(); } });
+  }
+  if (S.sort2) {
+    const s2Lbl = [...($('col-sort')?.options || [])].find((o) => o.value === S.sort2)?.textContent || S.sort2;
+    chips.push({ lbl: `Then by: ${s2Lbl}`, clear: () => { S.sort2 = ''; localStorage.setItem('cs_sort2', ''); } });
   }
   el.hidden = false;
   el.innerHTML = '';
@@ -847,20 +932,58 @@ function renderCollection() {
     wrap.innerHTML = '';
     wrap.appendChild(grid);
   } else {
+    const sortTh = (label, ascKey, descKey, defaultDir = 'asc', cls = '') => {
+      const pAsc = S.sort === ascKey;
+      const pDesc = S.sort === descKey;
+      const sAsc = S.sort2 === ascKey;
+      const sDesc = S.sort2 === descKey;
+      const isP = pAsc || pDesc;
+      const isS = !isP && (sAsc || sDesc);
+      const arrow = (pAsc || sAsc) ? '▲' : ((pDesc || sDesc) ? '▼' : '⇅');
+      const ind = S.sort2 ? (isP ? `1${arrow}` : (isS ? `2${arrow}` : '⇅')) : arrow;
+      const classes = ['sortable', isP ? 'sorted' : (isS ? 'sorted-2' : ''), cls].filter(Boolean).join(' ');
+      return `<th class="${classes}" data-sort-asc="${ascKey}" data-sort-desc="${descKey}" data-sort-def="${defaultDir}" title="Click to sort by ${esc(label)} · Shift+Click to add as 2nd sort">${esc(label)}<span class="sort-ind">${ind}</span></th>`;
+    };
     const tblWrap = document.createElement('div');
     tblWrap.className = 'panel table-wrap';
     tblWrap.style.padding = '0.35rem 0.65rem';
     tblWrap.innerHTML = `<table class="data-table"><thead><tr>
       ${isArena ? '' : '<th style="width:28px"></th>'}
       <th style="width:42px"></th>
-      <th>Card</th>
-      <th>Mana</th>
-      <th>Set</th>
-      ${isArena ? '' : '<th>Finish</th>'}
-      <th>${isArena ? 'Arena Decks' : 'Location / Decks'}</th>
-      <th class="num">Qty</th>
-      ${isArena ? '' : '<th class="num">Price</th><th class="num">Total</th>'}
+      ${sortTh('Card', 'name', 'name_desc', 'asc')}
+      ${sortTh('Mana', 'cmc', 'cmc_desc', 'asc')}
+      ${sortTh('Set', 'set', 'set_desc', 'asc')}
+      ${isArena ? '' : sortTh('Finish', 'finish', 'finish_desc', 'asc')}
+      ${sortTh(isArena ? 'Arena Decks' : 'Location / Decks', 'location', 'location_desc', 'asc')}
+      ${sortTh('Qty', 'qty_asc', 'qty_desc', 'desc', 'num')}
+      ${isArena ? '' : sortTh('Price', 'price_asc', 'price_desc', 'desc', 'num') + sortTh('Total', 'value_asc', 'value_desc', 'desc', 'num')}
     </tr></thead><tbody></tbody></table>`;
+    tblWrap.querySelectorAll('th.sortable').forEach((th) => {
+      th.onclick = (ev) => {
+        const asc = th.dataset.sortAsc;
+        const desc = th.dataset.sortDesc;
+        const def = th.dataset.sortDef;
+        const defKey = def === 'desc' ? desc : asc;
+        if (ev.shiftKey) {
+          if (S.sort === asc) S.sort = desc;
+          else if (S.sort === desc) S.sort = asc;
+          else if (S.sort2 === asc) S.sort2 = desc;
+          else if (S.sort2 === desc) S.sort2 = asc;
+          else S.sort2 = defKey;
+        } else {
+          if (S.sort === asc) S.sort = desc;
+          else if (S.sort === desc) S.sort = asc;
+          else S.sort = defKey;
+          if (S.sort2 === asc || S.sort2 === desc) S.sort2 = '';
+          else S.sort2 = '';
+        }
+        localStorage.setItem('cs_sort', S.sort);
+        localStorage.setItem('cs_sort2', S.sort2);
+        if ($('col-sort')) $('col-sort').value = S.sort;
+        S.page = 1;
+        applyFiltersAndRender();
+      };
+    });
     const tbody = tblWrap.querySelector('tbody');
     slice.forEach((it, localIdx) => {
       const absIdx = start + localIdx;
@@ -976,7 +1099,7 @@ function renderCollectionStats() {
 
   for (const it of items) {
     const q = it.quantity || 1;
-    const ci = extractColors(it.color_identity || it.colors);
+    const ci = itemColorIdentity(it);
     if (!ci.length) addMap(byColor, 'Colorless', q);
     else if (ci.length > 1) addMap(byColor, 'Multicolor', q);
     else addMap(byColor, COLOR_NAMES[ci[0]], q);
@@ -1676,7 +1799,9 @@ $('f-clear').onclick = () => {
 $('col-sort').value = S.sort;
 $('col-sort').onchange = () => {
   S.sort = $('col-sort').value;
+  S.sort2 = '';
   localStorage.setItem('cs_sort', S.sort);
+  localStorage.setItem('cs_sort2', '');
   S.page = 1;
   applyFiltersAndRender();
 };
@@ -1763,7 +1888,7 @@ $('pg-next').onclick = () => { S.page += 1; renderCollection(); window.scrollTo(
 $('pg-last').onclick = () => { S.page = Math.ceil(S.filteredItems.length / S.pageSize); renderCollection(); window.scrollTo(0, 0); };
 
 $('btn-quick-add').onclick = () => openQuickAddModal();
-$('btn-backups').onclick = openBackupsModal;
+if ($('btn-backups')) $('btn-backups').onclick = openBackupsModal;
 
 $('col-export').onchange = () => {
   const fmt = $('col-export').value;
@@ -7545,7 +7670,10 @@ if ($('btn-save-schedules')) {
       $('tok-shared-wrap').hidden = false;
     }
     connectEvents();
-    switchTab('collection');
+    const wantedTab = new URLSearchParams(location.search).get('tab');
+    const allowedTabs = ['scanner', 'collection', 'decks', 'trades', 'sharing'];
+    if (me.user.role === 'admin') allowedTabs.push('admin');
+    switchTab(allowedTabs.includes(wantedTab) ? wantedTab : 'collection');
     checkSetup();
   } catch { location.href = '/login'; }
 })();

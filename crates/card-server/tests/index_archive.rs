@@ -513,9 +513,69 @@ async fn android_index_download_reading_report_and_vision_ai_routes() {
     let mut tsv = String::new();
     GzDecoder::new(&pr_gz[..]).read_to_string(&mut tsv).unwrap();
     assert!(
-        tsv.starts_with("id\tset\tnumber\toracle_id\tfinishes\tname\treleased_at\tframe\n"),
+        tsv.starts_with("id\tset\tnumber\toracle_id\tfinishes\tname\treleased_at\tframe\tborder_color\n"),
         "unexpected printings header: {tsv:?}"
     );
+
+    // Optional backs & shields sections are listed and downloadable with SHA-256 verification
+    assert_eq!(listing["backs"]["count"], 4);
+    let back_hashes_url = listing["backs"]["files"][0]["url"].as_str().unwrap();
+    let back_hashes_sha = listing["backs"]["files"][0]["sha256"].as_str().unwrap();
+    let (bh_code, bh_bytes) = send(
+        &app,
+        Request::builder()
+            .uri(back_hashes_url)
+            .header("X-Station-Token", &station_token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(bh_code, StatusCode::OK);
+    assert_eq!(sha(&bh_bytes), back_hashes_sha);
+
+    assert_eq!(listing["shields"]["count"], 6);
+    let shields_url = listing["shields"]["files"][0]["url"].as_str().unwrap();
+    let shields_sha = listing["shields"]["files"][0]["sha256"].as_str().unwrap();
+    let (sh_code, sh_bytes) = send(
+        &app,
+        Request::builder()
+            .uri(shields_url)
+            .header("X-Station-Token", &station_token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sh_code, StatusCode::OK);
+    assert_eq!(sha(&sh_bytes), shields_sha);
+
+    // ft_index (when present) is also listed and downloadable
+    let ft_entries = vec![(files.front.ids[0].clone(), [1i8; card_server::reading::ft_index::FT_DIM])];
+    card_server::reading::ft_index::write_ft_index_generation(&d.index(), &ft_entries).unwrap();
+    let (lc2, lbody2) = send(
+        &app,
+        Request::builder()
+            .uri("/api/image_index/download")
+            .header("X-Station-Token", &station_token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(lc2, StatusCode::OK);
+    let listing2: Value = serde_json::from_slice(&lbody2).unwrap();
+    assert_eq!(listing2["ft"]["count"], 1);
+    let ft_vecs_url = listing2["ft"]["files"][0]["url"].as_str().unwrap();
+    let ft_vecs_sha = listing2["ft"]["files"][0]["sha256"].as_str().unwrap();
+    let (fv_code, fv_bytes) = send(
+        &app,
+        Request::builder()
+            .uri(ft_vecs_url)
+            .header("X-Station-Token", &station_token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(fv_code, StatusCode::OK);
+    assert_eq!(sha(&fv_bytes), ft_vecs_sha);
     let gen = listing["generation"].as_str().unwrap();
     assert_eq!(
         send(

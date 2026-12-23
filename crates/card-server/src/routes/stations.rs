@@ -509,6 +509,54 @@ fn entitled_station(
     Ok(station)
 }
 
+/// Token-authenticated station status probe (`GET /api/stations/{id}/status`).
+/// Used by Android's "Test connection" and station setup to verify the server address,
+/// `X-Station-Token`, station entitlement, and (for shared stations) whether it is claimed.
+pub async fn station_status(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(station_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let token_owner = station_token_owner(&st, &headers)?;
+    let existing = st.db.get_station(&station_id)?;
+    if let Some(ref rec) = existing {
+        if !token_entitled(&token_owner, rec) {
+            return Err(ApiError::forbidden("This station token is not for this station"));
+        }
+    }
+    let user_name = |uid: &str| -> Option<String> {
+        st.db
+            .find_user_by_id(uid)
+            .ok()
+            .flatten()
+            .map(|u| if u.display_name.trim().is_empty() { u.username } else { u.display_name })
+    };
+    let (token_kind, owner_name, claimed, claimed_by, ready) = match token_owner.as_deref() {
+        Some(uid) => {
+            let name = user_name(uid);
+            ("personal", name.clone(), true, name, true)
+        }
+        None => {
+            let claimer_id = existing.as_ref().and_then(|s| s.active_user_id.as_deref());
+            let claimer_name = claimer_id.and_then(user_name);
+            let is_claimed = claimer_id.is_some();
+            ("shared", None, is_claimed, claimer_name, is_claimed)
+        }
+    };
+    Ok(Json(json!({
+        "success": true,
+        "server": "card-server-rs",
+        "station_id": station_id,
+        "station_known": existing.is_some(),
+        "station_name": existing.as_ref().map(|s| s.name.as_str()),
+        "token_kind": token_kind,
+        "owner": owner_name,
+        "claimed": claimed,
+        "claimed_by": claimed_by,
+        "ready": ready,
+    })))
+}
+
 /// The answer for a capture on record, with its HTTP status: 202 while it is being read.
 fn capture_response(rec: &StationCapture) -> (StatusCode, Json<Value>) {
     if rec.state == "pending" {
