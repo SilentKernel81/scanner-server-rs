@@ -488,7 +488,7 @@ const APP_HTML: &str = r#"<!doctype html>
     <!-- ==================== SCANNER ==================== -->
     <section id="tab-scanner" hidden>
       <div class="scan-alert" id="scan-alert" role="alert" hidden>
-        <div class="scan-alert-text"><strong id="scan-alert-title"></strong><div id="scan-alert-msg"></div></div>
+        <div class="scan-alert-text"><strong id="scan-alert-title"></strong> <div id="scan-alert-msg"></div></div>
         <div class="row" style="gap:0.4rem" id="scan-alert-actions"></div>
         <button class="ghost" id="scan-alert-close" title="Dismiss" aria-label="Dismiss">&times;</button>
       </div>

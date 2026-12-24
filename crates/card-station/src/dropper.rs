@@ -589,17 +589,7 @@ impl Dropper {
                             continue;
                         }
                     }
-                    if code == 409 && ans.get("refused").and_then(|v| v.as_str()) == Some("busy") {
-                        return Err(("the feeder is still busy with a card - nothing asked".to_string(), false, None));
-                    }
-                    if code == 403 {
-                        return Err(("the feeder refused this station's key - pair it again".to_string(), false, None));
-                    }
-                    return Err((
-                        format!("the feeder refused the card ({code}: {ans})"),
-                        false,
-                        None,
-                    ));
+                    return Err((feed_refusal_message(code, &ans), false, None));
                 }
             }
         }
@@ -650,5 +640,107 @@ impl Dropper {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
+    }
+}
+
+fn feed_refusal_message(code: u16, ans: &Value) -> String {
+    let refused = ans.get("refused").and_then(|v| v.as_str());
+    let detail = ans
+        .get("error")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if code == 409 && refused == Some("busy") {
+        if let Some(err) = detail.filter(|s| s.to_ascii_lowercase().contains("in use by")) {
+            return err.to_string();
+        }
+        return "the feeder is still busy with a card - nothing asked".to_string();
+    }
+    if code == 409 && refused == Some("mode") {
+        return detail
+            .unwrap_or("the feeder is not in Wi-Fi mode - nothing fed")
+            .to_string();
+    }
+    if code == 403 {
+        return "the feeder refused this station's key - pair it again".to_string();
+    }
+    match detail {
+        Some(err)
+            if err.to_ascii_lowercase().starts_with("the dropper ")
+                || err.to_ascii_lowercase().starts_with("the feeder ") =>
+        {
+            err.to_string()
+        }
+        Some(err) => format!("the feeder refused the card ({err})"),
+        None => format!("the feeder refused the card (HTTP {code})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feed_refusal_mode_uses_clean_feeder_error() {
+        let ans = json!({
+            "boot": "6a887a4c",
+            "error": "the dropper is in SOUND mode, not WIFI - nothing fed",
+            "refused": "mode"
+        });
+        assert_eq!(
+            feed_refusal_message(409, &ans),
+            "the dropper is in SOUND mode, not WIFI - nothing fed"
+        );
+    }
+
+    #[test]
+    fn feed_refusal_mode_without_error_falls_back() {
+        let ans = json!({ "boot": "6a887a4c", "refused": "mode" });
+        assert_eq!(
+            feed_refusal_message(409, &ans),
+            "the feeder is not in Wi-Fi mode - nothing fed"
+        );
+    }
+
+    #[test]
+    fn feed_refusal_in_use_preserves_holder() {
+        let held = json!({
+            "boot": "6a887a4c",
+            "error": "the dropper is in use by Kitchen Pi - nothing fed",
+            "refused": "in_use"
+        });
+        assert_eq!(
+            feed_refusal_message(409, &held),
+            "the dropper is in use by Kitchen Pi - nothing fed"
+        );
+        let busy_held = json!({
+            "boot": "6a887a4c",
+            "error": "the dropper is in use by Kitchen Pi - nothing fed",
+            "refused": "busy"
+        });
+        assert_eq!(
+            feed_refusal_message(409, &busy_held),
+            "the dropper is in use by Kitchen Pi - nothing fed"
+        );
+    }
+
+    #[test]
+    fn feed_refusal_busy_and_key_and_generic() {
+        assert_eq!(
+            feed_refusal_message(409, &json!({ "refused": "busy" })),
+            "the feeder is still busy with a card - nothing asked"
+        );
+        assert_eq!(
+            feed_refusal_message(403, &json!({ "error": "wrong key" })),
+            "the feeder refused this station's key - pair it again"
+        );
+        assert_eq!(
+            feed_refusal_message(409, &json!({ "error": "lid is open", "refused": "lid" })),
+            "the feeder refused the card (lid is open)"
+        );
+        assert_eq!(
+            feed_refusal_message(500, &Value::Null),
+            "the feeder refused the card (HTTP 500)"
+        );
     }
 }

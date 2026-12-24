@@ -5114,12 +5114,36 @@ function ensureReviewKeys() {
 // The dropper's error (card-station dropper.rs) as a short title and what to do
 function dropperStopText(err) {
   const then = 'then turn Auto-Capture on.';
-  if (/clipped|not drop completely|frame edge/i.test(err)) return ['Card did not drop flat', `Remove it (or put it back in the feeder), ${then}`];
-  if (/magazine empty|no card seen/i.test(err)) return ['Dropper empty', `Refill it, ${then}`];
-  if (/did not answer|did not finish/i.test(err)) return ['Dropper not answering', `Check its power and Wi-Fi, ${then}`];
-  if (/key/i.test(err)) return ['Dropper refused the key', 'Pair it again in Sharing & Stations.'];
-  if (/restarted/i.test(err)) return ['Dropper restarted', `Look at the pile, ${then}`];
-  const why = err ? err.charAt(0).toUpperCase() + err.slice(1) + '. ' : '';
+  const raw = String(err || '').trim();
+  let clean = raw;
+  // Older stations forwarded raw JSON in "(409: {...})"; pull out the feeder's own error text
+  const rawJson = clean.match(/\((\d+):\s*(\{.*\})\)\s*$/);
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson[2]);
+      if (typeof parsed.error === 'string' && parsed.error.trim()) clean = parsed.error.trim();
+    } catch { /* keep as-is */ }
+  }
+  // First: the holder's name is free text and could match any of the words below
+  const holder = clean.match(/\bin use by (.+) - nothing fed/i);
+  if (holder) return [`Dropper in use by ${holder[1]}`, `Wait until it has been idle for 5 minutes, or press Release on the dropper's page, ${then}`];
+  // The card may have dropped all the same: never "released no card"
+  if (/sensor not answering/i.test(clean)) return ['Ramp sensor not answering', `The card may have dropped: look at the tray, check the sensor's wires, ${then}`];
+  if (/clipped|not drop completely|frame edge/i.test(clean)) return ['Card did not drop flat', `Remove it (or put it back in the feeder), ${then}`];
+  if (/magazine empty|no card seen/i.test(clean)) return ['Dropper empty', `Refill it, ${then}`];
+  if (/\bnot (?:in )?wi-?fi\b|"refused"\s*:\s*"mode"|\bis in [a-z0-9_-]+ mode\b/i.test(clean)) {
+    const mode = clean.match(/\bis in ([a-z0-9_-]+) mode\b/i);
+    const title = (mode && !/^wi-?fi$/i.test(mode[1])) ? `Dropper is in ${mode[1]} mode` : 'Dropper not in Wi-Fi mode';
+    return [title, `Switch the feeder to Wi-Fi mode, ${then}`];
+  }
+  if (/still busy/i.test(clean)) return ['Dropper still busy', `Wait for it to finish, ${then}`];
+  if (/does not answer|did not answer|did not finish|did not return a boot id/i.test(clean)) return ['Dropper not answering', `Check its power and Wi-Fi, ${then}`];
+  if (/key/i.test(clean)) return ['Dropper refused the key', 'Pair it again in Sharing & Stations.'];
+  if (/restarted/i.test(clean)) return ['Dropper restarted', `Look at the pile, ${then}`];
+  const why = clean ? clean.charAt(0).toUpperCase() + clean.slice(1).replace(/\.+$/, '') + '. ' : '';
+  if (/nothing fed|nothing asked|refused/i.test(raw) || /nothing fed|nothing asked/i.test(clean)) {
+    return ['Dropper refused to feed', `${why}Check the feeder, ${then}`];
+  }
   return ['Dropper released no card', `${why}Clear the ramp, ${then}`];
 }
 function showScanAlert(kind, title, msg, actions = []) {
