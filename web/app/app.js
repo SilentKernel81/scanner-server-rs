@@ -466,11 +466,29 @@ function parseSearchTokens(raw) {
   while ((m = re.exec(raw)) !== null) {
     const neg = m[1] === '-';
     const field = m[2] ? m[2].toLowerCase() : null;
+    const quoted = m[3] != null;
     const val = (m[3] ?? m[4] ?? '').toLowerCase();
     if (!val) continue;
-    tokens.push({ neg, field, val });
+    const prev = tokens[tokens.length - 1];
+    // Keep adjacent unquoted plain words together (e.g. "sol ring") so they don't match
+    // unrelated substrings in different fields ("Soldier" + "during" / "Lord of the Rings")
+    if (!neg && !field && !quoted && prev && !prev.neg && !prev.field && !prev.quoted) {
+      prev.val += ' ' + val;
+    } else {
+      tokens.push({ neg, field, val, quoted });
+    }
   }
   return tokens;
+}
+
+function hasWordStart(hay, needle) {
+  if (!hay || !needle) return false;
+  let idx = hay.indexOf(needle);
+  while (idx !== -1) {
+    if (idx === 0 || !/[a-z0-9]/.test(hay[idx - 1])) return true;
+    idx = hay.indexOf(needle, idx + 1);
+  }
+  return false;
 }
 
 function matchToken(item, tok) {
@@ -489,8 +507,12 @@ function matchToken(item, tok) {
 
   let ok = false;
   if (!field) {
-    ok = nm.includes(val) || sn.includes(val) || sc === val || tl.includes(val) ||
-         rr === val || loc.includes(val) || tags.includes(val) || num === val || oracle.includes(val);
+    const words = val.split(' ');
+    const allInName = !tok.quoted && words.length > 1 && words.every((w) => hasWordStart(nm, w));
+    ok = nm.includes(val) || allInName ||
+         hasWordStart(sn, val) || sc === val || hasWordStart(tl, val) ||
+         rr === val || hasWordStart(loc, val) || hasWordStart(tags, val) ||
+         num === val || hasWordStart(oracle, val);
   } else if (field === 'set' || field === 's' || field === 'e') {
     ok = sc === val || sn.includes(val);
   } else if (field === 'name' || field === 'n') {
