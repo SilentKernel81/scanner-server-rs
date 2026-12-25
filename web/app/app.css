@@ -345,6 +345,16 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
   background: var(--bg-deep); display: none;
 }
 #hover-preview img { width: 100%; height: auto; display: block; }
+#hover-preview.compare {
+  width: min(350px, calc(100vw - 24px));
+  border-color: var(--accent);
+}
+#hover-preview .hp-cap {
+  display: none; padding: 0.4rem 0.55rem; font-size: 0.78rem; line-height: 1.3;
+  background: var(--bg-deep); color: var(--text-strong); border-top: 1px solid var(--border);
+}
+#hover-preview.compare .hp-cap { display: block; }
+#hover-preview .hp-cap-sub { color: var(--muted); font-size: 0.72rem; margin-top: 0.1rem; }
 
 /* ---- Pager ---- */
 .pager {

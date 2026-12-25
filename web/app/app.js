@@ -242,26 +242,54 @@ async function copyText(text) {
 const hoverEl = $('hover-preview');
 let hoverActive = false;
 let hoverTarget = null;
+let hoverAnchor = null;
 
-function showHoverPreview(imgUrl, ev) {
+function showHoverPreview(imgUrl, ev, opts = null) {
   if (!imgUrl || !hoverEl) return;
   hoverTarget = ev?.currentTarget || null;
+  const isCompare = !!(opts && opts.compare);
+  hoverAnchor = (opts && opts.anchor) || null;
+  hoverEl.classList.toggle('compare', isCompare);
   let img = hoverEl.querySelector('img');
   if (!img) { img = document.createElement('img'); hoverEl.appendChild(img); }
   if (img.src !== imgUrl) img.src = imgUrl;
+  let cap = hoverEl.querySelector('.hp-cap');
+  if (isCompare && (opts.title || opts.sub)) {
+    if (!cap) { cap = document.createElement('div'); cap.className = 'hp-cap'; hoverEl.appendChild(cap); }
+    cap.innerHTML = `<div><strong>${esc(opts.title || '')}</strong></div>${opts.sub ? `<div class="hp-cap-sub">${esc(opts.sub)}</div>` : ''}`;
+  } else if (cap) {
+    cap.textContent = '';
+  }
   hoverEl.style.display = 'block';
   hoverActive = true;
   moveHoverPreview(ev);
 }
 
 function moveHoverPreview(ev) {
-  if (!hoverActive || !hoverEl || !ev) return;
+  if (!hoverActive || !hoverEl) return;
   if (hoverTarget && (!hoverTarget.isConnected || !hoverTarget.matches(':hover'))) {
     hideHoverPreview();
     return;
   }
+  const isCompare = hoverEl.classList.contains('compare');
+  const w = isCompare ? Math.min(350, window.innerWidth - 24) : 265;
+  const h = isCompare ? Math.round(w * 1.4) + 48 : 370;
+  // In Review compare mode, dock beside the review workspace (next to the scanned photo)
+  // whenever there is room on the left, so the zoomed print never covers the card being reviewed.
+  if (isCompare && hoverAnchor && hoverAnchor.isConnected) {
+    const ar = hoverAnchor.getBoundingClientRect();
+    const photo = $('rev-photo');
+    const pr = photo && photo.isConnected ? photo.getBoundingClientRect() : ar;
+    if (ar.left >= w + 24) {
+      const x = Math.max(12, ar.left - w - 14);
+      const y = Math.min(Math.max(12, pr.top - 12), Math.max(12, window.innerHeight - h - 12));
+      hoverEl.style.left = x + 'px';
+      hoverEl.style.top = y + 'px';
+      return;
+    }
+  }
+  if (!ev) return;
   const pad = 18;
-  const w = 265, h = 370;
   let x = ev.clientX + pad;
   let y = ev.clientY - h / 2;
   if (x + w > window.innerWidth - 10) x = ev.clientX - w - pad;
@@ -282,7 +310,11 @@ function hoverPicture(el, url) {
 function hideHoverPreview() {
   hoverActive = false;
   hoverTarget = null;
-  if (hoverEl) hoverEl.style.display = 'none';
+  hoverAnchor = null;
+  if (hoverEl) {
+    hoverEl.style.display = 'none';
+    hoverEl.classList.remove('compare');
+  }
 }
 
 document.addEventListener('mousemove', (ev) => { if (hoverActive) moveHoverPreview(ev); });
@@ -4671,6 +4703,7 @@ async function loadTreatments() {
 }
 
 function openReviewItem(id) {
+  hideHoverPreview();
   const cur = SCAN.review.find((r) => r.id === id);
   if (!cur) return;
   REV.id = id;
@@ -4802,6 +4835,21 @@ function renderCandTiles(boxId, cards, numbered, labelPrefix = '') {
     d.innerHTML = `${numbered ? `<span class="rev-cand-n">${idx + 1}</span>` : ''}${c.image_uri ? `<img src="${esc(c.image_uri)}" loading="lazy">` : ''}
       <div class="rc-name" title="${esc(c.name)}">${esc(c.name)}</div>
       <div class="rc-sub">${esc(labelPrefix)}${esc((c.set_code || '').toUpperCase())} #${esc(c.collector_number)}${sim}</div>${tags ? `<div class="rev-tags">${tags}</div>` : ''}`;
+    if (c.image_uri) {
+      const sub = [
+        `${(c.set_code || '').toUpperCase()} #${c.collector_number || ''}`.trim(),
+        c.set_name || '',
+        ...(c.treatments || []),
+        typeof c.similarity === 'number' ? `${Math.round(c.similarity * 100)}% match` : '',
+      ].filter(Boolean).join(' · ');
+      d.onmouseenter = (ev) => showHoverPreview(c.image_uri, ev, {
+        compare: true,
+        anchor: $('review-workspace'),
+        title: c.name || '',
+        sub,
+      });
+      d.onmouseleave = hideHoverPreview;
+    }
     d.onclick = () => pickReviewCard(c, true);
     // The tile is the big target: a double-click adds it at once - unless the finish was not read,
     // then it is picked and the finish buttons ask to be checked
