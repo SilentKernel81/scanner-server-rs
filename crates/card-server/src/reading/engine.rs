@@ -1554,11 +1554,11 @@ impl ReadingEngine {
                             && (parsed.foil == "foil" || parsed.foil == "non-foil")
                         {
                             let f = if parsed.foil == "foil" {
-                                "foil"
+                                specialize_foil_finish(&card, "foil")
                             } else {
-                                "regular"
+                                "regular".to_string()
                             };
-                            (f.to_string(), "symbol".to_string())
+                            (f, "symbol".to_string())
                         } else {
                             (finish_dec.finish, finish_dec.source)
                         };
@@ -1670,19 +1670,22 @@ impl ReadingEngine {
         } else {
             prints_a_marker(card) && orientation_sure
         };
-        if !use_marker {
-            return decide_finish(&card.finishes, "unknown", None, FINISH_SURE);
-        }
-        let net_prob = if strip_net.is_some() {
-            strip_net
-        } else if !ocr_available && orientation_sure && prints_a_marker(card) {
-            self.foil_net
-                .as_ref()
-                .and_then(|net| fixed_crop(work_rgb).and_then(|c| net.probability(&c).ok()))
+        let mut dec = if !use_marker {
+            decide_finish(&card.finishes, "unknown", None, FINISH_SURE)
         } else {
-            None
+            let net_prob = if strip_net.is_some() {
+                strip_net
+            } else if !ocr_available && orientation_sure && prints_a_marker(card) {
+                self.foil_net
+                    .as_ref()
+                    .and_then(|net| fixed_crop(work_rgb).and_then(|c| net.probability(&c).ok()))
+            } else {
+                None
+            };
+            decide_finish(&card.finishes, &strip_read.symbol, net_prob, FINISH_SURE)
         };
-        decide_finish(&card.finishes, &strip_read.symbol, net_prob, FINISH_SURE)
+        dec.finish = specialize_foil_finish(card, &dec.finish);
+        dec
     }
 
     fn try_premodern_tiebreak(
@@ -2328,4 +2331,49 @@ mod ocr_read_tests {
         assert_eq!(id(read("", "SPM", "95")), None);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn specialize_foil_finish_maps_surge_and_etched_only() {
+        let mk = |finishes: &[&str], treatments: &[&str]| CardInfo {
+            id: "x".into(), name: "Sol Ring".into(), flavor_name: String::new(),
+            set_code: "tmc".into(), set_name: "TMC".into(),
+            collector_number: "59".into(), rarity: "uncommon".into(), price_usd: Some(2.0),
+            price_usd_foil: Some(25.0), price_usd_etched: None, price_eur: None, price_eur_foil: None,
+            image_uri: String::new(), back_image_uri: String::new(),
+            oracle_text: String::new(), type_line: String::new(),
+            colors: "[]".into(), color_identity: "[]".into(), cmc: Some(1.0), mana_cost: "{1}".into(),
+            oracle_id: String::new(), frame: "2015".into(), border_color: "black".into(),
+            released_at: String::new(),
+            finishes: finishes.iter().map(|s| s.to_string()).collect(),
+            games: vec![], legalities: HashMap::new(),
+            treatments: treatments.iter().map(|s| s.to_string()).collect(),
+        };
+        let surge_dual = mk(&["nonfoil", "foil"], &["Surge Foil"]);
+        assert_eq!(specialize_foil_finish(&surge_dual, "foil"), "surge");
+        assert_eq!(specialize_foil_finish(&surge_dual, "regular"), "regular");
+        assert_eq!(specialize_foil_finish(&surge_dual, "unknown"), "unknown");
+
+        let etched_only = mk(&["etched"], &["Etched"]);
+        assert_eq!(specialize_foil_finish(&etched_only, "foil"), "etched");
+
+        let normal_dual = mk(&["nonfoil", "foil"], &[]);
+        assert_eq!(specialize_foil_finish(&normal_dual, "foil"), "foil");
+    }
+}
+
+/// Maps generic `"foil"` from the marker/network decision to `"surge"` when the printing's
+/// Scryfall promo_types mark it as a Surge Foil (Scryfall stores Surge Foils as `"foil"` in
+/// `finishes` + `"surgefoil"` in `promo_types`), or `"etched"` when a printing is etched-only.
+fn specialize_foil_finish(card: &CardInfo, finish: &str) -> String {
+    if finish == "foil" {
+        if card.treatments.iter().any(|t| t == "Surge Foil") {
+            return "surge".into();
+        }
+        if !card.finishes.iter().any(|f| f == "foil")
+            && card.finishes.iter().any(|f| f == "etched")
+        {
+            return "etched".into();
+        }
+    }
+    finish.to_string()
 }

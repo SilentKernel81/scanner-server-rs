@@ -123,7 +123,7 @@ impl ShopPriceRow {
 
     pub fn buylist_for(&self, finish: &str) -> Option<f64> {
         match finish.to_ascii_lowercase().as_str() {
-            "foil" => self.cardkingdom_buy_foil,
+            "foil" | "surge" => self.cardkingdom_buy_foil,
             "etched" => self.cardkingdom_buy_etched,
             _ => self.cardkingdom_buy,
         }

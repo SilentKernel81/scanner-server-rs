@@ -76,7 +76,7 @@ pub fn render_share_page(owner_name: &str, share: &ShareLink) -> String {
           <select id="sh-set"><option value="">All sets</option></select>
           <select id="sh-finish">
             <option value="">All finishes</option>
-            <option value="regular">Regular</option><option value="foil">Foil</option><option value="etched">Etched</option>
+            <option value="regular">Regular</option><option value="foil">Foil</option><option value="surge">Surge Foil</option><option value="etched">Etched</option>
           </select>
           <select id="sh-sort">
             <option value="price_desc">Price: high to low</option>

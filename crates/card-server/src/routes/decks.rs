@@ -681,7 +681,12 @@ fn precon_finish(card: &crate::cards_db::CardInfo, finish: &str) -> String {
         let scryfall = if f == "regular" { "nonfoil" } else { f };
         card.finishes.iter().any(|x| x == scryfall)
     };
-    wanted.iter().find(|f| has(f)).unwrap_or(&"regular").to_string()
+    let picked = *wanted.iter().find(|f| has(f)).unwrap_or(&"regular");
+    if picked == "foil" && card.treatments.iter().any(|t| t == "Surge Foil") {
+        "surge".to_string()
+    } else {
+        picked.to_string()
+    }
 }
 
 /// `POST /api/precons/{file}/own`: "I own this precon": its cards go into the collection (the

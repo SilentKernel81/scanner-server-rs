@@ -1700,7 +1700,9 @@ impl CollectionDb {
                 .filter(|&q| q > 0)
                 .unwrap_or(1);
             let raw_fin = get(col_finish).unwrap_or_default().to_ascii_lowercase();
-            let finish = if raw_fin.contains("etch") {
+            let finish = if raw_fin.contains("surge") {
+                "surge"
+            } else if raw_fin.contains("etch") {
                 "etched"
             } else if raw_fin == "foil" || raw_fin == "true" || raw_fin == "yes" {
                 "foil"
@@ -3429,6 +3431,7 @@ impl CollectionDb {
         if let Some(f) = finish.map(str::trim).filter(|s| !s.is_empty()) {
             let f_norm = match f.to_ascii_lowercase().as_str() {
                 "foil" => "foil",
+                "surge" | "surge foil" | "surgefoil" => "surge",
                 "etched" => "etched",
                 _ => "regular",
             };
@@ -3725,17 +3728,22 @@ impl CollectionDb {
         if wanted.is_empty() {
             return Err(DbError::BadRequest("Nothing to add: every quantity is 0".into()));
         }
-        // Only the finishes the printing exists in (Scryfall's "nonfoil" is "regular" here)
-        let offered: Vec<&str> = card
+        // Only the finishes the printing exists in (Scryfall's "nonfoil" is "regular" here;
+        // Scryfall marks Surge Foil printings via promo_types + "foil" in finishes)
+        let is_surge = card.treatments.iter().any(|t| t == "Surge Foil");
+        let mut offered: Vec<&str> = card
             .finishes
             .iter()
             .map(|f| if f == "nonfoil" { "regular" } else { f.as_str() })
             .collect();
+        if is_surge && offered.contains(&"foil") {
+            offered.push("surge");
+        }
         for (n, (finish, _)) in wanted.iter().enumerate() {
             if wanted[..n].iter().any(|(f, _)| f == finish) {
                 return Err(DbError::BadRequest(format!("{finish} is listed twice")));
             }
-            if !["regular", "foil", "etched"].contains(&finish.as_str()) {
+            if !["regular", "foil", "surge", "etched"].contains(&finish.as_str()) {
                 return Err(DbError::BadRequest(format!("Unknown finish: {finish}")));
             }
             if !offered.is_empty() && !offered.contains(&finish.as_str()) {

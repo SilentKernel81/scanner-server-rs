@@ -632,7 +632,7 @@ function rebuildFilterDropdowns() {
       .map(([sc, o]) => ({ val: sc, label: `${sc} — ${o.name}`, count: o.count })), true);
   renderMultiFilter('mf-finish', 'Finish', S.filters.finishes,
     [...counts.finishes.entries()].sort((a, b) => b[1] - a[1])
-      .map(([k, c]) => ({ val: k, label: k[0].toUpperCase() + k.slice(1), count: c })));
+      .map(([k, c]) => ({ val: k, label: k === 'surge' ? 'Surge Foil' : k[0].toUpperCase() + k.slice(1), count: c })));
   renderMultiFilter('mf-location', 'Location', S.filters.locations,
     [...counts.locations.entries()].sort((a, b) => b[1] - a[1])
       .map(([k, c]) => ({ val: k, label: k, count: c })), counts.locations.size > 8);
@@ -972,7 +972,7 @@ function renderCollection() {
       tile.className = 'card-tile' + (sel ? ' selected' : '');
       const rar = (it.rarity || 'common').toLowerCase();
       const finBadge = !isArena && it.finish && it.finish !== 'regular'
-        ? `<span class="pill foil">${esc(it.finish.toUpperCase())}</span>`
+        ? `<span class="pill foil">${esc(it.finish === 'surge' ? 'SURGE FOIL' : it.finish.toUpperCase())}</span>`
         : '<span></span>';
       const priceBadge = !isArena && it.price_usd != null ? `<span class="card-tile-price">${fmtMoney(it.price_usd)}</span>` : '';
       const artHtml = it.image_uri
@@ -1084,7 +1084,9 @@ function renderCollection() {
       if (sel) tr.className = 'selected';
       const rar = (it.rarity || 'common').toLowerCase();
       const thumb = it.image_uri ? `<img class="thumb" src="${esc(it.image_uri)}" loading="lazy">` : `<div class="thumb"></div>`;
-      const fin = it.finish && it.finish !== 'regular' ? `<span class="pill foil">${esc(it.finish)}</span>` : `<span class="muted">regular</span>`;
+      const fin = it.finish && it.finish !== 'regular'
+        ? `<span class="pill foil">${esc(it.finish === 'surge' ? 'Surge Foil' : it.finish)}</span>`
+        : `<span class="muted">regular</span>`;
       const locDecks = [
         (!isArena && it.location) ? `<span class="mini-tag">${esc(it.location)}</span>` : '',
         ...(it.decks || []).slice(0, 2).map((d) => deckTagHtml(d, isArena)),
@@ -1444,7 +1446,7 @@ async function openCardModal(it, origin = null) {
                 <select id="m-cond">${['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'].map((c) => `<option ${it.condition === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
               </div>
               <div class="field"><label>Finish</label>
-                <select id="m-finish">${['regular', 'foil', 'etched'].map((f) => `<option value="${f}" ${it.finish === f ? 'selected' : ''}>${f}</option>`).join('')}</select>
+                <select id="m-finish">${[['regular', 'Regular'], ['foil', 'Foil'], ['surge', 'Surge Foil'], ['etched', 'Etched']].map(([f, lbl]) => `<option value="${f}" ${it.finish === f ? 'selected' : ''}>${lbl}</option>`).join('')}</select>
               </div>
               <div class="field"><label>Location</label><input id="m-loc" value="${esc(it.location || '')}" placeholder="Binder, box..."></div>
               <div class="field"><label>Tags</label><input id="m-tags" value="${esc(it.tags || '')}" placeholder="trade, staple..."></div>
@@ -1672,7 +1674,7 @@ function openQuickAddModal(onPick = null, title = 'Quick Add Card to Collection'
         ${onPick ? '' : `
         <div class="row" style="margin-top:0.55rem">
           <label class="muted">Qty <input type="number" id="qa-qty" value="1" min="1" style="width:65px"></label>
-          <select id="qa-finish"><option value="regular">Regular</option><option value="foil">Foil</option><option value="etched">Etched</option></select>
+          <select id="qa-finish"><option value="regular">Regular</option><option value="foil">Foil</option><option value="surge">Surge Foil</option><option value="etched">Etched</option></select>
           <select id="qa-cond"><option>Near Mint</option><option>Lightly Played</option><option>Moderately Played</option><option>Heavily Played</option></select>
           <input id="qa-loc" placeholder="Location (opt)" style="width:150px">
         </div>`}
@@ -4257,6 +4259,7 @@ function buildTrayRowElement(it, onChanged) {
       <select data-fin="${it.id}" title="Finish">
         <option value="regular" ${it.finish === 'regular' ? 'selected' : ''}>Regular</option>
         <option value="foil" ${it.finish === 'foil' ? 'selected' : ''}>Foil</option>
+        <option value="surge" ${it.finish === 'surge' ? 'selected' : ''}>Surge Foil</option>
         <option value="etched" ${it.finish === 'etched' ? 'selected' : ''}>Etched</option>
       </select>
       <select data-cond="${it.id}" title="Condition">
@@ -4623,12 +4626,13 @@ function reviewCaptureUrl(item) {
 }
 
 function cardFinishKeys(card) {
+  const isSurge = !!(card && Array.isArray(card.treatments) && card.treatments.includes('Surge Foil'));
   const list = (card && card.finishes && card.finishes.length ? card.finishes : ['nonfoil', 'foil'])
-    .map((f) => (f === 'nonfoil' ? 'regular' : f))
-    .filter((f) => ['regular', 'foil', 'etched'].includes(f));
+    .map((f) => (f === 'nonfoil' ? 'regular' : (f === 'foil' && isSurge ? 'surge' : f)))
+    .filter((f) => ['regular', 'foil', 'surge', 'etched'].includes(f));
   return list.length ? list : ['regular'];
 }
-const FINISH_LABEL = { regular: 'Non-foil', foil: 'Foil', etched: 'Etched' };
+const FINISH_LABEL = { regular: 'Non-foil', foil: 'Foil', surge: 'Surge Foil', etched: 'Etched' };
 
 function reviewCurrent() {
   return SCAN.review.find((r) => r.id === REV.id) || null;
@@ -4717,7 +4721,7 @@ function openReviewItem(id) {
   const ws = $('review-workspace');
   ws.dataset.item = String(id);
   const info = reviewReasonInfo(cur.reason);
-  const marker = cur.ocr_foil === 'foil' ? '★ foil' : cur.ocr_foil === 'regular' ? '• non-foil' : 'not read';
+  const marker = cur.ocr_foil === 'surge' ? '★ surge foil' : cur.ocr_foil === 'foil' ? '★ foil' : cur.ocr_foil === 'regular' ? '• non-foil' : 'not read';
   const read = [cur.ocr_name || 'no name', cur.ocr_set ? cur.ocr_set.toUpperCase() : '', cur.ocr_number ? '#' + cur.ocr_number : ''].filter(Boolean).join(' · ');
   const created = (cur.created_at || '').replace('T', ' ').slice(0, 19);
   ws.innerHTML = `
@@ -4749,7 +4753,7 @@ function openReviewItem(id) {
           <div class="muted rev-label">Read</div>
           <div class="rev-read">${esc(read)}</div>
           <div class="muted" style="font-size:0.78rem">Marker: ${esc(marker)}${cur.station_id ? ` · ${esc(cur.station_id)}` : ''}${created ? ` · ${esc(created)}` : ''}</div>
-          ${cur.ocr_foil !== 'foil' && cur.ocr_foil !== 'regular' ? '<div class="rev-hint">The foil marker was not read: check the finish before adding.</div>' : ''}
+          ${cur.ocr_foil !== 'foil' && cur.ocr_foil !== 'surge' && cur.ocr_foil !== 'regular' ? '<div class="rev-hint">The foil marker was not read: check the finish before adding.</div>' : ''}
           <div class="muted rev-label" style="margin-top:0.45rem">The picture looks like <span class="kbd">1</span>–<span class="kbd">5</span></div>
           <div class="review-candidates rev-visual" id="rev-visual"><div class="muted">Looking…</div></div>
         </div>
@@ -4858,7 +4862,7 @@ function renderCandTiles(boxId, cards, numbered, labelPrefix = '') {
       if (!kept) pickReviewCard(c, true);
       const cur = reviewCurrent();
       const finishSure = kept || cardFinishKeys(c).length === 1
-        || (cur && !String(cur.reason || '').toLowerCase().includes('finish') && (cur.ocr_foil === 'foil' || cur.ocr_foil === 'regular'));
+        || (cur && !String(cur.reason || '').toLowerCase().includes('finish') && (cur.ocr_foil === 'foil' || cur.ocr_foil === 'surge' || cur.ocr_foil === 'regular'));
       if (cur && finishSure) {
         approveReview();
       } else {
@@ -4890,7 +4894,9 @@ function pickReviewCard(card, byHand) {
   });
   const keys = cardFinishKeys(card);
   // One copy, in the finish the marker read when the printing has it
-  const read = cur.ocr_foil === 'foil' ? 'foil' : 'regular';
+  const read = (cur.ocr_foil === 'foil' || cur.ocr_foil === 'surge')
+    ? (keys.includes('surge') ? 'surge' : keys.includes('foil') ? 'foil' : 'etched')
+    : 'regular';
   const start = keys.includes(read) ? read : keys[0];
   REV.qty = {};
   keys.forEach((k) => { REV.qty[k] = k === start ? 1 : 0; });
@@ -4902,13 +4908,13 @@ function renderReviewPick() {
   const c = REV.card;
   if (!box || !c) return;
   const keys = Object.keys(REV.qty);
-  const price = (k) => (k === 'foil' ? c.price_usd_foil : k === 'etched' ? c.price_usd_etched : c.price_usd);
+  const price = (k) => (k === 'foil' || k === 'surge' ? c.price_usd_foil : k === 'etched' ? c.price_usd_etched : c.price_usd);
   box.innerHTML = `
     <div class="rev-pick-head"><strong>${esc(c.name)}</strong> <span class="muted">${esc((c.set_code || '').toUpperCase())} #${esc(c.collector_number)} · ${esc(c.set_name || '')}</span>
       ${(c.treatments || []).map((t) => `<span class="rev-tag">${esc(t)}</span>`).join('')}</div>
     <div class="rev-qty-grid">${keys.map((k) => `
-      <div class="rev-qty ${k}${REV.qty[k] > 0 ? ' on' : ''}">
-        <button type="button" class="rev-qty-pick" data-one="${k}" title="One ${FINISH_LABEL[k]} copy only (F switches)">${k === 'foil' ? '★' : k === 'etched' ? '◆' : '•'} ${FINISH_LABEL[k]}${price(k) != null ? ` <span class="muted">${fmtMoney(price(k))}</span>` : ''}</button>
+      <div class="rev-qty ${k === 'surge' ? 'foil' : k}${REV.qty[k] > 0 ? ' on' : ''}">
+        <button type="button" class="rev-qty-pick" data-one="${k}" title="One ${FINISH_LABEL[k]} copy only (F switches)">${k === 'foil' || k === 'surge' ? '★' : k === 'etched' ? '◆' : '•'} ${FINISH_LABEL[k]}${price(k) != null ? ` <span class="muted">${fmtMoney(price(k))}</span>` : ''}</button>
         <div class="rev-stepper">
           <button type="button" class="sm" data-dec="${k}" aria-label="One fewer">−</button>
           <input type="number" min="0" max="999" value="${REV.qty[k]}" data-qty="${k}" aria-label="${FINISH_LABEL[k]} quantity">
