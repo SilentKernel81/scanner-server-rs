@@ -906,18 +906,14 @@ function renderCollectionSummary() {
     return;
   }
   const totalVal = S.filteredItems.reduce((a, i) => a + (i.price_usd || 0) * (i.quantity || 0), 0);
-  const totalBuy = S.filteredItems.reduce((a, i) => a + (i.buylist_usd || 0) * (i.quantity || 0), 0);
   const sellHtml = S.sellRate > 0
     ? ` &middot; <span class="summary-metric">${S.sellRate}%: <span class="val">${fmtMoney(totalVal * S.sellRate / 100)}</span></span>`
-    : '';
-  const buyHtml = totalBuy > 0
-    ? ` &middot; <span class="summary-metric" title="Card Kingdom buylist offers">Buylist: <span class="val">${fmtMoney(totalBuy, '$')}</span></span>`
     : '';
   const srcNote = S.priceSource && S.priceSource.id !== 'scryfall_usd'
     ? ` <span class="muted">(${esc(S.priceSource.label)})</span>` : '';
   $('col-summary').innerHTML =
     `<div class="summary-line"><span class="summary-metric">${countTxt}</span></div>` +
-    `<div class="summary-line summary-prices"><span class="summary-metric">Market: <span class="val">${fmtMoney(totalVal)}</span>${srcNote}</span>${sellHtml}${buyHtml}</div>`;
+    `<div class="summary-line summary-prices"><span class="summary-metric">Market: <span class="val">${fmtMoney(totalVal)}</span>${srcNote}</span>${sellHtml}</div>`;
 }
 
 function currentPageSlice() {
