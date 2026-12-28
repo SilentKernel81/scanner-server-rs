@@ -798,4 +798,24 @@ async fn printed_precons_and_owning_one() {
     assert_eq!(copies(&s), 1);
     let (st, _) = s.get(&format!("/api/decks/{deck_id}")).await;
     assert_eq!(st, StatusCode::OK);
+
+    // Omitting `location` defaults both the precon deck and its added cards to the deck's own name
+    let (st2, v2, _) = call(
+        &s.app,
+        Method::POST,
+        "/api/precons/FirstFlight_SCD/own",
+        Some(&s.cookie),
+        Some(json!({"location": ""})),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::CREATED, "{v2}");
+    assert_eq!(v2["deck"]["location"], "First Flight");
+    let at_deck_loc: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(quantity), 0) FROM inventory WHERE location = 'First Flight'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(at_deck_loc, 19);
 }

@@ -714,7 +714,15 @@ pub async fn precon_own(
         .chars()
         .take(80)
         .collect::<String>();
-    let location: String = req.location.as_deref().unwrap_or("").trim().chars().take(60).collect();
+    let location: String = req
+        .location
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .unwrap_or(&name)
+        .chars()
+        .take(60)
+        .collect();
     let batch = format!("precon-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
 
     let _writing = crate::maintenance::writing(&st).await;

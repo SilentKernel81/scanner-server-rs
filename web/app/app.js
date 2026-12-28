@@ -7526,7 +7526,7 @@ async function openPrintedPrecons(closeModal) {
         ${res.unknown.length ? `<div class="muted" style="font-size:0.8rem">Not in the card data (left out): ${res.unknown.map(esc).join(', ')}</div>` : ''}
         <div class="form-grid" style="margin:0.6rem 0">
           <div class="field"><label>Deck name</label><input id="pp-name" value="${esc(p.name)}"></div>
-          <div class="field"><label>Location of the cards</label><input id="pp-loc" placeholder="Box, shelf..."></div>
+          <div class="field"><label>Location of the cards</label><input id="pp-loc" value="${esc((p.name || '').slice(0, 60))}" placeholder="Defaults to deck name"></div>
         </div>
         <button class="primary" id="pp-own" title="Its cards go into your collection (Near Mint, the printings in the box) as one batch you can undo, and it becomes a deck">I Own This Precon</button>
         <div class="suggest-list" style="margin-top:0.6rem">${res.cards.map((c) => `<div class="suggest-row">
@@ -7534,12 +7534,19 @@ async function openPrintedPrecons(closeModal) {
             <span class="muted" style="font-size:0.78rem">${esc((c.set || '').toUpperCase())} #${esc(c.number)}${c.finish !== 'regular' ? ' · ' + esc(c.finish) : ''}${c.board !== 'main' ? ' · ' + esc(c.board) : ''}</span></div>
           <span class="pill ${c.owned ? '' : 'muted'}">${c.owned ? `own ${c.owned}` : 'not owned'}</span></div>`).join('')}</div>`;
       $('pp-back').onclick = list;
+      let locEdited = false;
+      $('pp-loc').oninput = () => { locEdited = true; };
+      $('pp-name').oninput = () => {
+        if (!locEdited) $('pp-loc').value = $('pp-name').value.trim().slice(0, 60);
+      };
       $('pp-own').onclick = async () => {
         $('pp-own').disabled = true;
         try {
+          const deckName = $('pp-name').value.trim();
+          const deckLoc = $('pp-loc').value.trim() || deckName.slice(0, 60);
           const made = await api(`/api/precons/${encodeURIComponent(file)}/own`, {
             method: 'POST',
-            body: JSON.stringify({ name: $('pp-name').value.trim(), location: $('pp-loc').value.trim() }),
+            body: JSON.stringify({ name: deckName, location: deckLoc }),
           });
           toast(`${made.added} cards added to the collection; deck "${made.deck.name}" made`);
           closeModal();
