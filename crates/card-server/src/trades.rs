@@ -223,7 +223,7 @@ impl CollectionDb {
         self.atomically(|| self.remove_batch_inner(batch))
     }
 
-    fn remove_batch_inner(&self, batch: &str) -> Result<(usize, i64), DbError> {
+    pub(crate) fn remove_batch_inner(&self, batch: &str) -> Result<(usize, i64), DbError> {
         let rows: Vec<(i64, i64)> = {
             let mut st = self.conn().prepare(
                 "SELECT inventory_id, quantity FROM inventory_batches WHERE batch = ?1",

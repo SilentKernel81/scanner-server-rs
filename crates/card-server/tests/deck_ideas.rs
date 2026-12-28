@@ -810,6 +810,7 @@ async fn printed_precons_and_owning_one() {
     .await;
     assert_eq!(st2, StatusCode::CREATED, "{v2}");
     assert_eq!(v2["deck"]["location"], "First Flight");
+    assert_eq!(v2["deck"]["batch"], v2["batch"]);
     let at_deck_loc: i64 = conn
         .query_row(
             "SELECT COALESCE(SUM(quantity), 0) FROM inventory WHERE location = 'First Flight'",
@@ -818,4 +819,39 @@ async fn printed_precons_and_owning_one() {
         )
         .unwrap();
     assert_eq!(at_deck_loc, 19);
+    assert_eq!(copies(&s), 20);
+
+    // Deleting the precon deck removes its 19 precon cards while keeping non-precon copies
+    let deck2_id = v2["deck"]["id"].as_i64().unwrap();
+    let (st, del_res) = s.send(Method::DELETE, &format!("/api/decks/{deck2_id}"), json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{del_res}");
+    assert_eq!(del_res["cards_removed"], 19);
+    assert_eq!(copies(&s), 1);
+    let (st, _) = s.get(&format!("/api/decks/{deck2_id}")).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Deleting a precon deck whose batch was already manually undone still succeeds cleanly
+    let (st, del_old) = s.send(Method::DELETE, &format!("/api/decks/{deck_id}"), json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{del_old}");
+    assert_eq!(del_old["cards_removed"], 0);
+    assert_eq!(copies(&s), 1);
+
+    // Deleting a precon deck with ?remove_cards=false keeps the cards in the collection
+    let (st3, v3, _) = call(
+        &s.app,
+        Method::POST,
+        "/api/precons/FirstFlight_SCD/own",
+        Some(&s.cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st3, StatusCode::CREATED, "{v3}");
+    assert_eq!(copies(&s), 20);
+    let deck3_id = v3["deck"]["id"].as_i64().unwrap();
+    let (st, del_keep) = s
+        .send(Method::DELETE, &format!("/api/decks/{deck3_id}?remove_cards=false"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{del_keep}");
+    assert_eq!(del_keep["cards_removed"], 0);
+    assert_eq!(copies(&s), 20);
 }

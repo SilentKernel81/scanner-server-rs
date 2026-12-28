@@ -154,13 +154,21 @@ pub async fn update_deck(
     Ok(Json(json!({ "success": true, "deck": deck })))
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct DeleteDeckQuery {
+    pub remove_cards: Option<bool>,
+}
+
 pub async fn delete_deck(
+    State(st): State<AppState>,
     auth: AuthUser,
     Path(deck_id): Path<i64>,
+    Query(query): Query<DeleteDeckQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let _writing = crate::maintenance::writing(&st).await;
     let cdb = CollectionDb::open(&auth.store.collection_db())?;
-    cdb.delete_deck(deck_id)?;
-    Ok(Json(json!({ "success": true })))
+    let cards_removed = cdb.delete_deck_with_options(deck_id, query.remove_cards)?;
+    Ok(Json(json!({ "success": true, "cards_removed": cards_removed })))
 }
 
 pub async fn upsert_deck_card(
@@ -776,6 +784,7 @@ pub async fn precon_own(
         exact_set: Some(true),
         location: Some(location.clone()),
     })?;
+    cdb.set_deck_batch(deck.id, &batch)?;
     cdb.import_deck_entries(deck.id, &deck_entries, false)?;
     tx.commit().map_err(crate::db::DbError::from)?;
     let deck = cdb.get_deck_summary(deck.id)?.unwrap_or(deck);

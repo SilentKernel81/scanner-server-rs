@@ -138,6 +138,8 @@ pub struct DeckSummary {
     /// Optional collection location (e.g. a Pre-Con box) linked to this paper deck.
     /// When non-empty, only inventory copies in this location count as owned by this deck.
     pub location: String,
+    /// Non-empty when this deck was created via "I own this precon" and linked to an inventory batch.
+    pub batch: String,
     pub card_count: i64,
     pub owned_count: i64,
     pub missing_count: i64,
@@ -486,7 +488,8 @@ impl CollectionDb {
                 kind TEXT NOT NULL DEFAULT 'paper' CHECK (kind IN ('paper', 'arena')),
                 arena_id TEXT NOT NULL DEFAULT '',
                 exact_set INTEGER NOT NULL DEFAULT 0 CHECK (exact_set IN (0, 1)),
-                location TEXT NOT NULL DEFAULT ''
+                location TEXT NOT NULL DEFAULT '',
+                batch TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS deck_cards (
@@ -623,7 +626,67 @@ impl CollectionDb {
                 [],
             )?;
         }
+        let has_deck_batch: bool = self
+            .conn
+            .prepare("PRAGMA table_info(decks)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .flatten()
+            .any(|c| c == "batch");
+        if !has_deck_batch {
+            self.conn.execute(
+                "ALTER TABLE decks ADD COLUMN batch TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+            self.backfill_precon_deck_batches();
+        }
         Ok(())
+    }
+
+    /// Link pre-existing precon decks (created before `decks.batch` existed) to their matching
+    /// unclaimed `precon-%` batch written in the same transaction.
+    fn backfill_precon_deck_batches(&self) {
+        let decks: Vec<(i64, String)> = match self.conn.prepare(
+            "SELECT id, created_at FROM decks WHERE kind = 'paper' AND exact_set = 1 AND batch = ''",
+        ) {
+            Ok(mut st) => st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default(),
+            Err(_) => return,
+        };
+        for (deck_id, created_at) in decks {
+            let candidates: Vec<String> = match self.conn.prepare(
+                "SELECT ib.batch
+                 FROM inventory_batches ib
+                 JOIN inventory i ON i.id = ib.inventory_id
+                 WHERE ib.batch LIKE 'precon-%'
+                   AND ib.batch NOT IN (SELECT batch FROM decks WHERE batch != '')
+                 GROUP BY ib.batch
+                 HAVING ABS((julianday(MAX(ib.added_at)) - julianday(?1)) * 86400.0) <= 30.0
+                    AND SUM(CASE WHEN EXISTS (
+                            SELECT 1 FROM deck_cards dc
+                            WHERE dc.deck_id = ?2 AND dc.card_id = i.card_id
+                        ) THEN 1 ELSE 0 END) > 0
+                    AND SUM(CASE WHEN COALESCE(i.card_id, '') != '' AND NOT EXISTS (
+                            SELECT 1 FROM deck_cards dc
+                            WHERE dc.deck_id = ?2 AND dc.card_id = i.card_id
+                        ) THEN 1 ELSE 0 END) = 0",
+            ) {
+                Ok(mut st) => st
+                    .query_map(params![created_at, deck_id], |r| r.get::<_, String>(0))
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+                    .unwrap_or_default(),
+                Err(_) => continue,
+            };
+            if candidates.len() == 1 {
+                let _ = self.conn.execute(
+                    "UPDATE decks SET batch = ?1 WHERE id = ?2",
+                    params![candidates[0], deck_id],
+                );
+            }
+        }
     }
 
     /// Run `f` as one unit: everything it writes is committed together, or nothing is when it
@@ -1855,6 +1918,7 @@ impl CollectionDb {
                 };
                 for (cname, cid, qty, board, dname, fmt, exact, mut loc) in dc_rows.flatten() {
                     let considered = board == "side" && crate::legality::is_commander_format(&fmt);
+                    let is_basic = crate::legality::is_basic_land("", &cname);
                     let exact_id = exact && !cid.is_empty();
                     // If the deck has no explicit location set, mirror legacy `decks_using`:
                     // when enough copies already live in a location named after the deck, bind
@@ -1862,7 +1926,7 @@ impl CollectionDb {
                     if loc.is_empty() {
                         let dname_loc = dname.trim().to_ascii_lowercase();
                         if !dname_loc.is_empty() {
-                            let placed = if exact_id {
+                            let placed = if exact_id && !is_basic {
                                 placed_by_loc_id
                                     .get(&(dname_loc.clone(), cid.clone()))
                                     .copied()
@@ -1881,18 +1945,33 @@ impl CollectionDb {
                     // When the deck entry names a specific art/printing (`card_id`) and enough
                     // copies of that exact printing are available, bind to that printing so
                     // different arts of the same card stay free (not tagged with this deck).
+                    // For a located deck with multiple art variants collapsed into one row
+                    // (e.g. precon basic lands), bind by (location, card_name) so every art
+                    // copy in the deck's box is tagged.
                     let use_id = if exact_id {
-                        if !considered {
-                            if let Some(a) = avail_by_id.get_mut(&cid) {
-                                *a = (*a - qty).max(0);
-                            }
-                            if !loc.is_empty() {
-                                if let Some(a) = placed_by_loc_id.get_mut(&(loc.clone(), cid.clone())) {
+                        let multi_art_in_loc = !loc.is_empty()
+                            && (is_basic
+                                || (qty > 1
+                                    && placed_by_loc_id
+                                        .get(&(loc.clone(), cid.clone()))
+                                        .copied()
+                                        .unwrap_or(0)
+                                        < qty));
+                        if multi_art_in_loc {
+                            false
+                        } else {
+                            if !considered {
+                                if let Some(a) = avail_by_id.get_mut(&cid) {
                                     *a = (*a - qty).max(0);
                                 }
+                                if !loc.is_empty() {
+                                    if let Some(a) = placed_by_loc_id.get_mut(&(loc.clone(), cid.clone())) {
+                                        *a = (*a - qty).max(0);
+                                    }
+                                }
                             }
+                            true
                         }
-                        true
                     } else if !cid.is_empty() {
                         if !loc.is_empty() {
                             let have = placed_by_loc_id
@@ -2116,14 +2195,14 @@ impl CollectionDb {
         let sql = if kind_filter.is_some() {
             "SELECT d.id, d.game, d.name, d.format, d.notes, d.cover, d.kind, d.exact_set,
                     COALESCE((SELECT SUM(quantity) FROM deck_cards dc WHERE dc.deck_id = d.id AND NOT (dc.board = 'side' AND LOWER(d.format) IN ('commander','edh','brawl','standardbrawl','historicbrawl','oathbreaker'))), 0),
-                    d.created_at, d.updated_at, COALESCE(d.location, '')
+                    d.created_at, d.updated_at, COALESCE(d.location, ''), COALESCE(d.batch, '')
              FROM decks d
              WHERE d.kind = ?1
              ORDER BY d.updated_at DESC, d.id DESC"
         } else {
             "SELECT d.id, d.game, d.name, d.format, d.notes, d.cover, d.kind, d.exact_set,
                     COALESCE((SELECT SUM(quantity) FROM deck_cards dc WHERE dc.deck_id = d.id AND NOT (dc.board = 'side' AND LOWER(d.format) IN ('commander','edh','brawl','standardbrawl','historicbrawl','oathbreaker'))), 0),
-                    d.created_at, d.updated_at, COALESCE(d.location, '')
+                    d.created_at, d.updated_at, COALESCE(d.location, ''), COALESCE(d.batch, '')
              FROM decks d
              ORDER BY d.updated_at DESC, d.id DESC"
         };
@@ -2140,6 +2219,7 @@ impl CollectionDb {
                 kind: r.get(6)?,
                 exact_set: r.get::<_, i64>(7)? != 0,
                 location: r.get(11)?,
+                batch: r.get(12)?,
                 card_count: r.get(8)?,
                 owned_count: 0,
                 missing_count: 0,
@@ -2182,34 +2262,47 @@ impl CollectionDb {
             return Ok(decks);
         }
 
-        // Owned counts per lowercase card name / exact card_id / location (paper vs arena)
+        // Owned counts per lowercase card name / exact card_id / set / location (paper vs arena)
         let mut owned_paper: HashMap<String, i64> = HashMap::new();
         let mut owned_paper_by_id: HashMap<String, i64> = HashMap::new();
+        let mut owned_paper_by_set_name: HashMap<(String, String), i64> = HashMap::new();
         let mut owned_paper_by_loc_name: HashMap<(String, String), i64> = HashMap::new();
         let mut owned_paper_by_loc_id: HashMap<(String, String), i64> = HashMap::new();
+        let mut owned_paper_by_loc_set_name: HashMap<(String, String, String), i64> = HashMap::new();
         {
             let mut st = self.conn.prepare(
-                "SELECT LOWER(card_name), COALESCE(card_id,''), LOWER(TRIM(COALESCE(location,''))), SUM(quantity)
+                "SELECT LOWER(card_name), COALESCE(card_id,''), LOWER(TRIM(COALESCE(set_code,''))), LOWER(TRIM(COALESCE(location,''))), SUM(quantity)
                  FROM inventory
-                 GROUP BY LOWER(card_name), COALESCE(card_id,''), LOWER(TRIM(COALESCE(location,'')))",
+                 GROUP BY LOWER(card_name), COALESCE(card_id,''), LOWER(TRIM(COALESCE(set_code,''))), LOWER(TRIM(COALESCE(location,'')))",
             )?;
             let rows = st.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             })?;
-            for (cname, cid, loc, qty) in rows.flatten() {
+            for (cname, cid, set_code, loc, qty) in rows.flatten() {
                 *owned_paper.entry(cname.clone()).or_insert(0) += qty;
                 if !cid.is_empty() {
                     *owned_paper_by_id.entry(cid.clone()).or_insert(0) += qty;
                 }
+                if !set_code.is_empty() {
+                    *owned_paper_by_set_name
+                        .entry((set_code.clone(), cname.clone()))
+                        .or_insert(0) += qty;
+                }
                 if !loc.is_empty() {
-                    *owned_paper_by_loc_name.entry((loc.clone(), cname)).or_insert(0) += qty;
+                    *owned_paper_by_loc_name.entry((loc.clone(), cname.clone())).or_insert(0) += qty;
                     if !cid.is_empty() {
-                        *owned_paper_by_loc_id.entry((loc, cid)).or_insert(0) += qty;
+                        *owned_paper_by_loc_id.entry((loc.clone(), cid)).or_insert(0) += qty;
+                    }
+                    if !set_code.is_empty() {
+                        *owned_paper_by_loc_set_name
+                            .entry((loc, set_code, cname))
+                            .or_insert(0) += qty;
                     }
                 }
             }
@@ -2287,23 +2380,47 @@ impl CollectionDb {
                     let considered = c.board == "side" && crate::legality::is_commander_format(&d.format);
                     let cname_key = c.card_name.to_ascii_lowercase();
                     let total_by_name = owned_map.get(&cname_key).copied().unwrap_or(0);
+                    let is_basic = info.map_or_else(
+                        || crate::legality::is_basic_land("", &c.card_name),
+                        |i| crate::legality::is_basic_land(&i.type_line, &i.name),
+                    );
+                    let set_key = info
+                        .map(|i| i.set_code.trim().to_ascii_lowercase())
+                        .unwrap_or_default();
                     let (mut owned, owned_other) = if has_loc && exact_set {
-                        let matched = c
-                            .card_id
-                            .as_ref()
-                            .filter(|id| !id.is_empty())
-                            .map(|id| {
-                                owned_paper_by_loc_id
-                                    .get(&(loc_key.clone(), id.clone()))
-                                    .copied()
-                                    .unwrap_or(0)
-                            })
-                            .unwrap_or_else(|| {
-                                owned_paper_by_loc_name
-                                    .get(&(loc_key.clone(), cname_key.clone()))
-                                    .copied()
-                                    .unwrap_or(0)
-                            });
+                        let matched = if is_basic {
+                            owned_paper_by_loc_name
+                                .get(&(loc_key.clone(), cname_key.clone()))
+                                .copied()
+                                .unwrap_or(0)
+                        } else {
+                            let by_id = c
+                                .card_id
+                                .as_ref()
+                                .filter(|id| !id.is_empty())
+                                .map(|id| {
+                                    owned_paper_by_loc_id
+                                        .get(&(loc_key.clone(), id.clone()))
+                                        .copied()
+                                        .unwrap_or(0)
+                                })
+                                .unwrap_or_else(|| {
+                                    owned_paper_by_loc_name
+                                        .get(&(loc_key.clone(), cname_key.clone()))
+                                        .copied()
+                                        .unwrap_or(0)
+                                });
+                            if by_id < c.quantity && c.quantity > 1 && !set_key.is_empty() {
+                                by_id.max(
+                                    owned_paper_by_loc_set_name
+                                        .get(&(loc_key.clone(), set_key.clone(), cname_key.clone()))
+                                        .copied()
+                                        .unwrap_or(0),
+                                )
+                            } else {
+                                by_id
+                            }
+                        };
                         (matched, (total_by_name - matched).max(0))
                     } else if has_loc {
                         let matched = owned_paper_by_loc_name
@@ -2318,12 +2435,22 @@ impl CollectionDb {
                             .and_then(|id| owned_paper_by_id.get(id))
                             .copied()
                             .unwrap_or(0);
-                        (by_id, (total_by_name - by_id).max(0))
+                        let matched = if by_id < c.quantity && (is_basic || c.quantity > 1) && !set_key.is_empty() {
+                            by_id.max(
+                                owned_paper_by_set_name
+                                    .get(&(set_key.clone(), cname_key.clone()))
+                                    .copied()
+                                    .unwrap_or(0),
+                            )
+                        } else {
+                            by_id
+                        };
+                        (matched, (total_by_name - matched).max(0))
                     } else {
                         (total_by_name, 0)
                     };
                     // Arena hands out basic lands (as the deck's own page counts them)
-                    if is_arena && info.is_some_and(|i| crate::legality::is_basic_land(&i.type_line, &i.name)) {
+                    if is_arena && is_basic {
                         owned = owned.max(c.quantity);
                     }
                     let have = owned.min(c.quantity);
@@ -2455,7 +2582,7 @@ impl CollectionDb {
             .query_row(
                 "SELECT d.id, d.game, d.name, d.format, d.notes, d.cover, d.kind, d.exact_set,
                         COALESCE((SELECT SUM(quantity) FROM deck_cards dc WHERE dc.deck_id = d.id AND NOT (dc.board = 'side' AND LOWER(d.format) IN ('commander','edh','brawl','standardbrawl','historicbrawl','oathbreaker'))), 0),
-                        d.created_at, d.updated_at, COALESCE(d.location, '')
+                        d.created_at, d.updated_at, COALESCE(d.location, ''), COALESCE(d.batch, '')
                  FROM decks d WHERE d.id = ?1",
                 params![deck_id],
                 |r| {
@@ -2470,6 +2597,7 @@ impl CollectionDb {
                         kind: r.get(6)?,
                         exact_set: r.get::<_, i64>(7)? != 0,
                         location: r.get(11)?,
+                        batch: r.get(12)?,
                         card_count: r.get(8)?,
                         owned_count: 0,
                         missing_count: 0,
@@ -2526,39 +2654,50 @@ impl CollectionDb {
         let has_loc = !loc_key.is_empty();
         let constrained = exact_set || has_loc;
 
-        // Owned counts per lowercase card name (and per exact card_id / location when constrained)
+        // Owned counts per lowercase card name (and per exact card_id / set / location when constrained)
         let mut owned_by_name: HashMap<String, i64> = HashMap::new();
         let mut owned_by_id: HashMap<String, i64> = HashMap::new();
+        let mut owned_by_set_name: HashMap<(String, String), i64> = HashMap::new();
         let mut owned_loc_by_name: HashMap<String, i64> = HashMap::new();
         let mut owned_loc_by_id: HashMap<String, i64> = HashMap::new();
+        let mut owned_loc_by_set_name: HashMap<(String, String), i64> = HashMap::new();
         if is_arena {
             owned_by_name = arena_db_path
                 .map(crate::arena::owned_by_name_arena)
                 .unwrap_or_default();
         } else {
             let mut st = self.conn.prepare(
-                "SELECT LOWER(card_name), COALESCE(card_id,''), LOWER(TRIM(COALESCE(location,''))), SUM(quantity)
+                "SELECT LOWER(card_name), COALESCE(card_id,''), LOWER(TRIM(COALESCE(set_code,''))), LOWER(TRIM(COALESCE(location,''))), SUM(quantity)
                  FROM inventory
                  WHERE game = ?1
-                 GROUP BY LOWER(card_name), COALESCE(card_id,''), LOWER(TRIM(COALESCE(location,'')))",
+                 GROUP BY LOWER(card_name), COALESCE(card_id,''), LOWER(TRIM(COALESCE(set_code,''))), LOWER(TRIM(COALESCE(location,'')))",
             )?;
             let rows = st.query_map(params![&deck.game], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             })?;
-            for (cname, cid, loc, qty) in rows.flatten() {
+            for (cname, cid, set_code, loc, qty) in rows.flatten() {
                 *owned_by_name.entry(cname.clone()).or_insert(0) += qty;
                 if !cid.is_empty() {
                     *owned_by_id.entry(cid.clone()).or_insert(0) += qty;
                 }
+                if !set_code.is_empty() {
+                    *owned_by_set_name
+                        .entry((set_code.clone(), cname.clone()))
+                        .or_insert(0) += qty;
+                }
                 if has_loc && loc == loc_key {
-                    *owned_loc_by_name.entry(cname).or_insert(0) += qty;
+                    *owned_loc_by_name.entry(cname.clone()).or_insert(0) += qty;
                     if !cid.is_empty() {
                         *owned_loc_by_id.entry(cid).or_insert(0) += qty;
+                    }
+                    if !set_code.is_empty() {
+                        *owned_loc_by_set_name.entry((set_code, cname)).or_insert(0) += qty;
                     }
                 }
             }
@@ -2572,39 +2711,15 @@ impl CollectionDb {
         )?;
         let mut cards: Vec<DeckCardItem> = stmt
             .query_map(params![deck_id], |r| {
-                let cname: String = r.get(2)?;
-                let cid: Option<String> = r.get(3)?;
-                let cname_key = cname.to_ascii_lowercase();
-                let total_by_name = owned_by_name.get(&cname_key).copied().unwrap_or(0);
-                let (owned, owned_other) = if has_loc && exact_set {
-                    let matched = cid
-                        .as_ref()
-                        .filter(|id| !id.is_empty())
-                        .map(|id| owned_loc_by_id.get(id).copied().unwrap_or(0))
-                        .unwrap_or_else(|| owned_loc_by_name.get(&cname_key).copied().unwrap_or(0));
-                    (matched, (total_by_name - matched).max(0))
-                } else if has_loc {
-                    let matched = owned_loc_by_name.get(&cname_key).copied().unwrap_or(0);
-                    (matched, (total_by_name - matched).max(0))
-                } else if exact_set {
-                    let by_id = cid
-                        .as_ref()
-                        .and_then(|id| owned_by_id.get(id))
-                        .copied()
-                        .unwrap_or(0);
-                    (by_id, (total_by_name - by_id).max(0))
-                } else {
-                    (total_by_name, 0)
-                };
                 Ok(DeckCardItem {
                     id: r.get(0)?,
                     deck_id: r.get(1)?,
-                    card_name: cname,
-                    card_id: cid,
+                    card_name: r.get(2)?,
+                    card_id: r.get(3)?,
                     quantity: r.get(4)?,
                     board: r.get(5)?,
-                    owned_quantity: owned,
-                    owned_other_printings: owned_other,
+                    owned_quantity: 0,
+                    owned_other_printings: 0,
                     image_uri: None,
                     back_image_uri: None,
                     mana_cost: None,
@@ -2647,10 +2762,67 @@ impl CollectionDb {
                 .as_ref()
                 .and_then(|id| catalog.get(id))
                 .or_else(|| by_name.get(&c.card_name.to_ascii_lowercase()));
+            let cname_key = c.card_name.to_ascii_lowercase();
+            let total_by_name = owned_by_name.get(&cname_key).copied().unwrap_or(0);
+            let is_basic = info.map_or_else(
+                || crate::legality::is_basic_land("", &c.card_name),
+                |i| crate::legality::is_basic_land(&i.type_line, &i.name),
+            );
+            let set_key = info
+                .map(|i| i.set_code.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let (mut owned, owned_other) = if has_loc && exact_set {
+                let matched = if is_basic {
+                    owned_loc_by_name.get(&cname_key).copied().unwrap_or(0)
+                } else {
+                    let by_id = c
+                        .card_id
+                        .as_ref()
+                        .filter(|id| !id.is_empty())
+                        .map(|id| owned_loc_by_id.get(id).copied().unwrap_or(0))
+                        .unwrap_or_else(|| owned_loc_by_name.get(&cname_key).copied().unwrap_or(0));
+                    if by_id < c.quantity && c.quantity > 1 && !set_key.is_empty() {
+                        by_id.max(
+                            owned_loc_by_set_name
+                                .get(&(set_key.clone(), cname_key.clone()))
+                                .copied()
+                                .unwrap_or(0),
+                        )
+                    } else {
+                        by_id
+                    }
+                };
+                (matched, (total_by_name - matched).max(0))
+            } else if has_loc {
+                let matched = owned_loc_by_name.get(&cname_key).copied().unwrap_or(0);
+                (matched, (total_by_name - matched).max(0))
+            } else if exact_set {
+                let by_id = c
+                    .card_id
+                    .as_ref()
+                    .and_then(|id| owned_by_id.get(id))
+                    .copied()
+                    .unwrap_or(0);
+                let matched = if by_id < c.quantity && (is_basic || c.quantity > 1) && !set_key.is_empty() {
+                    by_id.max(
+                        owned_by_set_name
+                            .get(&(set_key.clone(), cname_key.clone()))
+                            .copied()
+                            .unwrap_or(0),
+                    )
+                } else {
+                    by_id
+                };
+                (matched, (total_by_name - matched).max(0))
+            } else {
+                (total_by_name, 0)
+            };
             // Arena hands out basic lands: an Arena deck has as many as it plays
-            if is_arena && info.is_some_and(|i| crate::legality::is_basic_land(&i.type_line, &i.name)) {
-                c.owned_quantity = c.owned_quantity.max(c.quantity);
+            if is_arena && is_basic {
+                owned = owned.max(c.quantity);
             }
+            c.owned_quantity = owned;
+            c.owned_other_printings = owned_other;
             c.elsewhere = needed
                 .get(&c.card_name.to_ascii_lowercase())
                 .map(|uses| uses.iter().filter(|u| u.deck_id != deck_id).cloned().collect())
@@ -2781,14 +2953,51 @@ impl CollectionDb {
         self.get_deck_summary(deck_id)?.ok_or(DbError::NotFound)
     }
 
-    pub fn delete_deck(&self, deck_id: i64) -> Result<(), DbError> {
-        let changed = self
-            .conn
-            .execute("DELETE FROM decks WHERE id = ?1", params![deck_id])?;
-        if changed == 0 {
-            return Err(DbError::NotFound);
-        }
+    pub fn set_deck_batch(&self, deck_id: i64, batch: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE decks SET batch = ?1 WHERE id = ?2",
+            params![batch.trim(), deck_id],
+        )?;
         Ok(())
+    }
+
+    pub fn delete_deck(&self, deck_id: i64) -> Result<(), DbError> {
+        self.delete_deck_with_options(deck_id, None).map(|_| ())
+    }
+
+    /// Delete a deck. When the deck was added via "I own this precon" (has a non-empty `batch`),
+    /// `remove_cards` defaults to `true` so its precon batch copies are atomically removed from
+    /// `inventory` alongside the deck (leaving non-precon copies intact, and refusing the whole
+    /// operation if any precon card is held in an open trade).
+    pub fn delete_deck_with_options(
+        &self,
+        deck_id: i64,
+        remove_cards: Option<bool>,
+    ) -> Result<i64, DbError> {
+        self.atomically(|| {
+            let batch: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(batch, '') FROM decks WHERE id = ?1",
+                    params![deck_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(batch) = batch else {
+                return Err(DbError::NotFound);
+            };
+            let mut cards_removed = 0i64;
+            if !batch.is_empty() && remove_cards.unwrap_or(true) {
+                match self.remove_batch_inner(&batch) {
+                    Ok((_entries, copies)) => cards_removed = copies,
+                    Err(DbError::NotFound) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            self.conn
+                .execute("DELETE FROM decks WHERE id = ?1", params![deck_id])?;
+            Ok(cards_removed)
+        })
     }
 
     pub fn upsert_deck_card(
@@ -4410,5 +4619,71 @@ mod tests {
             "other art of Sol Ring should not be tagged with the deck using DSC art"
         );
         assert_eq!(b.free_quantity, 1);
+    }
+
+    #[test]
+    fn precon_multi_art_basic_lands_count_as_owned_and_tagged() {
+        let (_dir, cdb, cards_db) = test_dbs();
+
+        // Precon adds two art variants of Plains in its own location (3 + 5 = 8 total),
+        // plus an unrelated Plains in the Binder.
+        let art1 = add_copy(&cdb, &cards_db, "sos-272", "Plains", "SOS", "272", 3, "Lorehold Spirit");
+        let art2 = add_copy(&cdb, &cards_db, "sos-273", "Plains", "SOS", "273", 5, "Lorehold Spirit");
+        let binder = add_copy(&cdb, &cards_db, "fdn-1", "Plains", "FDN", "1", 2, "Binder");
+
+        let deck = cdb
+            .create_deck(&CreateDeckInput {
+                game: Some("mtg".into()),
+                name: "Lorehold Spirit".into(),
+                format: Some("commander".into()),
+                notes: None,
+                kind: Some("paper".into()),
+                exact_set: Some(true),
+                location: Some("Lorehold Spirit".into()),
+            })
+            .unwrap();
+        // import_deck_entries collapses both arts into one row keeping only the first card_id
+        cdb.import_deck_entries(
+            deck.id,
+            &[
+                DeckEntry {
+                    name: "Plains".into(),
+                    card_id: Some("sos-272".into()),
+                    quantity: 3,
+                    board: "main".into(),
+                },
+                DeckEntry {
+                    name: "Plains".into(),
+                    card_id: Some("sos-273".into()),
+                    quantity: 5,
+                    board: "main".into(),
+                },
+            ],
+            false,
+        )
+        .unwrap();
+
+        let detail = cdb.get_deck_detail(deck.id, &cards_db, false).unwrap().unwrap();
+        assert_eq!(detail.deck.card_count, 8);
+        assert_eq!(detail.deck.owned_count, 8);
+        assert_eq!(detail.deck.missing_count, 0);
+
+        let listed = cdb.list_decks_enriched(Some("paper"), &cards_db, None, false).unwrap();
+        assert_eq!(listed[0].owned_count, 8);
+        assert_eq!(listed[0].missing_count, 0);
+
+        // Both arts inside "Lorehold Spirit" are tagged and have 0 free; Binder Plains stay free
+        let (items, _) = cdb
+            .list_inventory(&InventoryFilter::default(), &cards_db, false, true)
+            .unwrap();
+        let i1 = items.iter().find(|i| i.id == art1.id).unwrap();
+        let i2 = items.iter().find(|i| i.id == art2.id).unwrap();
+        let ib = items.iter().find(|i| i.id == binder.id).unwrap();
+        assert_eq!(i1.decks, vec!["Lorehold Spirit".to_string()]);
+        assert_eq!(i1.free_quantity, 0);
+        assert_eq!(i2.decks, vec!["Lorehold Spirit".to_string()]);
+        assert_eq!(i2.free_quantity, 0);
+        assert!(ib.decks.is_empty());
+        assert_eq!(ib.free_quantity, 2);
     }
 }

@@ -170,6 +170,7 @@ const APP_HTML: &str = r#"<!doctype html>
         <div class="summary-bar">
           <div id="col-summary" class="muted">Loading...</div>
           <div id="paper-toolbar-actions" class="row">
+            <label class="chip-toggle" id="col-select-all-label" title="Select or deselect all rows on this page (use Select All Shown in the bulk bar for all pages)"><input type="checkbox" id="col-select-all"><span>Select page</span></label>
             <select id="f-batch" title="Filter by import or scan batch" style="max-width:170px" hidden>
               <option value="">All batches</option>
             </select>

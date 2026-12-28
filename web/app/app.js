@@ -920,10 +920,44 @@ function renderCollectionSummary() {
     ` &middot; <span class="summary-metric">Market: <span class="val">${fmtMoney(totalVal)}</span>${srcNote}</span>` + sellHtml + buyHtml;
 }
 
+function currentPageSlice() {
+  const items = S.filteredItems;
+  const totalPages = Math.max(1, Math.ceil(items.length / S.pageSize));
+  const page = Math.min(S.page, totalPages);
+  const start = (page - 1) * S.pageSize;
+  return items.slice(start, start + S.pageSize);
+}
+
+function syncSelectPageBoxes() {
+  const isArena = S.area === 'arena';
+  const lbl = $('col-select-all-label');
+  if (lbl) lbl.hidden = isArena || S.colSubTab !== 'inventory';
+  const slice = isArena ? [] : currentPageSlice();
+  const chosen = slice.filter((it) => S.selectedIds.has(it.id)).length;
+  const all = slice.length > 0 && chosen === slice.length;
+  const some = chosen > 0 && chosen < slice.length;
+  for (const id of ['col-select-page', 'col-select-all']) {
+    const el = $(id);
+    if (!el) continue;
+    el.checked = all;
+    el.indeterminate = some;
+    el.disabled = !slice.length;
+  }
+}
+
+function toggleSelectPage(checked) {
+  for (const it of currentPageSlice()) {
+    if (checked) S.selectedIds.add(it.id);
+    else S.selectedIds.delete(it.id);
+  }
+  renderCollection();
+}
+
 function updateBulkBar() {
   const n = S.selectedIds.size;
   $('bulk-bar').hidden = (n === 0);
   if (n > 0) setCount($('bulk-count'), `${n} selected`);
+  syncSelectPageBoxes();
 }
 
 function toggleSelect(id, idx, shiftKey, checked) {
@@ -1072,7 +1106,7 @@ function renderCollection() {
     tblWrap.className = 'panel table-wrap';
     tblWrap.style.padding = '0.35rem 0.65rem';
     tblWrap.innerHTML = `<table class="data-table"><thead><tr>
-      ${isArena ? '' : '<th style="width:28px"></th>'}
+      ${isArena ? '' : '<th style="width:28px"><input type="checkbox" id="col-select-page" style="accent-color:var(--accent)" title="Select or deselect all rows on this page"></th>'}
       <th style="width:42px"></th>
       ${sortTh('Card', 'name', 'name_desc', 'asc')}
       ${sortTh('Mana', 'cmc', 'cmc_desc', 'asc')}
@@ -1166,6 +1200,8 @@ function renderCollection() {
     });
     wrap.innerHTML = '';
     wrap.appendChild(tblWrap);
+    const hdrCb = $('col-select-page');
+    if (hdrCb) hdrCb.onchange = () => toggleSelectPage(hdrCb.checked);
   }
 
   pager.hidden = totalPages <= 1;
@@ -2010,6 +2046,7 @@ document.querySelectorAll('#col-subtabs button').forEach((btn) => {
     document.querySelectorAll('#col-subtabs button').forEach((b) => b.classList.toggle('active', b === btn));
     $('col-inventory-wrap').hidden = (S.colSubTab !== 'inventory');
     $('col-stats-view').hidden = (S.colSubTab !== 'stats');
+    syncSelectPageBoxes();
     if (S.colSubTab === 'stats') renderCollectionStats(); else renderCollection();
   };
 });
@@ -2049,6 +2086,9 @@ $('csv-file-input').onchange = async (ev) => {
 };
 
 /* Bulk Actions */
+if ($('col-select-all')) {
+  $('col-select-all').onchange = () => toggleSelectPage($('col-select-all').checked);
+}
 $('bulk-select-all').onclick = () => {
   for (const it of S.filteredItems) S.selectedIds.add(it.id);
   renderCollection();
@@ -3096,11 +3136,116 @@ $('db-dup').onclick = async () => {
 };
 
 $('db-del').onclick = async () => {
-  if (!confirm('Delete this deck permanently?')) return;
-  await api('/api/decks/' + S.activeDeckId, { method: 'DELETE' });
-  toast('Deck deleted');
-  S.activeDeckId = null;
-  loadDecks();
+  const deck = S.activeDeckDetail?.deck;
+  const deckId = S.activeDeckId;
+  if (!deckId) return;
+  const batch = (deck && deck.kind !== 'arena' ? (deck.batch || '').trim() : '');
+  const loc = (deck && deck.kind !== 'arena' ? (deck.location || '').trim() : '');
+
+  if (batch) {
+    let batchInfo = null;
+    try {
+      const bres = await api('/api/collection/batches');
+      S.batches = bres.batches || [];
+      batchInfo = S.batches.find((b) => b.batch === batch) || null;
+    } catch { /* ignore */ }
+    const copies = batchInfo ? batchInfo.total_copies : 0;
+    const entries = batchInfo ? batchInfo.entry_count : 0;
+    modalShell(`Delete precon "${deck.name}"?`, `
+      <p style="margin-top:0">${batchInfo
+        ? `This deck was added as an owned precon. Deleting it will also remove its <strong>${copies} ${copies === 1 ? 'card' : 'cards'}</strong> (${entries} ${entries === 1 ? 'entry' : 'entries'}) from your Collection.`
+        : 'This precon deck\'s cards have already been removed from your Collection.'}</p>
+      ${batchInfo ? `
+        <label class="chip-toggle" style="display:flex;align-items:center;gap:0.5rem;padding:0.55rem 0.7rem;margin:0.6rem 0">
+          <input type="checkbox" id="dd-rem-cards" checked>
+          <span>Remove <strong>${copies} precon ${copies === 1 ? 'card' : 'cards'}</strong> from Collection (keeps any non-precon copies)</span>
+        </label>
+      ` : ''}
+      <div class="row" style="justify-content:flex-end;margin-top:0.85rem">
+        <button id="dd-cancel">Cancel</button>
+        <button class="danger" id="dd-confirm">Delete Deck</button>
+      </div>`);
+    $('dd-cancel').onclick = closeModal;
+    $('dd-confirm').onclick = async () => {
+      const remCards = batchInfo ? !!($('dd-rem-cards') && $('dd-rem-cards').checked) : false;
+      $('dd-confirm').disabled = true;
+      try {
+        const res = await api('/api/decks/' + deckId + '?remove_cards=' + (remCards ? 'true' : 'false'), { method: 'DELETE' });
+        closeModal();
+        const removed = res.cards_removed || 0;
+        toast(removed > 0
+          ? `Precon deleted and ${removed} ${removed === 1 ? 'card' : 'cards'} removed from Collection`
+          : 'Deck deleted (cards kept in Collection)');
+        S.activeDeckId = null;
+        S.colLoaded = false;
+        if (S.area === 'paper') loadBatches();
+        loadDecks();
+      } catch (e) {
+        toast(e.message, true);
+        $('dd-confirm').disabled = false;
+      }
+    };
+    return;
+  }
+
+  if (!loc) {
+    if (!confirm('Delete this deck permanently?\n\nCards in your Collection will not be removed.')) return;
+    await api('/api/decks/' + deckId, { method: 'DELETE' });
+    toast('Deck deleted (cards kept in Collection)');
+    S.activeDeckId = null;
+    S.colLoaded = false;
+    loadDecks();
+    return;
+  }
+
+  let locItems = [];
+  try {
+    const items = S.colLoaded && S.area === 'paper'
+      ? S.allItems
+      : ((await api('/api/collection?area=paper&limit=0')).items || []);
+    const lk = loc.toLowerCase();
+    locItems = items.filter((it) => (it.location || '').trim().toLowerCase() === lk);
+  } catch { /* ignore */ }
+  const totalCopies = locItems.reduce((a, x) => a + (x.quantity || 1), 0);
+  const heldCount = locItems.filter((x) => x.held_quantity > 0).length;
+  modalShell(`Delete "${deck.name}"?`, `
+    <p style="margin-top:0">Deleting a deck removes the deck list only — your cards in the Collection stay unless you choose to remove them below.</p>
+    ${locItems.length ? `
+      <label class="chip-toggle" style="display:flex;align-items:center;gap:0.5rem;padding:0.55rem 0.7rem;margin:0.6rem 0">
+        <input type="checkbox" id="dd-rem-cards" ${heldCount ? 'disabled' : ''}>
+        <span>Also remove <strong>${totalCopies} ${totalCopies === 1 ? 'card' : 'cards'}</strong> (${locItems.length} ${locItems.length === 1 ? 'entry' : 'entries'}) located in <strong>${esc(loc)}</strong> from Collection</span>
+      </label>
+      ${heldCount ? `<div class="muted" style="font-size:0.8rem">Cannot remove cards automatically because ${heldCount} ${heldCount === 1 ? 'entry is' : 'entries are'} held in an open trade.</div>` : ''}
+    ` : `<div class="muted" style="font-size:0.82rem">No cards are currently located in "${esc(loc)}".</div>`}
+    <div class="row" style="justify-content:flex-end;margin-top:0.85rem">
+      <button id="dd-cancel">Cancel</button>
+      <button class="danger" id="dd-confirm">Delete Deck</button>
+    </div>`);
+  $('dd-cancel').onclick = closeModal;
+  $('dd-confirm').onclick = async () => {
+    const remCards = !!($('dd-rem-cards') && $('dd-rem-cards').checked);
+    $('dd-confirm').disabled = true;
+    try {
+      if (remCards && locItems.length) {
+        await api('/api/collection/bulk', {
+          method: 'POST',
+          body: JSON.stringify({ ids: locItems.map((x) => x.id), action: 'delete' }),
+        });
+      }
+      await api('/api/decks/' + deckId, { method: 'DELETE' });
+      closeModal();
+      toast(remCards && locItems.length
+        ? `Deck deleted and ${totalCopies} cards removed from "${loc}"`
+        : 'Deck deleted (cards kept in Collection)');
+      S.activeDeckId = null;
+      S.colLoaded = false;
+      if (S.area === 'paper') loadBatches();
+      loadDecks();
+    } catch (e) {
+      toast(e.message, true);
+      $('dd-confirm').disabled = false;
+    }
+  };
 };
 
 document.querySelectorAll('#db-view-switch button').forEach((btn) => {
