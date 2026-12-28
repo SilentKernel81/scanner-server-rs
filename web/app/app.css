@@ -189,6 +189,13 @@ details.multi-filter .multi-panel {
 .multi-opt span.lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .multi-opt span.cnt { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .multi-opt input { accent-color: var(--accent); margin: 0; }
+.multi-group {
+  margin-top: 0.35rem; padding: 0.3rem 0.4rem 0.15rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--muted); user-select: none;
+}
+.multi-group:first-child { margin-top: 0; border-top: 0; }
 
 /* ---- Active Filter Chips (fixed single-line height so adding/removing filters never shifts layout) ---- */
 .active-chips {

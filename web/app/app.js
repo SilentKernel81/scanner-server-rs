@@ -477,9 +477,12 @@ async function loadCollection(force = false) {
     S.colLoaded = true;
     S.selectedIds.clear();
     if (S.area === 'paper') loadBatches();
-    // Also ensure decks list is cached for "Add to deck" controls
-    if (!S.decks.length) {
-      api('/api/decks').then((d) => { S.decks = d.decks || []; }).catch(() => {});
+    // Also ensure decks list is cached for "Add to deck" controls and Location filter grouping
+    if (!S.decks.length || force) {
+      api('/api/decks').then((d) => {
+        S.decks = d.decks || [];
+        if (S.colLoaded) rebuildFilterDropdowns();
+      }).catch(() => {});
     }
     renderArenaBar();
     rebuildFilterDropdowns();
@@ -592,6 +595,18 @@ function matchToken(item, tok) {
   return tok.neg ? !ok : ok;
 }
 
+function deckLocationKeys() {
+  const keys = new Set();
+  for (const d of S.decks || []) {
+    if (d.kind === 'arena') continue;
+    const nm = (d.name || '').trim().toLowerCase();
+    const loc = (d.location || '').trim().toLowerCase();
+    if (nm) keys.add(nm);
+    if (loc) keys.add(loc);
+  }
+  return keys;
+}
+
 function rebuildFilterDropdowns() {
   const counts = {
     types: new Map(),
@@ -633,9 +648,18 @@ function rebuildFilterDropdowns() {
   renderMultiFilter('mf-finish', 'Finish', S.filters.finishes,
     [...counts.finishes.entries()].sort((a, b) => b[1] - a[1])
       .map(([k, c]) => ({ val: k, label: k === 'surge' ? 'Surge Foil' : k[0].toUpperCase() + k.slice(1), count: c })));
-  renderMultiFilter('mf-location', 'Location', S.filters.locations,
-    [...counts.locations.entries()].sort((a, b) => b[1] - a[1])
-      .map(([k, c]) => ({ val: k, label: k, count: c })), counts.locations.size > 8);
+  const deckLocs = deckLocationKeys();
+  const cmpName = (a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base', numeric: true });
+  const locEntries = [...counts.locations.entries()];
+  const noLoc = locEntries.filter(([k]) => k === '(No location)');
+  const regularLocs = locEntries.filter(([k]) => k !== '(No location)' && !deckLocs.has(k.trim().toLowerCase())).sort(cmpName);
+  const deckLocEntries = locEntries.filter(([k]) => k !== '(No location)' && deckLocs.has(k.trim().toLowerCase())).sort(cmpName);
+  const locOptions = [
+    ...noLoc.map(([k, c]) => ({ val: k, label: k, count: c })),
+    ...regularLocs.map(([k, c]) => ({ val: k, label: k, count: c })),
+    ...deckLocEntries.map(([k, c]) => ({ val: k, label: k, count: c, group: 'Decks' })),
+  ];
+  renderMultiFilter('mf-location', 'Location', S.filters.locations, locOptions, counts.locations.size > 8);
   renderMultiFilter('mf-tags', 'Tags', S.filters.tags,
     [...counts.tags.entries()].sort((a, b) => b[1] - a[1])
       .map(([k, c]) => ({ val: k, label: k, count: c })), counts.tags.size > 8);
@@ -673,7 +697,15 @@ function renderMultiFilter(elId, title, selectedSet, options, searchable = false
       listDiv.innerHTML = '<div class="muted" style="padding:0.35rem">No matches</div>';
       return;
     }
+    let lastGroup = '';
     for (const o of filtered) {
+      if (o.group && o.group !== lastGroup) {
+        const hdr = document.createElement('div');
+        hdr.className = 'multi-group';
+        hdr.textContent = o.group;
+        listDiv.appendChild(hdr);
+        lastGroup = o.group;
+      }
       const row = document.createElement('div');
       row.className = 'multi-opt';
       const checked = selectedSet.has(o.val) ? 'checked' : '';
@@ -2227,6 +2259,7 @@ async function loadDecks() {
   try {
     const res = await api('/api/decks');
     S.decks = res.decks || [];
+    if (S.colLoaded) rebuildFilterDropdowns();
     if (S.activeDeckId) openDeck(S.activeDeckId);
     else renderDeckGallery();
   } catch (e) {
