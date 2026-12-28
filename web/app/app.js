@@ -740,15 +740,15 @@ function applyFiltersAndRender() {
     return true;
   };
 
-  const allInDeck = (it) => (it.free_quantity != null ? it.free_quantity <= 0 : !!(it.decks && it.decks.length > 0));
+  const inDeck = (it) => !!(it.decks && it.decks.length > 0);
   const out = S.allItems.filter((it) => {
     if (hasInvertibleFilter) {
       const matched = matchesActiveFilters(it);
       if (f.not ? matched : !matched) return false;
-      if (f.notInDeck && allInDeck(it)) return false;
+      if (f.notInDeck && inDeck(it)) return false;
     } else if (f.notInDeck) {
-      const inDeck = allInDeck(it);
-      if (f.not ? !inDeck : inDeck) return false;
+      const used = inDeck(it);
+      if (f.not ? !used : used) return false;
     }
     return true;
   });

@@ -1793,6 +1793,29 @@ impl CollectionDb {
             return (HashMap::new(), HashMap::new());
         }
 
+        // Track placed quantities by location and by specific printing (`card_id`) so:
+        // 1. A deck without an explicit `location` still binds to copies in a deck-named location.
+        // 2. A deck entry naming a specific printing/art (`card_id`) binds to that printing when
+        //    enough copies of that art are owned, leaving different arts of the same card free.
+        let mut placed_by_loc_name: HashMap<(String, String), i64> = HashMap::new();
+        let mut placed_by_loc_id: HashMap<(String, String), i64> = HashMap::new();
+        let mut avail_by_id: HashMap<String, i64> = HashMap::new();
+        for row in &rows {
+            if !row.card_id.is_empty() {
+                *avail_by_id.entry(row.card_id.clone()).or_insert(0) += row.quantity;
+            }
+            if !row.loc_key.is_empty() {
+                *placed_by_loc_name
+                    .entry((row.loc_key.clone(), row.name_key.clone()))
+                    .or_insert(0) += row.quantity;
+                if !row.card_id.is_empty() {
+                    *placed_by_loc_id
+                        .entry((row.loc_key.clone(), row.card_id.clone()))
+                        .or_insert(0) += row.quantity;
+                }
+            }
+        }
+
         // Deck tag maps (keyed by (loc, id/name) for located decks, or id/name for unlocated decks)
         let mut tags_loc_id: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut tags_loc_name: HashMap<(String, String), Vec<String>> = HashMap::new();
@@ -1830,9 +1853,81 @@ impl CollectionDb {
                         v.push(name.to_string());
                     }
                 };
-                for (cname, cid, qty, board, dname, fmt, exact, loc) in dc_rows.flatten() {
+                for (cname, cid, qty, board, dname, fmt, exact, mut loc) in dc_rows.flatten() {
                     let considered = board == "side" && crate::legality::is_commander_format(&fmt);
-                    let use_id = exact && !cid.is_empty();
+                    let exact_id = exact && !cid.is_empty();
+                    // If the deck has no explicit location set, mirror legacy `decks_using`:
+                    // when enough copies already live in a location named after the deck, bind
+                    // to that location so copies of the same card elsewhere stay free.
+                    if loc.is_empty() {
+                        let dname_loc = dname.trim().to_ascii_lowercase();
+                        if !dname_loc.is_empty() {
+                            let placed = if exact_id {
+                                placed_by_loc_id
+                                    .get(&(dname_loc.clone(), cid.clone()))
+                                    .copied()
+                                    .unwrap_or(0)
+                            } else {
+                                placed_by_loc_name
+                                    .get(&(dname_loc.clone(), cname.clone()))
+                                    .copied()
+                                    .unwrap_or(0)
+                            };
+                            if placed >= qty {
+                                loc = dname_loc;
+                            }
+                        }
+                    }
+                    // When the deck entry names a specific art/printing (`card_id`) and enough
+                    // copies of that exact printing are available, bind to that printing so
+                    // different arts of the same card stay free (not tagged with this deck).
+                    let use_id = if exact_id {
+                        if !considered {
+                            if let Some(a) = avail_by_id.get_mut(&cid) {
+                                *a = (*a - qty).max(0);
+                            }
+                            if !loc.is_empty() {
+                                if let Some(a) = placed_by_loc_id.get_mut(&(loc.clone(), cid.clone())) {
+                                    *a = (*a - qty).max(0);
+                                }
+                            }
+                        }
+                        true
+                    } else if !cid.is_empty() {
+                        if !loc.is_empty() {
+                            let have = placed_by_loc_id
+                                .get(&(loc.clone(), cid.clone()))
+                                .copied()
+                                .unwrap_or(0);
+                            if have >= qty {
+                                if !considered {
+                                    if let Some(a) = placed_by_loc_id.get_mut(&(loc.clone(), cid.clone())) {
+                                        *a = (*a - qty).max(0);
+                                    }
+                                    if let Some(a) = avail_by_id.get_mut(&cid) {
+                                        *a = (*a - qty).max(0);
+                                    }
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            let have = avail_by_id.get(&cid).copied().unwrap_or(0);
+                            if have >= qty {
+                                if !considered {
+                                    if let Some(a) = avail_by_id.get_mut(&cid) {
+                                        *a = (*a - qty).max(0);
+                                    }
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    };
                     if !loc.is_empty() {
                         if use_id {
                             push_unique(tags_loc_id.entry((loc.clone(), cid.clone())).or_default(), &dname);
@@ -4223,5 +4318,97 @@ mod tests {
         assert_eq!(items2.iter().find(|i| i.id == precon_row.id).unwrap().free_quantity, 0);
         assert_eq!(items2.iter().find(|i| i.id == binder_row.id).unwrap().free_quantity, 1);
         assert_eq!(items2.iter().find(|i| i.id == scan_row.id).unwrap().free_quantity, 1);
+    }
+
+    #[test]
+    fn deck_named_location_isolates_copies_without_explicit_deck_location() {
+        let (_dir, cdb, cards_db) = test_dbs();
+
+        let box_row = add_copy(&cdb, &cards_db, "dsc-1", "Sol Ring", "DSC", "1", 1, "Atraxa");
+        let binder_row = add_copy(&cdb, &cards_db, "cmm-1", "Sol Ring", "CMM", "1", 1, "Binder");
+
+        // Deck with NO explicit location set, named "Atraxa"
+        let deck = cdb
+            .create_deck(&CreateDeckInput {
+                game: Some("mtg".into()),
+                name: "Atraxa".into(),
+                format: Some("commander".into()),
+                notes: None,
+                kind: Some("paper".into()),
+                exact_set: Some(false),
+                location: None,
+            })
+            .unwrap();
+        cdb.upsert_deck_card(
+            deck.id,
+            &UpsertDeckCardInput {
+                card_name: "Sol Ring".into(),
+                card_id: None,
+                quantity: Some(1),
+                board: Some("main".into()),
+            },
+            &cards_db,
+        )
+        .unwrap();
+
+        let (items, _) = cdb
+            .list_inventory(&InventoryFilter::default(), &cards_db, false, true)
+            .unwrap();
+        let box_item = items.iter().find(|i| i.id == box_row.id).unwrap();
+        let binder_item = items.iter().find(|i| i.id == binder_row.id).unwrap();
+
+        assert_eq!(box_item.decks, vec!["Atraxa".to_string()]);
+        assert_eq!(box_item.free_quantity, 0);
+        assert!(
+            binder_item.decks.is_empty(),
+            "copy outside deck-named location should remain untagged/free"
+        );
+        assert_eq!(binder_item.free_quantity, 1);
+    }
+
+    #[test]
+    fn specific_art_printing_in_deck_leaves_other_arts_free() {
+        let (_dir, cdb, cards_db) = test_dbs();
+
+        let art_a = add_copy(&cdb, &cards_db, "dsc-1", "Sol Ring", "DSC", "1", 1, "Binder");
+        let art_b = add_copy(&cdb, &cards_db, "cmm-1", "Sol Ring", "CMM", "1", 1, "Binder");
+
+        // Regular (non-exact_set, unlocated) deck pointing to the specific DSC art (`dsc-1`)
+        let deck = cdb
+            .create_deck(&CreateDeckInput {
+                game: Some("mtg".into()),
+                name: "Theme Deck".into(),
+                format: Some("commander".into()),
+                notes: None,
+                kind: Some("paper".into()),
+                exact_set: Some(false),
+                location: None,
+            })
+            .unwrap();
+        cdb.upsert_deck_card(
+            deck.id,
+            &UpsertDeckCardInput {
+                card_name: "Sol Ring".into(),
+                card_id: Some("dsc-1".into()),
+                quantity: Some(1),
+                board: Some("main".into()),
+            },
+            &cards_db,
+        )
+        .unwrap();
+
+        let (items, _) = cdb
+            .list_inventory(&InventoryFilter::default(), &cards_db, false, true)
+            .unwrap();
+        let a = items.iter().find(|i| i.id == art_a.id).unwrap();
+        let b = items.iter().find(|i| i.id == art_b.id).unwrap();
+
+        assert_eq!(a.decks, vec!["Theme Deck".to_string()]);
+        assert_eq!(a.free_quantity, 0);
+        assert!(
+            b.decks.is_empty(),
+            "other art of Sol Ring should not be tagged with the deck using DSC art"
+        );
+        assert_eq!(b.free_quantity, 1);
     }
 }

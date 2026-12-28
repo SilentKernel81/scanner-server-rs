@@ -117,7 +117,7 @@ const APP_HTML: &str = r#"<!doctype html>
               <button type="button" data-mode="or">OR</button>
             </div>
           </div>
-          <label class="chip-toggle" title="Show only cards with free copies not used by any deck"><input type="checkbox" id="f-not-in-deck"><span>Not in a deck</span></label>
+          <label class="chip-toggle" title="Hide cards that a deck already uses (copies in a deck's own box leave copies elsewhere free)"><input type="checkbox" id="f-not-in-deck"><span>Not in a deck</span></label>
           <button class="sm ghost" id="f-clear">Clear</button>
         </div>
 
