@@ -916,8 +916,8 @@ function renderCollectionSummary() {
   const srcNote = S.priceSource && S.priceSource.id !== 'scryfall_usd'
     ? ` <span class="muted">(${esc(S.priceSource.label)})</span>` : '';
   $('col-summary').innerHTML =
-    `<span class="summary-metric">${countTxt}</span>` +
-    ` &middot; <span class="summary-metric">Market: <span class="val">${fmtMoney(totalVal)}</span>${srcNote}</span>` + sellHtml + buyHtml;
+    `<div class="summary-line"><span class="summary-metric">${countTxt}</span></div>` +
+    `<div class="summary-line summary-prices"><span class="summary-metric">Market: <span class="val">${fmtMoney(totalVal)}</span>${srcNote}</span>${sellHtml}${buyHtml}</div>`;
 }
 
 function currentPageSlice() {
