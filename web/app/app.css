@@ -338,7 +338,7 @@ table.data-table tbody tr.selected { background: rgba(16, 185, 129, 0.12); }
 table.data-table tbody tr.grp-subrow { background: rgba(15, 23, 42, 0.58); }
 table.data-table tbody tr.grp-subrow:hover { background: rgba(30, 41, 59, 0.85); }
 table.data-table tbody tr.grp-subrow.selected { background: rgba(16, 185, 129, 0.16); }
-.grp-card-cell { display: flex; align-items: center; gap: 0.45rem; }
+.grp-arrow-col { width: 26px; padding-left: 0 !important; padding-right: 0 !important; text-align: center; }
 .grp-toggle {
   flex: 0 0 auto; width: 22px; height: 22px; padding: 0; border-radius: 5px;
   display: inline-flex; align-items: center; justify-content: center;

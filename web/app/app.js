@@ -1263,7 +1263,7 @@ function renderCollection() {
     tblWrap.className = 'panel table-wrap';
     tblWrap.style.padding = '0.35rem 0.65rem';
     tblWrap.innerHTML = `<table class="data-table"><thead><tr>
-      ${isArena ? '' : '<th style="width:28px"><input type="checkbox" id="col-select-page" style="accent-color:var(--accent)" title="Select or deselect all rows on this page"></th>'}
+      ${isArena ? '' : '<th style="width:28px"><input type="checkbox" id="col-select-page" style="accent-color:var(--accent)" title="Select or deselect all rows on this page"></th><th class="grp-arrow-col"></th>'}
       <th style="width:42px"></th>
       ${sortTh('Card', 'name', 'name_desc', 'asc')}
       ${sortTh('Mana', 'cmc', 'cmc_desc', 'asc')}
@@ -1328,6 +1328,7 @@ function renderCollection() {
       const subTotal = sub.price_usd != null ? fmtMoney(sub.price_usd * sub.quantity) : '—';
       str.innerHTML = `
         <td><input type="checkbox" ${subSel ? 'checked' : ''} style="accent-color:var(--accent)"></td>
+        <td class="grp-arrow-col"></td>
         <td colspan="5">
           <div class="grp-sub-indent">
             <span class="grp-sub-loc">${esc(sub.location || '(No location)')}</span>
@@ -1391,16 +1392,11 @@ function renderCollection() {
             <button class="q-inc" title="Increase">+</button>
           </div>`;
       tr.innerHTML = `
-        ${isArena ? '' : `<td><input type="checkbox" ${allSel ? 'checked' : ''} style="accent-color:var(--accent)"></td>`}
+        ${isArena ? '' : `<td><input type="checkbox" ${allSel ? 'checked' : ''} style="accent-color:var(--accent)"></td><td class="grp-arrow-col">${isMulti ? `<button type="button" class="grp-toggle ${isExpanded ? 'open' : ''}" title="${isExpanded ? 'Hide locations' : 'Show ' + g.items.length + ' locations / copies'}">▸</button>` : ''}</td>`}
         <td>${thumb}</td>
         <td>
-          <div class="grp-card-cell">
-            ${isMulti ? `<button type="button" class="grp-toggle ${isExpanded ? 'open' : ''}" title="${isExpanded ? 'Hide locations' : 'Show ' + g.items.length + ' locations / copies'}">▸</button>` : ''}
-            <div>
-              <div style="font-weight:700;color:var(--text-strong)">${esc(it.card_name)}</div>
-              <div class="muted" style="font-size:0.76rem">${esc(it.type_line || '')}</div>
-            </div>
-          </div>
+          <div style="font-weight:700;color:var(--text-strong)">${esc(it.card_name)}</div>
+          <div class="muted" style="font-size:0.76rem">${esc(it.type_line || '')}</div>
         </td>
         <td style="white-space:nowrap">${renderManaCost(it.mana_cost)}</td>
         <td style="white-space:nowrap"><span class="rarity-dot rarity-${esc(rar)}"></span><strong>${esc((it.set_code || '').toUpperCase())}</strong> <span class="muted">#${esc(it.card_number || '')}</span></td>
