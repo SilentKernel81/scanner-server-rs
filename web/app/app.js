@@ -354,6 +354,8 @@ const S = {
   colSubTab: 'inventory', // 'inventory' | 'stats'
   allItems: [],
   filteredItems: [],
+  displayGroups: [],
+  expandedGroups: new Set(),
   selectedIds: new Set(),
   lastClickedIdx: null,
   view: localStorage.getItem('cs_view') || 'grid',
@@ -785,13 +787,18 @@ function applyFiltersAndRender() {
     return true;
   });
 
-  // Sort (primary S.sort + optional secondary S.sort2 via Shift+Click on column header)
+  // Group paper items by printing + finish so identical printings in different locations
+  // collapse into one row/tile (expandable in List view, tabbed in the card modal).
+  const isArena = S.area === 'arena';
+  const groups = buildCollectionGroups(out, isArena);
+
+  // Sort groups (primary S.sort + optional secondary S.sort2 via Shift+Click on column header)
   const s1 = S.sort;
   const s2 = S.sort2 || '';
-  const locKey = (it) => {
-    const loc = (S.area !== 'arena' ? (it.location || '') : '').trim();
-    const deck = (it.decks && it.decks[0]) || '';
-    return loc || deck;
+  const locKey = (g) => {
+    const deck = (g.decks && g.decks[0]) || '';
+    const loc = !isArena ? (g.locations[0] || '') : '';
+    return deck || loc;
   };
   const cmpLoc = (a, b, desc) => {
     const ka = locKey(a);
@@ -802,16 +809,18 @@ function applyFiltersAndRender() {
     const d = ka.localeCompare(kb);
     return desc ? -d : d;
   };
-  const cmpBy = (key, a, b, hasSecondary) => {
+  const cmpBy = (key, ga, gb, hasSecondary) => {
+    const a = ga.rep;
+    const b = gb.rep;
     switch (key) {
       case 'name': return (a.card_name || '').localeCompare(b.card_name || '');
       case 'name_desc': return (b.card_name || '').localeCompare(a.card_name || '');
-      case 'price_desc': return (b.price_usd ?? -1) - (a.price_usd ?? -1);
-      case 'price_asc': return (a.price_usd ?? 1e9) - (b.price_usd ?? 1e9);
-      case 'value_desc': return ((b.price_usd ?? 0) * b.quantity) - ((a.price_usd ?? 0) * a.quantity);
-      case 'value_asc': return ((a.price_usd ?? 1e9) * a.quantity) - ((b.price_usd ?? 1e9) * b.quantity);
-      case 'qty_desc': return b.quantity - a.quantity;
-      case 'qty_asc': return a.quantity - b.quantity;
+      case 'price_desc': return (gb.price_usd ?? -1) - (ga.price_usd ?? -1);
+      case 'price_asc': return (ga.price_usd ?? 1e9) - (gb.price_usd ?? 1e9);
+      case 'value_desc': return (gb.totalValue ?? 0) - (ga.totalValue ?? 0);
+      case 'value_asc': return (ga.totalValue ?? 1e9) - (gb.totalValue ?? 1e9);
+      case 'qty_desc': return gb.quantity - ga.quantity;
+      case 'qty_asc': return ga.quantity - gb.quantity;
       case 'rarity': {
         const ra = RARITY_ORDER[(a.rarity || '').toLowerCase()] ?? 9;
         const rb = RARITY_ORDER[(b.rarity || '').toLowerCase()] ?? 9;
@@ -831,14 +840,14 @@ function applyFiltersAndRender() {
       case 'cmc_desc': return (b.cmc ?? -1) - (a.cmc ?? -1);
       case 'finish': return (a.finish || 'regular').localeCompare(b.finish || 'regular');
       case 'finish_desc': return (b.finish || 'regular').localeCompare(a.finish || 'regular');
-      case 'location': return cmpLoc(a, b, false);
-      case 'location_desc': return cmpLoc(a, b, true);
+      case 'location': return cmpLoc(ga, gb, false);
+      case 'location_desc': return cmpLoc(ga, gb, true);
       case 'added':
       default:
-        return (b.added_at || b.timestamp || '').localeCompare(a.added_at || a.timestamp || '') || b.id - a.id;
+        return (gb.added_at || '').localeCompare(ga.added_at || '') || (gb.max_id || 0) - (ga.max_id || 0);
     }
   };
-  out.sort((a, b) => {
+  groups.sort((a, b) => {
     const primary = cmpBy(s1, a, b, !!s2);
     if (primary) return primary;
     if (s2) {
@@ -847,16 +856,142 @@ function applyFiltersAndRender() {
     }
     // Natural fallback tie-breaker
     if (s1 === 'rarity') return (b.price_usd ?? -1) - (a.price_usd ?? -1);
-    if (s1 === 'set') return (parseInt(a.card_number, 10) || 0) - (parseInt(b.card_number, 10) || 0);
-    if (s1 === 'set_desc') return (parseInt(b.card_number, 10) || 0) - (parseInt(a.card_number, 10) || 0);
-    return (a.card_name || '').localeCompare(b.card_name || '');
+    if (s1 === 'set') return (parseInt(a.rep.card_number, 10) || 0) - (parseInt(b.rep.card_number, 10) || 0);
+    if (s1 === 'set_desc') return (parseInt(b.rep.card_number, 10) || 0) - (parseInt(a.rep.card_number, 10) || 0);
+    return (a.rep.card_name || '').localeCompare(b.rep.card_name || '');
   });
 
   S.filteredItems = out;
+  S.displayGroups = groups;
   renderActiveChips();
   renderCollectionSummary();
   if (S.colSubTab === 'stats') renderCollectionStats();
   else renderCollection();
+}
+
+const COND_ORDER = {
+  'near mint': 0,
+  'lightly played': 1,
+  'moderately played': 2,
+  'heavily played': 3,
+  'damaged': 4,
+};
+
+function shortCond(cond) {
+  switch ((cond || '').toLowerCase()) {
+    case 'near mint': return 'NM';
+    case 'lightly played': return 'LP';
+    case 'moderately played': return 'MP';
+    case 'heavily played': return 'HP';
+    case 'damaged': return 'DMG';
+    default: return cond || 'NM';
+  }
+}
+
+function colGroupKey(it) {
+  const base = it.card_id
+    ? it.card_id
+    : `${(it.card_name || '').toLowerCase()}|${(it.set_code || '').toLowerCase()}|${(it.card_number || '').toLowerCase()}`;
+  return `${base}|${(it.finish || 'regular').toLowerCase()}`;
+}
+
+function sortGroupCopies(items) {
+  return [...items].sort((a, b) => {
+    const la = (a.location || '').trim();
+    const lb = (b.location || '').trim();
+    if (la && !lb) return -1;
+    if (!la && lb) return 1;
+    const lc = la.localeCompare(lb);
+    if (lc) return lc;
+    const ca = COND_ORDER[(a.condition || '').toLowerCase()] ?? 9;
+    const cb = COND_ORDER[(b.condition || '').toLowerCase()] ?? 9;
+    if (ca !== cb) return ca - cb;
+    return (a.id || 0) - (b.id || 0);
+  });
+}
+
+function buildCollectionGroups(items, isArena) {
+  if (isArena) {
+    return items.map((it) => ({
+      key: itemKey(it),
+      rep: it,
+      items: [it],
+      quantity: it.quantity || 0,
+      price_usd: null,
+      totalValue: null,
+      decks: it.decks || [],
+      free_quantity: it.free_quantity,
+      held_quantity: 0,
+      trades: [],
+      locations: [],
+      tags: [],
+      added_at: it.added_at || it.timestamp || '',
+      max_id: it.id || 0,
+    }));
+  }
+  const map = new Map();
+  for (const it of items) {
+    const k = colGroupKey(it);
+    let arr = map.get(k);
+    if (!arr) { arr = []; map.set(k, arr); }
+    arr.push(it);
+  }
+  const groups = [];
+  for (const [key, rawItems] of map.entries()) {
+    const sorted = sortGroupCopies(rawItems);
+    const rep = sorted.find((x) => x.image_uri) || sorted[0];
+    let quantity = 0;
+    let totalValue = 0;
+    let hasPrice = false;
+    let priceUsd = rep.price_usd ?? null;
+    let freeQty = 0;
+    let hasFree = false;
+    let heldQty = 0;
+    let addedAt = '';
+    let maxId = 0;
+    const deckSet = new Set();
+    const tradeSet = new Set();
+    const locSet = new Set();
+    const tagSet = new Set();
+    for (const it of sorted) {
+      const q = it.quantity || 0;
+      quantity += q;
+      if (it.price_usd != null) {
+        hasPrice = true;
+        totalValue += it.price_usd * q;
+        if (priceUsd == null) priceUsd = it.price_usd;
+      }
+      for (const d of (it.decks || [])) deckSet.add(d);
+      if (it.free_quantity != null) { hasFree = true; freeQty += it.free_quantity; }
+      if (it.held_quantity) heldQty += it.held_quantity;
+      for (const t of (it.trades || [])) tradeSet.add(t);
+      const loc = (it.location || '').trim();
+      if (loc) locSet.add(loc);
+      if (it.tags) {
+        for (const tg of it.tags.split(',').map((s) => s.trim()).filter(Boolean)) tagSet.add(tg);
+      }
+      const ts = it.added_at || it.timestamp || '';
+      if (ts > addedAt) addedAt = ts;
+      if ((it.id || 0) > maxId) maxId = it.id || 0;
+    }
+    groups.push({
+      key,
+      rep,
+      items: sorted,
+      quantity,
+      price_usd: priceUsd,
+      totalValue: hasPrice ? totalValue : null,
+      decks: [...deckSet],
+      free_quantity: hasFree ? freeQty : null,
+      held_quantity: heldQty,
+      trades: [...tradeSet],
+      locations: [...locSet].sort((a, b) => a.localeCompare(b)),
+      tags: [...tagSet],
+      added_at: addedAt,
+      max_id: maxId,
+    });
+  }
+  return groups;
 }
 
 function renderActiveChips() {
@@ -900,7 +1035,7 @@ function renderCollectionSummary() {
   const filtered = S.filteredItems.length !== S.allItems.length;
   const countTxt = filtered
     ? `<strong>${totalCopies.toLocaleString()}</strong> / ${allCopies.toLocaleString()} cards`
-    : `<strong>${totalCopies.toLocaleString()}</strong> cards (${S.allItems.length.toLocaleString()} unique)`;
+    : `<strong>${totalCopies.toLocaleString()}</strong> cards (${S.displayGroups.length.toLocaleString()} unique)`;
   if (isArena) {
     $('col-summary').innerHTML = `<span class="summary-metric">${countTxt} (Arena)</span>`;
     return;
@@ -916,35 +1051,43 @@ function renderCollectionSummary() {
     `<div class="summary-line summary-prices"><span class="summary-metric">Market: <span class="val">${fmtMoney(totalVal)}</span>${srcNote}</span>${sellHtml}</div>`;
 }
 
-function currentPageSlice() {
-  const items = S.filteredItems;
-  const totalPages = Math.max(1, Math.ceil(items.length / S.pageSize));
+function currentPageGroups() {
+  const groups = S.displayGroups;
+  const totalPages = Math.max(1, Math.ceil(groups.length / S.pageSize));
   const page = Math.min(S.page, totalPages);
   const start = (page - 1) * S.pageSize;
-  return items.slice(start, start + S.pageSize);
+  return groups.slice(start, start + S.pageSize);
+}
+
+function currentPageItemIds() {
+  const ids = [];
+  for (const g of currentPageGroups()) {
+    for (const it of g.items) ids.push(it.id);
+  }
+  return ids;
 }
 
 function syncSelectPageBoxes() {
   const isArena = S.area === 'arena';
   const lbl = $('col-select-all-label');
   if (lbl) lbl.hidden = isArena || S.colSubTab !== 'inventory';
-  const slice = isArena ? [] : currentPageSlice();
-  const chosen = slice.filter((it) => S.selectedIds.has(it.id)).length;
-  const all = slice.length > 0 && chosen === slice.length;
-  const some = chosen > 0 && chosen < slice.length;
+  const ids = isArena ? [] : currentPageItemIds();
+  const chosen = ids.filter((id) => S.selectedIds.has(id)).length;
+  const all = ids.length > 0 && chosen === ids.length;
+  const some = chosen > 0 && chosen < ids.length;
   for (const id of ['col-select-page', 'col-select-all']) {
     const el = $(id);
     if (!el) continue;
     el.checked = all;
     el.indeterminate = some;
-    el.disabled = !slice.length;
+    el.disabled = !ids.length;
   }
 }
 
 function toggleSelectPage(checked) {
-  for (const it of currentPageSlice()) {
-    if (checked) S.selectedIds.add(it.id);
-    else S.selectedIds.delete(it.id);
+  for (const id of currentPageItemIds()) {
+    if (checked) S.selectedIds.add(id);
+    else S.selectedIds.delete(id);
   }
   renderCollection();
 }
@@ -956,20 +1099,29 @@ function updateBulkBar() {
   syncSelectPageBoxes();
 }
 
-function toggleSelect(id, idx, shiftKey, checked) {
+function toggleSelectGroup(group, idx, shiftKey, checked) {
   if (shiftKey && S.lastClickedIdx != null) {
     const start = Math.min(S.lastClickedIdx, idx);
     const end = Math.max(S.lastClickedIdx, idx);
     for (let i = start; i <= end; i++) {
-      const it = S.filteredItems[i];
-      if (!it) continue;
-      if (checked) S.selectedIds.add(it.id); else S.selectedIds.delete(it.id);
+      const g = S.displayGroups[i];
+      if (!g) continue;
+      for (const it of g.items) {
+        if (checked) S.selectedIds.add(it.id); else S.selectedIds.delete(it.id);
+      }
     }
     renderCollection();
   } else {
-    if (checked) S.selectedIds.add(id); else S.selectedIds.delete(id);
+    for (const it of group.items) {
+      if (checked) S.selectedIds.add(it.id); else S.selectedIds.delete(it.id);
+    }
   }
   S.lastClickedIdx = idx;
+  updateBulkBar();
+}
+
+function toggleSelectSingle(id, checked) {
+  if (checked) S.selectedIds.add(id); else S.selectedIds.delete(id);
   updateBulkBar();
 }
 
@@ -1010,54 +1162,60 @@ function renderCollection() {
   hideHoverPreview();
   const wrap = $('col-content');
   const pager = $('col-pager');
-  const items = S.filteredItems;
-  if (!items.length) {
+  const groups = S.displayGroups;
+  if (!groups.length) {
     wrap.innerHTML = `<div class="empty-state">${S.allItems.length ? 'No cards match your current filters.' : 'Your collection is empty — scan a card or click <b>+ Quick Add</b>.'}</div>`;
     pager.hidden = true;
     updateBulkBar();
     return;
   }
 
-  const totalPages = Math.max(1, Math.ceil(items.length / S.pageSize));
+  const totalPages = Math.max(1, Math.ceil(groups.length / S.pageSize));
   if (S.page > totalPages) S.page = totalPages;
   const start = (S.page - 1) * S.pageSize;
-  const slice = items.slice(start, start + S.pageSize);
+  const slice = groups.slice(start, start + S.pageSize);
 
   const isArena = S.area === 'arena';
   if (S.view === 'grid') {
     const grid = document.createElement('div');
     grid.className = 'card-grid';
-    slice.forEach((it, localIdx) => {
+    slice.forEach((g, localIdx) => {
+      const it = g.rep;
       const absIdx = start + localIdx;
-      const sel = !isArena && S.selectedIds.has(it.id);
+      const selCount = isArena ? 0 : g.items.filter((x) => S.selectedIds.has(x.id)).length;
+      const allSel = !isArena && selCount === g.items.length;
+      const someSel = !isArena && selCount > 0 && selCount < g.items.length;
       const tile = document.createElement('div');
-      tile.className = 'card-tile' + (sel ? ' selected' : '');
+      tile.className = 'card-tile' + (allSel || someSel ? ' selected' : '');
       const rar = (it.rarity || 'common').toLowerCase();
       const finBadge = !isArena && it.finish && it.finish !== 'regular'
         ? `<span class="pill foil">${esc(it.finish === 'surge' ? 'SURGE FOIL' : it.finish.toUpperCase())}</span>`
         : '<span></span>';
-      const priceBadge = !isArena && it.price_usd != null ? `<span class="card-tile-price">${fmtMoney(it.price_usd)}</span>` : '';
+      const priceBadge = !isArena && g.price_usd != null ? `<span class="card-tile-price">${fmtMoney(g.price_usd)}</span>` : '';
       const artHtml = it.image_uri
         ? `<img src="${esc(it.image_uri)}" alt="${esc(it.card_name)}" loading="lazy">`
         : `<div class="art-fallback">${esc(it.card_name)}</div>`;
       const extraTags = [];
-      if (!isArena && it.location) extraTags.push(`<span class="mini-tag">${esc(it.location)}</span>`);
-      for (const dn of (it.decks || []).slice(0, 2)) extraTags.push(deckTagHtml(dn, isArena));
-      if (it.decks && it.decks.length && it.free_quantity != null && it.free_quantity > 0) {
-        extraTags.push(`<span class="mini-tag free" title="${it.free_quantity} spare ${it.free_quantity === 1 ? 'copy' : 'copies'} not needed by decks">${it.free_quantity} free</span>`);
+      if (!isArena && g.items.length > 1) {
+        extraTags.push(`<span class="mini-tag grp-count" title="Click to inspect all ${g.items.length} locations / copies">${g.items.length} locs</span>`);
       }
-      if (!isArena && it.trades && it.trades.length) {
-        extraTags.push(`<span class="mini-tag trade" title="Held in open trade: ${esc(it.trades.join(', '))}">Trade &times;${it.held_quantity || 1}</span>`);
+      for (const dn of (g.decks || []).slice(0, 2)) extraTags.push(deckTagHtml(dn, isArena));
+      if (g.decks && g.decks.length && g.free_quantity != null && g.free_quantity > 0) {
+        extraTags.push(`<span class="mini-tag free" title="${g.free_quantity} spare ${g.free_quantity === 1 ? 'copy' : 'copies'} not needed by decks">${g.free_quantity} free</span>`);
       }
-      if (!isArena && it.tags) {
-        for (const tg of it.tags.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 2)) {
-          extraTags.push(`<span class="mini-tag">#${esc(tg)}</span>`);
-        }
+      if (!isArena && g.trades && g.trades.length) {
+        extraTags.push(`<span class="mini-tag trade" title="Held in open trade: ${esc(g.trades.join(', '))}">Trade &times;${g.held_quantity || 1}</span>`);
       }
+      if (!isArena && g.tags && g.tags.length) {
+        for (const tg of g.tags.slice(0, 2)) extraTags.push(`<span class="mini-tag">#${esc(tg)}</span>`);
+      }
+      const condSub = isArena
+        ? 'Arena'
+        : (g.items.length > 1 ? `${g.items.length} entries` : esc(it.condition || ''));
       tile.innerHTML = `
         <div class="card-tile-art">
-          ${isArena ? '' : `<div class="card-tile-check"><input type="checkbox" ${sel ? 'checked' : ''}></div>`}
-          <div class="card-tile-qty">&times;${it.quantity}</div>
+          ${isArena ? '' : `<div class="card-tile-check"><input type="checkbox" ${allSel ? 'checked' : ''}></div>`}
+          <div class="card-tile-qty">&times;${g.quantity}</div>
           ${artHtml}
           <div class="card-tile-badges">${finBadge}${priceBadge}</div>
         </div>
@@ -1065,22 +1223,25 @@ function renderCollection() {
           <div class="card-tile-name" title="${esc(it.card_name)}">${esc(it.card_name)}</div>
           <div class="card-tile-sub">
             <span><span class="rarity-dot rarity-${esc(rar)}"></span>${esc((it.set_code || '').toUpperCase())} #${esc(it.card_number || '')}</span>
-            <span>${isArena ? 'Arena' : esc(it.condition || '')}</span>
+            <span>${condSub}</span>
           </div>
           ${extraTags.length ? `<div class="card-tile-tags">${extraTags.join('')}</div>` : ''}
         </div>`;
       if (!isArena) {
         const cb = tile.querySelector('input[type="checkbox"]');
+        cb.indeterminate = someSel;
         tile.querySelector('.card-tile-check').onclick = (ev) => ev.stopPropagation();
         cb.onclick = (ev) => {
           ev.stopPropagation();
-          toggleSelect(it.id, absIdx, ev.shiftKey, cb.checked);
-          tile.classList.toggle('selected', S.selectedIds.has(it.id));
+          toggleSelectGroup(g, absIdx, ev.shiftKey, cb.checked);
+          const nowSel = g.items.some((x) => S.selectedIds.has(x.id));
+          cb.indeterminate = false;
+          tile.classList.toggle('selected', nowSel);
         };
       }
       wireDeckTagClicks(tile);
       tile.dataset.item = itemKey(it);
-      tile.onclick = () => openCardModal(it, tile.querySelector('.card-tile-art img') || tile);
+      tile.onclick = () => openCardModal(g.items[0], tile.querySelector('.card-tile-art img') || tile, g.items);
       grid.appendChild(tile);
     });
     wrap.innerHTML = '';
@@ -1108,7 +1269,7 @@ function renderCollection() {
       ${sortTh('Mana', 'cmc', 'cmc_desc', 'asc')}
       ${sortTh('Set', 'set', 'set_desc', 'asc')}
       ${isArena ? '' : sortTh('Finish', 'finish', 'finish_desc', 'asc')}
-      ${sortTh(isArena ? 'Arena Decks' : 'Location / Decks', 'location', 'location_desc', 'asc')}
+      ${sortTh(isArena ? 'Arena Decks' : 'Decks', 'location', 'location_desc', 'asc')}
       ${sortTh('Qty', 'qty_asc', 'qty_desc', 'desc', 'num')}
       ${isArena ? '' : sortTh('Price', 'price_asc', 'price_desc', 'desc', 'num') + sortTh('Total', 'value_asc', 'value_desc', 'desc', 'num')}
     </tr></thead><tbody></tbody></table>`;
@@ -1139,60 +1300,178 @@ function renderCollection() {
       };
     });
     const tbody = tblWrap.querySelector('tbody');
-    slice.forEach((it, localIdx) => {
+
+    const syncParentRowState = (tr, g) => {
+      const cb = tr.querySelector('input[type="checkbox"]');
+      if (!cb) return;
+      const cnt = g.items.filter((x) => S.selectedIds.has(x.id)).length;
+      cb.checked = cnt === g.items.length;
+      cb.indeterminate = cnt > 0 && cnt < g.items.length;
+      tr.classList.toggle('selected', cnt > 0);
+    };
+
+    const buildSubRow = (sub, g, parentTr) => {
+      const subSel = S.selectedIds.has(sub.id);
+      const str = document.createElement('tr');
+      str.className = 'grp-subrow' + (subSel ? ' selected' : '');
+      str.dataset.item = itemKey(sub);
+      str.dataset.groupKey = g.key;
+      const subDecks = [
+        ...(sub.decks || []).slice(0, 2).map((d) => deckTagHtml(d, false)),
+        (sub.decks && sub.decks.length && sub.free_quantity != null && sub.free_quantity > 0)
+          ? `<span class="mini-tag free" title="${sub.free_quantity} spare ${sub.free_quantity === 1 ? 'copy' : 'copies'} not needed by decks">${sub.free_quantity} free</span>`
+          : '',
+        (sub.trades && sub.trades.length) ? `<span class="mini-tag trade">Trade &times;${sub.held_quantity || 1}</span>` : '',
+      ].filter(Boolean).join(' ');
+      const subTags = (sub.tags || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 2)
+        .map((tg) => `<span class="mini-tag">#${esc(tg)}</span>`).join(' ');
+      const subTotal = sub.price_usd != null ? fmtMoney(sub.price_usd * sub.quantity) : '—';
+      str.innerHTML = `
+        <td><input type="checkbox" ${subSel ? 'checked' : ''} style="accent-color:var(--accent)"></td>
+        <td colspan="5">
+          <div class="grp-sub-indent">
+            <span class="grp-sub-loc">${esc(sub.location || '(No location)')}</span>
+            <span class="muted" style="font-size:0.78rem">${esc(sub.condition || 'Near Mint')}</span>
+            ${subTags}
+          </div>
+        </td>
+        <td>${subDecks || '<span class="muted">—</span>'}</td>
+        <td class="num">
+          <div class="qty-stepper">
+            <button class="q-dec" title="Decrease">−</button>
+            <span>${sub.quantity}</span>
+            <button class="q-inc" title="Increase">+</button>
+          </div>
+        </td>
+        <td class="num">${fmtMoney(sub.price_usd)}</td>
+        <td class="num" style="color:var(--accent-ink);font-weight:700">${subTotal}</td>`;
+      const scb = str.querySelector('input[type="checkbox"]');
+      scb.onclick = (ev) => {
+        ev.stopPropagation();
+        toggleSelectSingle(sub.id, scb.checked);
+        str.classList.toggle('selected', S.selectedIds.has(sub.id));
+        syncParentRowState(parentTr, g);
+      };
+      str.querySelector('.q-dec').onclick = (ev) => { ev.stopPropagation(); stepQty(sub, -1); };
+      str.querySelector('.q-inc').onclick = (ev) => { ev.stopPropagation(); stepQty(sub, +1); };
+      wireDeckTagClicks(str);
+      str.onclick = () => openCardModal(sub, parentTr.querySelector('img.thumb') || str, g.items);
+      return str;
+    };
+
+    slice.forEach((g, localIdx) => {
+      const it = g.rep;
       const absIdx = start + localIdx;
-      const sel = !isArena && S.selectedIds.has(it.id);
+      const isMulti = !isArena && g.items.length > 1;
+      const isExpanded = isMulti && S.expandedGroups.has(g.key);
+      const selCount = isArena ? 0 : g.items.filter((x) => S.selectedIds.has(x.id)).length;
+      const allSel = !isArena && selCount === g.items.length;
+      const someSel = !isArena && selCount > 0 && selCount < g.items.length;
       const tr = document.createElement('tr');
-      if (sel) tr.className = 'selected';
+      if (allSel || someSel) tr.className = 'selected';
       const rar = (it.rarity || 'common').toLowerCase();
       const thumb = it.image_uri ? `<img class="thumb" src="${esc(it.image_uri)}" loading="lazy">` : `<div class="thumb"></div>`;
       const fin = it.finish && it.finish !== 'regular'
         ? `<span class="pill foil">${esc(it.finish === 'surge' ? 'Surge Foil' : it.finish)}</span>`
         : `<span class="muted">regular</span>`;
-      const locDecks = [
-        (!isArena && it.location) ? `<span class="mini-tag">${esc(it.location)}</span>` : '',
-        ...(it.decks || []).slice(0, 2).map((d) => deckTagHtml(d, isArena)),
-        (it.decks && it.decks.length && it.free_quantity != null && it.free_quantity > 0)
-          ? `<span class="mini-tag free" title="${it.free_quantity} spare ${it.free_quantity === 1 ? 'copy' : 'copies'} not needed by decks">${it.free_quantity} free</span>`
+      const deckBadges = [
+        isMulti ? `<span class="mini-tag grp-count" title="Click to show or hide all ${g.items.length} locations / copies">${g.items.length} locs</span>` : '',
+        ...(g.decks || []).slice(0, 2).map((d) => deckTagHtml(d, isArena)),
+        (g.decks && g.decks.length && g.free_quantity != null && g.free_quantity > 0)
+          ? `<span class="mini-tag free" title="${g.free_quantity} spare ${g.free_quantity === 1 ? 'copy' : 'copies'} not needed by decks">${g.free_quantity} free</span>`
           : '',
-        (!isArena && it.trades && it.trades.length) ? `<span class="mini-tag trade">Trade &times;${it.held_quantity || 1}</span>` : '',
+        (!isArena && g.trades && g.trades.length) ? `<span class="mini-tag trade">Trade &times;${g.held_quantity || 1}</span>` : '',
       ].filter(Boolean).join(' ');
-      const total = it.price_usd != null ? fmtMoney(it.price_usd * it.quantity) : '—';
+      const total = g.totalValue != null ? fmtMoney(g.totalValue) : '—';
+      const qtyCell = (isArena || isMulti)
+        ? `<strong>${g.quantity}</strong>`
+        : `<div class="qty-stepper">
+            <button class="q-dec" title="Decrease">−</button>
+            <span>${it.quantity}</span>
+            <button class="q-inc" title="Increase">+</button>
+          </div>`;
       tr.innerHTML = `
-        ${isArena ? '' : `<td><input type="checkbox" ${sel ? 'checked' : ''} style="accent-color:var(--accent)"></td>`}
+        ${isArena ? '' : `<td><input type="checkbox" ${allSel ? 'checked' : ''} style="accent-color:var(--accent)"></td>`}
         <td>${thumb}</td>
         <td>
-          <div style="font-weight:700;color:var(--text-strong)">${esc(it.card_name)}</div>
-          <div class="muted" style="font-size:0.76rem">${esc(it.type_line || '')}</div>
+          <div class="grp-card-cell">
+            ${isMulti ? `<button type="button" class="grp-toggle ${isExpanded ? 'open' : ''}" title="${isExpanded ? 'Hide locations' : 'Show ' + g.items.length + ' locations / copies'}">▸</button>` : ''}
+            <div>
+              <div style="font-weight:700;color:var(--text-strong)">${esc(it.card_name)}</div>
+              <div class="muted" style="font-size:0.76rem">${esc(it.type_line || '')}</div>
+            </div>
+          </div>
         </td>
         <td style="white-space:nowrap">${renderManaCost(it.mana_cost)}</td>
         <td style="white-space:nowrap"><span class="rarity-dot rarity-${esc(rar)}"></span><strong>${esc((it.set_code || '').toUpperCase())}</strong> <span class="muted">#${esc(it.card_number || '')}</span></td>
         ${isArena ? '' : `<td>${fin}</td>`}
-        <td>${locDecks || '<span class="muted">—</span>'}</td>
-        <td class="num">${isArena ? `<strong>${it.quantity}</strong>` : `
-          <div class="qty-stepper">
-            <button class="q-dec" title="Decrease">−</button>
-            <span>${it.quantity}</span>
-            <button class="q-inc" title="Increase">+</button>
-          </div>`}
-        </td>
-        ${isArena ? '' : `<td class="num">${fmtMoney(it.price_usd)}</td><td class="num" style="color:var(--accent-ink);font-weight:700">${total}</td>`}`;
+        <td>${deckBadges || '<span class="muted">—</span>'}</td>
+        <td class="num">${qtyCell}</td>
+        ${isArena ? '' : `<td class="num">${fmtMoney(g.price_usd)}</td><td class="num" style="color:var(--accent-ink);font-weight:700">${total}</td>`}`;
 
       if (!isArena) {
         const cb = tr.querySelector('input[type="checkbox"]');
+        cb.indeterminate = someSel;
         cb.onclick = (ev) => {
           ev.stopPropagation();
-          toggleSelect(it.id, absIdx, ev.shiftKey, cb.checked);
-          tr.classList.toggle('selected', S.selectedIds.has(it.id));
+          toggleSelectGroup(g, absIdx, ev.shiftKey, cb.checked);
+          syncParentRowState(tr, g);
+          // Also sync any currently visible sub-rows for this group
+          let next = tr.nextElementSibling;
+          while (next && next.classList.contains('grp-subrow') && next.dataset.groupKey === g.key) {
+            const scb = next.querySelector('input[type="checkbox"]');
+            if (scb) scb.checked = cb.checked;
+            next.classList.toggle('selected', cb.checked);
+            next = next.nextElementSibling;
+          }
         };
-        tr.querySelector('.q-dec').onclick = (ev) => { ev.stopPropagation(); stepQty(it, -1); };
-        tr.querySelector('.q-inc').onclick = (ev) => { ev.stopPropagation(); stepQty(it, +1); };
+        if (!isMulti) {
+          tr.querySelector('.q-dec').onclick = (ev) => { ev.stopPropagation(); stepQty(g.items[0], -1); };
+          tr.querySelector('.q-inc').onclick = (ev) => { ev.stopPropagation(); stepQty(g.items[0], +1); };
+        }
       }
+
+      const toggleExpand = (ev) => {
+        ev.stopPropagation();
+        const btn = tr.querySelector('.grp-toggle');
+        if (S.expandedGroups.has(g.key)) {
+          S.expandedGroups.delete(g.key);
+          if (btn) { btn.classList.remove('open'); btn.title = `Show ${g.items.length} locations / copies`; }
+          let next = tr.nextElementSibling;
+          while (next && next.classList.contains('grp-subrow') && next.dataset.groupKey === g.key) {
+            const rm = next;
+            next = next.nextElementSibling;
+            rm.remove();
+          }
+        } else {
+          S.expandedGroups.add(g.key);
+          if (btn) { btn.classList.add('open'); btn.title = 'Hide locations'; }
+          let anchor = tr;
+          for (const sub of g.items) {
+            const str = buildSubRow(sub, g, tr);
+            anchor.insertAdjacentElement('afterend', str);
+            anchor = str;
+          }
+        }
+      };
+      if (isMulti) {
+        const btn = tr.querySelector('.grp-toggle');
+        if (btn) btn.onclick = toggleExpand;
+        const pill = tr.querySelector('.mini-tag.grp-count');
+        if (pill) pill.onclick = toggleExpand;
+      }
+
       wireDeckTagClicks(tr);
       hoverPicture(tr.querySelector('img.thumb'), it.image_uri);
       tr.dataset.item = itemKey(it);
-      tr.onclick = () => openCardModal(it, tr.querySelector('img.thumb') || tr);
+      tr.onclick = () => openCardModal(g.items[0], tr.querySelector('img.thumb') || tr, g.items);
       tbody.appendChild(tr);
+
+      if (isExpanded) {
+        for (const sub of g.items) {
+          tbody.appendChild(buildSubRow(sub, g, tr));
+        }
+      }
     });
     wrap.innerHTML = '';
     wrap.appendChild(tblWrap);
@@ -1201,7 +1480,7 @@ function renderCollection() {
   }
 
   pager.hidden = totalPages <= 1;
-  $('pg-text').textContent = `Page ${S.page} of ${totalPages} (${start + 1}–${Math.min(start + slice.length, items.length)} of ${items.length.toLocaleString()})`;
+  $('pg-text').textContent = `Page ${S.page} of ${totalPages} (${start + 1}–${Math.min(start + slice.length, groups.length)} of ${groups.length.toLocaleString()})`;
   $('pg-first').disabled = $('pg-prev').disabled = (S.page <= 1);
   $('pg-next').disabled = $('pg-last').disabled = (S.page >= totalPages);
   updateBulkBar();
@@ -1220,8 +1499,7 @@ function stepQty(it, delta) {
   if (!it._qtyWaiting) it._qtyServer = before;
   it._qtyWaiting = (it._qtyWaiting || 0) + 1;
   it.quantity = next;
-  const row = document.querySelector(`#col-content tr[data-item="${CSS.escape(itemKey(it))}"]`);
-  const n = row && row.querySelector('.qty-stepper span');
+  const n = document.querySelector(`#col-content tr[data-item="${CSS.escape(itemKey(it))}"] .qty-stepper span`);
   if (n) n.textContent = String(next);
   const seq = it._qtySeq = (it._qtySeq || 0) + 1;
   qtyQueue = qtyQueue.then(async () => {
@@ -1239,7 +1517,9 @@ function stepQty(it, delta) {
     }
     rebuildFilterDropdowns();
     applyFiltersAndRender();
-    pulse(document.querySelector(`#col-content tr[data-item="${CSS.escape(itemKey(it))}"]`), 'row');
+    const targetRow = document.querySelector(`#col-content tr.grp-subrow[data-item="${CSS.escape(itemKey(it))}"]`)
+      || document.querySelector(`#col-content tr[data-item="${CSS.escape(itemKey(it))}"]`);
+    pulse(targetRow, 'row');
   });
 }
 
@@ -1417,9 +1697,11 @@ function showModalArt(view) {
   if ($('m-views')) $('m-views').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.view === (showScan ? 'scan' : 'card')));
 }
 
-async function openCardModal(it, origin = null) {
+async function openCardModal(it, origin = null, groupItems = null, skipZoom = false) {
   hideHoverPreview();
-  cardWindowFrom = { key: itemKey(it), rect: origin ? origin.getBoundingClientRect() : null };
+  if (!skipZoom) {
+    cardWindowFrom = { key: itemKey(it), rect: origin ? origin.getBoundingClientRect() : null };
+  }
   modalItem = it;
   modalScans = [];
   modalScanIndex = 0;
@@ -1474,6 +1756,27 @@ async function openCardModal(it, origin = null) {
     return;
   }
   const deckOpts = S.decks.filter((d) => d.kind !== 'arena').map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
+  // Collect sibling entries of this exact printing & finish so the modal shows one tab per location/copy
+  let copies = Array.isArray(groupItems) && groupItems.length ? groupItems : null;
+  if (!copies) {
+    const gk = colGroupKey(it);
+    const matches = S.allItems.filter((x) => colGroupKey(x) === gk);
+    copies = matches.length > 1 ? sortGroupCopies(matches) : [it];
+  } else {
+    copies = sortGroupCopies(copies);
+  }
+  const totalCopies = copies.reduce((a, x) => a + (x.quantity || 0), 0);
+  const copyTabsHtml = copies.length > 1 ? `
+    <div class="modal-copy-tabs" id="m-copy-tabs">
+      <div class="modal-copy-tabs-list">
+        ${copies.map((c) => `
+          <button type="button" class="copy-tab ${c.id === it.id ? 'active' : ''}" data-copy-id="${c.id}">
+            <span class="copy-tab-loc">${esc(c.location || 'No location')}</span>
+            <span class="copy-tab-meta">${esc(shortCond(c.condition))} &middot; &times;${c.quantity}</span>
+          </button>`).join('')}
+      </div>
+      <div class="modal-copy-summary muted">${copies.length} locations/entries &middot; ${totalCopies} copies total</div>
+    </div>` : '';
   root.innerHTML = `
     <div class="modal-backdrop" id="modal-bg">
       <div class="modal">
@@ -1481,6 +1784,7 @@ async function openCardModal(it, origin = null) {
           <h2>${esc(it.card_name)} ${renderManaCost(it.mana_cost)}</h2>
           <button class="ghost" id="m-close">&times; Close</button>
         </div>
+        ${copyTabsHtml}
         <div class="card-modal-grid">
           <div class="card-modal-art">
             <div class="seg art-views" id="m-views" hidden>
@@ -1543,8 +1847,17 @@ async function openCardModal(it, origin = null) {
     </div>`;
 
   const close = (changed) => closeCardWindow(changed === true);
-  growCardWindow();
+  if (!skipZoom) growCardWindow();
   wireDeckTagClicks(root);
+  if (copies.length > 1) {
+    root.querySelectorAll('.copy-tab[data-copy-id]').forEach((btn) => {
+      btn.onclick = () => {
+        const cid = Number(btn.dataset.copyId);
+        const target = copies.find((c) => c.id === cid);
+        if (target && target.id !== it.id) openCardModal(target, null, copies, true);
+      };
+    });
+  }
   $('m-close').onclick = close;
   $('modal-bg').onclick = (ev) => { if (ev.target.id === 'modal-bg') close(); };
   if ($('m-flip')) {
@@ -2050,7 +2363,7 @@ document.querySelectorAll('#col-subtabs button').forEach((btn) => {
 $('pg-first').onclick = () => { S.page = 1; renderCollection(); window.scrollTo(0, 0); };
 $('pg-prev').onclick = () => { S.page = Math.max(1, S.page - 1); renderCollection(); window.scrollTo(0, 0); };
 $('pg-next').onclick = () => { S.page += 1; renderCollection(); window.scrollTo(0, 0); };
-$('pg-last').onclick = () => { S.page = Math.ceil(S.filteredItems.length / S.pageSize); renderCollection(); window.scrollTo(0, 0); };
+$('pg-last').onclick = () => { S.page = Math.max(1, Math.ceil(S.displayGroups.length / S.pageSize)); renderCollection(); window.scrollTo(0, 0); };
 
 $('btn-quick-add').onclick = () => openQuickAddModal();
 if ($('btn-backups')) $('btn-backups').onclick = openBackupsModal;
