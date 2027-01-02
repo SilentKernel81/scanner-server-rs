@@ -606,6 +606,14 @@ function deckLocationKeys() {
     if (nm) keys.add(nm);
     if (loc) keys.add(loc);
   }
+  if (S.area !== 'arena') {
+    for (const it of S.allItems || []) {
+      for (const dn of it.decks || []) {
+        const k = (dn || '').trim().toLowerCase();
+        if (k) keys.add(k);
+      }
+    }
+  }
   return keys;
 }
 
@@ -2411,9 +2419,15 @@ async function runBulk(action, extra = {}) {
   } catch (e) { toast(e.message, true); }
 }
 
-$('bulk-loc').onclick = () => {
+$('bulk-loc').onclick = async () => {
   const n = S.selectedIds.size;
   if (!n) return;
+  if (!S.decks.length) {
+    try {
+      const d = await api('/api/decks');
+      S.decks = d.decks || [];
+    } catch { /* ignore */ }
+  }
   const locCounts = new Map();
   for (const it of S.allItems) {
     const loc = (it.location || '').trim();
@@ -2422,13 +2436,23 @@ $('bulk-loc').onclick = () => {
   const deckKeys = deckLocationKeys();
   const cmp = (a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base', numeric: true });
   const regularLocs = [...locCounts.entries()].filter(([l]) => !deckKeys.has(l.toLowerCase())).sort(cmp);
-  const deckLocs = [...locCounts.entries()].filter(([l]) => deckKeys.has(l.toLowerCase())).sort(cmp);
+  const deckMap = new Map();
+  for (const [l, c] of locCounts.entries()) {
+    if (deckKeys.has(l.toLowerCase())) deckMap.set(l.toLowerCase(), [l, c]);
+  }
+  for (const d of S.decks || []) {
+    if (d.kind === 'arena') continue;
+    const target = ((d.location || '').trim() || (d.name || '').trim());
+    if (target && !deckMap.has(target.toLowerCase())) deckMap.set(target.toLowerCase(), [target, 0]);
+  }
+  const deckLocs = [...deckMap.values()].sort(cmp);
   const optHtml = [
     '<option value="">— Pick existing, or type a new location below —</option>',
-    ...regularLocs.map(([l, c]) => `<option value="${esc(l)}">${esc(l)} (${c})</option>`),
+    ...(regularLocs.length ? [
+      `<optgroup label="Locations">${regularLocs.map(([l, c]) => `<option value="${esc(l)}">${esc(l)} (${c})</option>`).join('')}</optgroup>`,
+    ] : []),
     ...(deckLocs.length ? [
-      '<option disabled>──────── Decks ────────</option>',
-      ...deckLocs.map(([l, c]) => `<option value="${esc(l)}">${esc(l)} (${c})</option>`),
+      `<optgroup label="Decks">${deckLocs.map(([l, c]) => `<option value="${esc(l)}">${esc(l)}${c > 0 ? ` (${c})` : ''}</option>`).join('')}</optgroup>`,
     ] : []),
   ].join('');
   modalShell(`Move ${n} Selected ${n === 1 ? 'Entry' : 'Entries'} to Location`, `
@@ -4935,14 +4959,15 @@ async function openAddToCollectionModal(stationId = '') {
       return;
     }
     const decksSet = new Set((info.decks || []).map((d) => d.toLowerCase()));
-    const regularLocs = (info.locations || []).filter((l) => !decksSet.has(l.toLowerCase()));
-    const deckLocs = info.decks || [];
+    const cmpLoc = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+    const regularLocs = (info.locations || []).filter((l) => !decksSet.has(l.toLowerCase())).sort(cmpLoc);
+    const deckLocs = [...(info.decks || [])].sort(cmpLoc);
     const defaultLoc = SCAN.prefs.default_location || '';
 
     const optHtml = [
       '<option value="">— No location (or type a new one below) —</option>',
-      ...regularLocs.map((l) => `<option value="${esc(l)}" ${l === defaultLoc ? 'selected' : ''}>${esc(l)}</option>`),
-      ...(deckLocs.length ? ['<option disabled>──────── Decks ────────</option>', ...deckLocs.map((d) => `<option value="${esc(d)}" ${d === defaultLoc ? 'selected' : ''}>${esc(d)}</option>`)] : []),
+      ...(regularLocs.length ? [`<optgroup label="Locations">${regularLocs.map((l) => `<option value="${esc(l)}" ${l === defaultLoc ? 'selected' : ''}>${esc(l)}</option>`).join('')}</optgroup>`] : []),
+      ...(deckLocs.length ? [`<optgroup label="Decks">${deckLocs.map((d) => `<option value="${esc(d)}" ${d === defaultLoc ? 'selected' : ''}>${esc(d)}</option>`).join('')}</optgroup>`] : []),
     ].join('');
 
     const root = $('modal-root');
