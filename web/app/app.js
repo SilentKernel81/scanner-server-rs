@@ -2419,41 +2419,60 @@ $('bulk-loc').onclick = () => {
     const loc = (it.location || '').trim();
     if (loc) locCounts.set(loc, (locCounts.get(loc) || 0) + (it.quantity || 1));
   }
-  const locs = [...locCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  const opts = locs.map(([l, c]) => `<option value="${esc(l)}">${esc(l)} (${c})</option>`).join('');
+  const deckKeys = deckLocationKeys();
+  const cmp = (a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base', numeric: true });
+  const regularLocs = [...locCounts.entries()].filter(([l]) => !deckKeys.has(l.toLowerCase())).sort(cmp);
+  const deckLocs = [...locCounts.entries()].filter(([l]) => deckKeys.has(l.toLowerCase())).sort(cmp);
+  const optHtml = [
+    '<option value="">— Pick existing, or type a new location below —</option>',
+    ...regularLocs.map(([l, c]) => `<option value="${esc(l)}">${esc(l)} (${c})</option>`),
+    ...(deckLocs.length ? [
+      '<option disabled>──────── Decks ────────</option>',
+      ...deckLocs.map(([l, c]) => `<option value="${esc(l)}">${esc(l)} (${c})</option>`),
+    ] : []),
+  ].join('');
   modalShell(`Move ${n} Selected ${n === 1 ? 'Entry' : 'Entries'} to Location`, `
-    <div class="field">
-      <label>Location</label>
-      <select id="bl-pick" style="width:100%">
-        ${opts}
-        <option value="__new__">+ New location…</option>
-        <option value="">(Clear location)</option>
-      </select>
-      <input id="bl-custom" placeholder="Enter new location name" style="width:100%;margin-top:0.5rem" ${locs.length ? 'hidden' : ''}>
+    <div class="field" style="margin-bottom:0.75rem">
+      <label>Choose Existing Location or Deck</label>
+      <select id="bl-pick" style="width:100%">${optHtml}</select>
     </div>
-    <div class="row" style="margin-top:0.85rem;justify-content:flex-end">
-      <button type="button" id="bl-cancel">Cancel</button>
-      <button type="button" class="primary" id="bl-go">Move</button>
+    <div class="field">
+      <label>Location Name (or type a new one)</label>
+      <input id="bl-input" placeholder="e.g. Trade Binder, Box 3, Commander Staples..." style="width:100%">
+    </div>
+    <div class="row" style="margin-top:0.9rem;justify-content:space-between;align-items:center">
+      <button type="button" class="ghost sm" id="bl-clear" title="Remove location from selected entries">Clear Location</button>
+      <div class="row" style="gap:0.45rem">
+        <button type="button" id="bl-cancel">Cancel</button>
+        <button type="button" class="primary" id="bl-go">Move</button>
+      </div>
     </div>`, false, false);
-  const pick = $('bl-pick'), custom = $('bl-custom');
-  if (!locs.length) pick.value = '__new__';
-  const sync = () => {
-    const isNew = pick.value === '__new__';
-    custom.hidden = !isNew;
-    if (isNew) custom.focus();
+  const pick = $('bl-pick'), inp = $('bl-input');
+  pick.onchange = () => {
+    if (pick.value) inp.value = pick.value;
+    inp.focus();
   };
-  pick.onchange = sync;
-  sync();
+  inp.oninput = () => {
+    const v = inp.value.trim().toLowerCase();
+    const match = [...pick.options].find((o) => o.value && o.value.toLowerCase() === v);
+    pick.value = match ? match.value : '';
+  };
+  inp.focus();
   $('bl-cancel').onclick = closeModal;
-  const submit = async () => {
-    const val = pick.value === '__new__' ? custom.value.trim() : pick.value;
-    if (pick.value === '__new__' && !val) { custom.focus(); return; }
+  const moveTo = async (val) => {
     $('bl-go').disabled = true;
+    $('bl-clear').disabled = true;
     closeModal();
     await runBulk('location', { value: val });
   };
+  const submit = async () => {
+    const val = inp.value.trim();
+    if (!val) { inp.focus(); toast('Type a location name, pick one above, or click Clear Location', true); return; }
+    await moveTo(val);
+  };
   $('bl-go').onclick = submit;
-  custom.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+  $('bl-clear').onclick = () => moveTo('');
+  inp.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
 };
 
 $('bulk-add-tag').onclick = () => {
